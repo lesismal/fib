@@ -243,9 +243,11 @@ func (e *Engine) workerPoll() {
 		workerRounds.Add(1)
 	}
 	e.roundMu.Unlock()
-	if w.missed.Swap(false) {
+	if w.missed.Swap(false) || e.stopping.Load() {
 		// The loop came for events while this round ran, and parked again
-		// without them; those that came since are its.
+		// without them; those that came since are its. Or the engine is
+		// stopping, and this round may have taken the wake-up Stop sent the
+		// loop, which only the loop answers, by returning.
 		w.wakeParked()
 	}
 }
