@@ -197,6 +197,11 @@ type Engine struct {
 	// back, and closed ones whose last round is to run OnClose. Event-loop
 	// ownership.
 	redeliver []*Connection
+	// workerRound says the round running now is a worker's, which took the
+	// loop's events while it was parked; see workerPoll. Such a round may not
+	// wait for room in its own pool, and has no loop to yield to. Event-loop
+	// ownership.
+	workerRound bool
 	// cut holds the connections Close cut, whose OnClose release runs once
 	// no round does; see cutConnection. Close's, once the loop has stopped.
 	cut []*Connection
@@ -532,7 +537,11 @@ func (e *Engine) runReady(ready []*Connection, tasks []taskpool.Task) ([]*Connec
 	ready = append(ready, e.redeliver...)
 	clear(e.redeliver)
 	e.redeliver = e.redeliver[:0]
-	if len(ready) > 0 {
+	if len(ready) > 0 && e.workerRound {
+		tasks = e.trySubmitReady(ready, tasks[:0])
+		clear(ready)
+		ready = ready[:0]
+	} else if len(ready) > 0 {
 		tasks = e.submitReady(e.taskPool, ready, tasks[:0])
 		// The workers just woken wait on this goroutine's P, and the loop is
 		// about to wait for events in a system call that keeps the P out of
@@ -627,6 +636,26 @@ func (e *Engine) submitReady(pool TaskPool, ready []*Connection, tasks []taskpoo
 		} else {
 			c.Close()
 		}
+	}
+	clear(tasks)
+	return tasks
+}
+
+// trySubmitReady is submitReady for a round a worker runs: it must not wait
+// for room in the pool it runs on, so what the pool turns away goes back on
+// redeliver, still scheduled, for the loop's next round.
+func (e *Engine) trySubmitReady(ready []*Connection, tasks []taskpool.Task) []taskpool.Task {
+	for _, c := range ready {
+		tasks = append(tasks, c)
+	}
+	e.taskWG.Add(len(tasks))
+	accepted := 0
+	if tp, ok := e.taskPool.(*taskpool.TaskPool); ok {
+		accepted = tp.TryGoTasks(tasks)
+	}
+	for _, c := range ready[accepted:] {
+		e.taskWG.Done()
+		e.redeliver = append(e.redeliver, c)
 	}
 	clear(tasks)
 	return tasks

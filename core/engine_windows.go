@@ -1697,3 +1697,5 @@ func (e *Engine) acceptPlacements() (string, bool) {
 // nudgeLoops does nothing here: completions wake the goroutines waiting on
 // them; see the epoll poller's.
 func (e *Engine) nudgeLoops() {}
+
+func (e *Engine) workerPoll() {}

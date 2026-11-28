@@ -1352,6 +1352,7 @@ func (c *Connection) sendParts(first, second []byte, mode int) error {
 func (c *Connection) RunTask() {
 	defer c.engine.taskWG.Done()
 	c.process()
+	c.engine.workerPoll()
 	c.engine.nudgeLoops()
 }
 

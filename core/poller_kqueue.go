@@ -282,3 +282,5 @@ func (e *Engine) isListener(fd int) bool { return e.listenerAt(fd) != nil }
 // nudgeLoops does nothing here: a loop waits in kevent, which wakes it as
 // soon as an event arrives; see the epoll poller's.
 func (e *Engine) nudgeLoops() {}
+
+func (e *Engine) workerPoll() {}

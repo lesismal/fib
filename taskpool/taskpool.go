@@ -261,6 +261,24 @@ func (tp *TaskPool) GoTasks(tasks []Task) int {
 	return tp.backend.submitBatch(tasks)
 }
 
+// TryGoTasks is GoTasks for a caller that must not wait for room: it
+// submits tasks in order until the queue is full or the pool has stopped, and
+// returns how many it accepted. Only ModeAdaptive and ModeAdaptiveChan pools
+// turn tasks away; one of another mode accepts none, so that its caller never
+// waits.
+func (tp *TaskPool) TryGoTasks(tasks []Task) int {
+	t, ok := tp.backend.(trySubmitter)
+	if !ok {
+		return 0
+	}
+	for i, task := range tasks {
+		if !t.trySubmit(task) {
+			return i
+		}
+	}
+	return len(tasks)
+}
+
 // Call runs f here, on the calling goroutine, under the panic recovery the
 // pool gives its tasks.
 func (tp *TaskPool) Call(f func()) { tp.executor.call(taskFunc(f)) }

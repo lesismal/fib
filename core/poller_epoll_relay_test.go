@@ -209,7 +209,7 @@ func testEpollRelay(t *testing.T, pipes int, nudged bool) {
 		if time.Now().After(deadline) {
 			t.Fatalf("still waiting after two minutes; taken %v", taken)
 		}
-		n, err := w.wait(epfd, events)
+		n, err := w.wait(heldMu(), epfd, events)
 		if err == syscall.EINTR {
 			continue
 		}
@@ -326,7 +326,7 @@ func TestNudgeLoop(t *testing.T) {
 	w.checked.Store(monoNow() - int64(2*nudgeAfter))
 	e.nudgeLoop()
 	events := make([]syscall.EpollEvent, 4)
-	n, err := w.wait(epfd, events)
+	n, err := w.wait(heldMu(), epfd, events)
 	if err != nil || n != 1 || events[0].Fd != 7 {
 		t.Fatalf("wait after a nudge: %d %v %+v", n, err, events[:n])
 	}
@@ -334,7 +334,7 @@ func TestNudgeLoop(t *testing.T) {
 	_, _ = syscall.Read(p[0], b[:])
 	// A nudge with nothing waiting returns nothing, and the relay stays.
 	_ = w.nudge.Load().SetReadDeadline(time.Unix(1, 0))
-	if n, err := w.wait(epfd, events); n != 0 || err != nil || w.file == nil {
+	if n, err := w.wait(heldMu(), epfd, events); n != 0 || err != nil || w.file == nil {
 		t.Fatalf("a spurious nudge: %d %v, relay kept %v", n, err, w.file != nil)
 	}
 	// And the loop parks as before: an event wakes it.
@@ -342,7 +342,7 @@ func TestNudgeLoop(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		_, _ = syscall.Write(p[1], []byte{1})
 	}()
-	if n, err := w.wait(epfd, events); n != 1 || err != nil {
+	if n, err := w.wait(heldMu(), epfd, events); n != 1 || err != nil {
 		t.Fatalf("wait after a spurious nudge: %d %v", n, err)
 	}
 	// A loop with no waiter, or a waiter given up, is left alone.
@@ -460,10 +460,17 @@ func TestEpollWaiterFallbacks(t *testing.T) {
 	}
 	var none *epollWaiter
 	events := make([]syscall.EpollEvent, 4)
-	if n, err := none.wait(epfd, events); n != 1 || err != nil || events[0].Fd != int32(p[0]) {
+	if n, err := none.wait(heldMu(), epfd, events); n != 1 || err != nil || events[0].Fd != int32(p[0]) {
 		t.Fatalf("wait without a relay = %d, %v", n, err)
 	}
 	if _, err := pollEvents(-1, events); err == nil {
 		t.Fatal("pollEvents on no instance succeeded")
 	}
+}
+
+// heldMu is a locked mutex, as the loop holds roundMu when it waits.
+func heldMu() *sync.Mutex {
+	mu := new(sync.Mutex)
+	mu.Lock()
+	return mu
 }

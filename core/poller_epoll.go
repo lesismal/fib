@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -36,6 +38,14 @@ type backend struct {
 	// loop is the waiter of the loop running on this backend while it parks
 	// in the runtime's poller, for nudgeLoops.
 	loop atomic.Pointer[epollWaiter]
+	// roundMu is held by whoever runs the loop's round: the loop, all the
+	// time it is not parked, or a worker that took the loop's events while
+	// it was; see workerPoll. The loop never lets it go once it has stopped.
+	roundMu sync.Mutex
+	// What a worker's round uses, under roundMu.
+	workerEvents []syscall.EpollEvent
+	workerReady  []*Connection
+	workerTasks  []taskpool.Task
 }
 
 func (e *Engine) openBackend() error {
@@ -98,67 +108,154 @@ func (e *Engine) runLoop() error {
 	if !e.blockingWait {
 		waiter = newEpollWaiter(e.epollFD)
 	}
+	// The loop holds roundMu but while parked, and keeps it once stopped, so
+	// no worker runs a round after the loop has gone.
+	e.roundMu.Lock()
 	if waiter != nil {
 		e.loop.Store(waiter)
 		defer e.loop.Store(nil)
 	}
 	defer waiter.close()
 	for !e.stopping.Load() {
-		n, err := waiter.wait(e.epollFD, events)
+		n, err := waiter.wait(&e.roundMu, e.epollFD, events)
 		if err == syscall.EINTR {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		// Awake until settle says otherwise: nothing queued from here on
-		// needs to wake the loop.
-		e.wakePending.Store(true)
-		for i := 0; i < n; i++ {
-			token := uint64(uint32(events[i].Fd)) | uint64(uint32(events[i].Pad))<<32
-			switch token >> 32 {
-			case listenerKind:
-				e.acceptConnections(int(uint32(token)))
-			case wakeKind:
-				e.ackWake()
-				e.drainCommands()
-			case udpKind:
-				if l := e.udpListenerAt(int(uint32(token))); l != nil {
-					if events[i].Events&syscall.EPOLLOUT != 0 {
-						e.udpWritable(l, nil)
-					}
-					if events[i].Events&udpReadEvents != 0 {
-						ready = e.readUDPListener(l, -1, ready)
-					}
-				}
-			default:
-				if c := e.connectionFor(token); c != nil {
-					if c.udp != nil {
-						if events[i].Events&syscall.EPOLLOUT != 0 {
-							e.udpWritable(nil, c)
-						}
-						if events[i].Events&udpReadEvents != 0 {
-							ready = e.readUDPConnection(c, -1, ready)
-						}
-						continue
-					}
-					if c.dialing != nil {
-						c = e.finishDial(c, events[i].Events, nil)
-					} else {
-						c = e.noteEvent(c, events[i].Events)
-					}
-					if c != nil {
-						ready = append(ready, c)
-					}
-				}
-			}
-		}
-		ready, tasks = e.runReady(ready, tasks)
-		ready, tasks = e.settle(ready, tasks)
+		ready, tasks = e.runEvents(events[:n], ready, tasks)
 	}
 	e.drainCommands()
 	return nil
 }
+
+// runEvents runs one round of the loop over the events its wait returned.
+// The caller holds roundMu.
+func (e *Engine) runEvents(events []syscall.EpollEvent, ready []*Connection, tasks []taskpool.Task) ([]*Connection, []taskpool.Task) {
+	// Awake until settle says otherwise: nothing queued from here on
+	// needs to wake the loop.
+	e.wakePending.Store(true)
+	for i := range events {
+		token := uint64(uint32(events[i].Fd)) | uint64(uint32(events[i].Pad))<<32
+		switch token >> 32 {
+		case listenerKind:
+			e.acceptConnections(int(uint32(token)))
+		case wakeKind:
+			e.ackWake()
+			e.drainCommands()
+		case udpKind:
+			if l := e.udpListenerAt(int(uint32(token))); l != nil {
+				if events[i].Events&syscall.EPOLLOUT != 0 {
+					e.udpWritable(l, nil)
+				}
+				if events[i].Events&udpReadEvents != 0 {
+					ready = e.readUDPListener(l, -1, ready)
+				}
+			}
+		default:
+			if c := e.connectionFor(token); c != nil {
+				if c.udp != nil {
+					if events[i].Events&syscall.EPOLLOUT != 0 {
+						e.udpWritable(nil, c)
+					}
+					if events[i].Events&udpReadEvents != 0 {
+						ready = e.readUDPConnection(c, -1, ready)
+					}
+					continue
+				}
+				if c.dialing != nil {
+					c = e.finishDial(c, events[i].Events, nil)
+				} else {
+					c = e.noteEvent(c, events[i].Events)
+				}
+				if c != nil {
+					ready = append(ready, c)
+				}
+			}
+		}
+	}
+	ready, tasks = e.runReady(ready, tasks)
+	return e.settle(ready, tasks)
+}
+
+// workerPollEvery is how many connection rounds a worker runs, on one P,
+// between two looks at its connection's loop's events: 0 never looks. Set by
+// FIB_WORKER_POLL; an experiment, see workerPoll.
+var workerPollEvery = func() uint32 {
+	n, _ := strconv.Atoi(os.Getenv("FIB_WORKER_POLL"))
+	return uint32(max(n, 0))
+}()
+
+// workerTicks counts the connection rounds run on each P, for workerPoll.
+var workerTicks [256]struct {
+	n atomic.Uint32
+	_ [60]byte
+}
+
+//go:linkname procPin runtime.procPin
+func procPin() int
+
+//go:linkname procUnpin runtime.procUnpin
+func procUnpin()
+
+// workerPoll has a worker that has just finished one of e's connections'
+// rounds take e's events itself, every workerPollEvery rounds on its P, while
+// e's loop is parked, and run the loop's round with them: on a busy process
+// the parked loop hears of them only when a P runs out of work, every 10ms,
+// or once nudgeLoops wakes it, and each wake-up then hands the events from
+// the loop's goroutine to the workers'. Taking them here costs one
+// non-blocking epoll_wait and skips that hand-off, as a tokio worker that
+// polls the driver every 61 tasks does.
+func (e *Engine) workerPoll() {
+	every := workerPollEvery
+	if every == 0 {
+		return
+	}
+	i := procPin()
+	procUnpin()
+	if workerTicks[i&255].n.Add(1)%every != 0 {
+		return
+	}
+	w := e.loop.Load()
+	if w == nil || w.parked.Load() == 0 {
+		return
+	}
+	if tp, ok := e.taskPool.(*taskpool.TaskPool); !ok || !tp.Mode().Adaptive() {
+		// A round here must not wait for room in the pool it runs on.
+		return
+	}
+	if !e.roundMu.TryLock() {
+		return
+	}
+	if e.stopping.Load() || e.loop.Load() == nil {
+		e.roundMu.Unlock()
+		return
+	}
+	if e.workerEvents == nil {
+		e.workerEvents = make([]syscall.EpollEvent, e.pollBatchSize)
+	}
+	n, err := pollEvents(e.epollFD, e.workerEvents)
+	if n > 0 && err == nil {
+		e.workerRound = true
+		e.workerReady, e.workerTasks = e.runEvents(e.workerEvents[:n], e.workerReady, e.workerTasks)
+		e.workerRound = false
+		workerRounds.Add(1)
+	}
+	e.roundMu.Unlock()
+	if w.missed.Swap(false) {
+		// The loop came for events while this round ran, and parked again
+		// without them; those that came since are its.
+		w.wakeParked()
+	}
+}
+
+// workerRounds counts the rounds workers ran for parked loops.
+var workerRounds atomic.Uint64
+
+// WorkerPollRounds reports how many loop rounds workers have run; see
+// workerPoll. An experiment's counter.
+func WorkerPollRounds() uint64 { return workerRounds.Load() }
 
 // epollWaiter has a loop wait for events parked in the runtime's network
 // poller rather than blocked in epoll_wait.
@@ -241,6 +338,11 @@ type epollWaiter struct {
 	nudge   atomic.Pointer[os.File]
 	parked  atomic.Int64
 	checked atomic.Int64
+	// mu is the loop's roundMu, which poll takes before it looks for
+	// events. missed says poll found a worker's round holding it, so that
+	// the worker wakes the loop once it is done; see workerPoll.
+	mu     *sync.Mutex
+	missed atomic.Bool
 }
 
 func newEpollWaiter(epfd int) *epollWaiter {
@@ -268,8 +370,19 @@ func newEpollWaiter(epfd int) *epollWaiter {
 	w := &epollWaiter{file: file, conn: conn, relay: relay, epfd: epfd}
 	w.nudge.Store(file)
 	w.poll = func(uintptr) bool {
+		// Set before the lock is tried, so that a worker that held it sees
+		// it once it lets go; see workerPoll.
+		w.missed.Store(true)
+		if !w.mu.TryLock() {
+			return false
+		}
+		w.missed.Store(false)
 		w.n, w.err = pollEvents(w.epfd, w.events)
-		return w.n != 0 || (w.err != nil && w.err != syscall.EINTR)
+		if w.n != 0 || (w.err != nil && w.err != syscall.EINTR) {
+			return true
+		}
+		w.mu.Unlock()
+		return false
 	}
 	return w
 }
@@ -292,15 +405,24 @@ func (w *epollWaiter) arm(events uint32) error {
 // already readable only if the relay has not kept it on its ready list since
 // an earlier wake-up, which, read by no one, it may. Arming without that
 // look, a single connection's ping-pong hung within a thousand rounds.
-func (w *epollWaiter) wait(epfd int, events []syscall.EpollEvent) (int, error) {
+//
+// The caller holds mu, which wait lets go while the loop is parked and holds
+// again when it returns.
+func (w *epollWaiter) wait(mu *sync.Mutex, epfd int, events []syscall.EpollEvent) (int, error) {
 	if w != nil && w.file != nil {
 		if n, err := pollEvents(epfd, events); n != 0 || (err != nil && err != syscall.EINTR) {
 			return n, err
 		}
 		if w.arm(syscall.EPOLLIN) == nil {
 			w.events = events
+			w.mu = mu
 			w.parked.Store(monoNow())
+			mu.Unlock()
 			readErr := w.conn.Read(w.poll)
+			if readErr != nil {
+				// poll holds mu only once it has events.
+				mu.Lock()
+			}
 			w.parked.Store(0)
 			w.events = nil
 			if errors.Is(readErr, os.ErrDeadlineExceeded) &&
@@ -384,6 +506,11 @@ func (e *Engine) nudgeLoop() {
 	if !epollReadable(w.epfd) {
 		return
 	}
+	w.wakeParked()
+}
+
+// wakeParked wakes the loop parked on w.
+func (w *epollWaiter) wakeParked() {
 	if f := w.nudge.Load(); f != nil {
 		// A deadline passed wakes the goroutine parked in Read, and readies
 		// it on this P.
