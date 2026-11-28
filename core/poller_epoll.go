@@ -250,13 +250,6 @@ func (e *Engine) workerPoll() {
 	}
 }
 
-// workerRounds counts the rounds workers ran for parked loops.
-var workerRounds atomic.Uint64
-
-// WorkerPollRounds reports how many loop rounds workers have run; see
-// workerPoll. An experiment's counter.
-func WorkerPollRounds() uint64 { return workerRounds.Load() }
-
 // epollWaiter has a loop wait for events parked in the runtime's network
 // poller rather than blocked in epoll_wait.
 //

@@ -33,6 +33,7 @@ import (
 	"time"
 
 	fib "github.com/lesismal/fib"
+	"github.com/lesismal/fib/core"
 	fibhttp "github.com/lesismal/fib/http"
 	"github.com/lesismal/fib/http3"
 	fibtls "github.com/lesismal/fib/tls"
@@ -304,6 +305,7 @@ func snapshot() stats {
 		Requests:       requests.Load(),
 		BytesOut:       bytesOut.Load(),
 		Paths:          make(map[string]int64),
+		Extra:          map[string]string{"worker_poll_rounds": strconv.FormatUint(core.WorkerPollRounds(), 10)},
 	}
 	pathHits.Range(func(k, v any) bool {
 		s.Paths[k.(string)] = v.(*atomic.Int64).Load()

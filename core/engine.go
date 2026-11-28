@@ -641,6 +641,13 @@ func (e *Engine) submitReady(pool TaskPool, ready []*Connection, tasks []taskpoo
 	return tasks
 }
 
+// workerRounds counts the rounds workers ran for parked loops.
+var workerRounds atomic.Uint64
+
+// WorkerPollRounds reports how many loop rounds workers have run; see
+// workerPoll. An experiment's counter.
+func WorkerPollRounds() uint64 { return workerRounds.Load() }
+
 // trySubmitReady is submitReady for a round a worker runs: it must not wait
 // for room in the pool it runs on, so what the pool turns away goes back on
 // redeliver, still scheduled, for the loop's next round.
