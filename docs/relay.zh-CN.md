@@ -98,8 +98,9 @@ release: lock(dir); if held { held = false; from.HoldReadsFor(HoldRelay, false) 
 - **每个方向一个标志、一把锁**，只在积压超过水位时才用到。锁把"注册并暂停"和"清零并恢复"串行化：
   如果释放在 `HoldReadsFor(true)` 返回之前触发，它会等锁，然后解除暂停，所以释放不会覆盖一次更新的
   暂停，暂停也不会重复注册。
-- **快路径不加锁。** 目标是 `*Connection` 时，不拿它的互斥锁直接读积压（`pendingBytes + corkedPending`，
-  没有排队的文件）；只有超过水位时才调用要拿锁的 `NotifyOutput`。fit 的 L4 转发原来每次读都调用
+- **快路径不加锁。** 目标是 `*Connection`，或者发送排在自己独占的连接上（`RelayQueue`：HTTP/1.1 `Tunnel` 的
+  `QueueConnection`）时，不拿互斥锁直接读积压（`pendingBytes + corkedPending`，没有排队的文件）；只有超过水位时才调用
+  要拿锁的 `NotifyOutput`。fit 的 L4 转发原来每次读都调用
   `NotifyOutput`（也就每次都拿目标的锁），Upgrade 转发每次读调用 `Tunnel.Unsent()`；现在都只是两次原子
   读。`Tunnel.NotifyOutput` 在 HTTP/1.1 上也先做同样的无锁检查。
 - **用 `HoldRelay` 而不是 `HoldReads`。** 应用的暂停和转发的暂停互不影响。
@@ -110,12 +111,14 @@ release: lock(dir); if held { held = false; from.HoldReadsFor(HoldRelay, false) 
   按自己的积压暂停一侧，会让它停止读取那个它正等着转发其回复的对端，"写出去才读"的上游就会永远等下去
   （见 `Connection.SetWriteBackpressure`）。
 
-**等待阶段。** A 侧可以在 B 存在之前开始（上游还在拨号）。这期间 A 发来的数据先缓存，最多到水位，之后
-暂停 A 的读（`HoldRelay`），剩下的留在 A 的 socket 里。`Attach(b)` 先把缓存的数据发给 b，这一步和 B
-不在时 `Forward` 拿的是同一把互斥锁，所以顺序不乱；然后恢复 A 的读，除非 b 的积压超过水位，那就等 b
-排空时再恢复。如果 A 已经先关闭（客户端在上游拨号期间写完就挂断），`Attach` 仍然把 A 发来的数据发给 b，
-发完后关闭 b，并返回 false；`Fail()` 结束一个 B 没能建立的转发，之后才接上的 B 会被关闭。A 侧是 UDP 时，
-每个数据报单独缓存，超过水位的丢弃，因为暂停对 UDP 不起作用。
+**等待阶段。** A 侧可以在 B 存在之前开始（上游还在拨号）。`NewRelay` 立即暂停 A 的读（`HoldRelay`），客户端这期间发来的
+数据留在它的 socket 里，不占这里的内存；A 已经读到的数据（创建转发的那一轮可能读到）先缓存，最多到水位。`Attach(b)` 先把缓存的
+数据发给 b，这一步和 B 不在时 `Forward` 拿的是同一把互斥锁，所以顺序不乱；然后恢复 A 的读，除非 b 的积压超过水位，那就等 b 排空
+时再恢复。如果 A 已经先关闭（客户端在上游拨号期间写完就挂断），`Attach` 仍然把 A 发来的数据发给 b，发完后关闭 b，并返回 false；
+`Fail()` 结束一个 B 没能建立的转发，之后才接上的 B 会被关闭。A 侧是 UDP 时不暂停（暂停对 UDP 不起作用）：每个数据报单独缓存，
+超过水位的丢弃。第一版在拨号期间先把 A 读到水位为止（fib 的 SOCKS 服务器就是这样）；与 fit main 的 A/B 显示，在 100 条连接
+一上来各发 16 KiB 时峰值 RSS 多 4%（每条连接前几个字节的副本），所以改为一开始就暂停，和 fit 原来手写的 L4 转发、websockify
+桥接一样。
 
 **关闭传递。** `Closed(from)` 用 `CloseAfterSend` 关闭另一侧（UDP 一侧立即关闭），关闭前已经发出的
 数据仍会送达。被暂停的一侧由正在关闭的一侧的 `NotifyOutput` 释放，它在关闭时也会回调。半关闭（把 FIN

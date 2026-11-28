@@ -429,6 +429,17 @@ func (t *Tunnel) NotifySendable(limit int, fn func(error)) bool {
 	return false
 }
 
+// QueueConnection is the connection whose send queue holds what is sent
+// through the tunnel, over HTTP/1.1, where it is the tunnel's alone, and nil
+// over HTTP/2 and HTTP/3: a fib.Relay looks at its backlog without its lock
+// (fib.RelayQueue).
+func (t *Tunnel) QueueConnection() *fib.Connection {
+	if c, ok := t.w.(*fib.Connection); ok && c == t.conn {
+		return c
+	}
+	return nil
+}
+
 // NotifyOutput is NotifySendable as a fib.RelaySide has it, so that a
 // fib.Relay can join two tunnels, or a tunnel and a connection: when more
 // than limit bytes sent through the tunnel are still waiting to go it

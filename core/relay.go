@@ -64,8 +64,8 @@ const (
 type RelayConfig struct {
 	// Watermark is how much may wait to go to one side before the other
 	// side's reads are held, until no more than half of it does. Zero is
-	// DefaultRelayWatermark. It also bounds what side A may send before B
-	// is attached: past it, A's reads are held.
+	// DefaultRelayWatermark. It also bounds what is kept of side A's bytes
+	// before B is attached.
 	Watermark int64
 	// Splice asks each direction to be moved with Connection.SpliceTo, out
 	// of user space, once both sides are attached, where both are
@@ -92,9 +92,9 @@ type RelayConfig struct {
 // release never undoes a newer hold. Being HoldRelay's, neither touches a
 // hold the application set with HoldReads.
 //
-// Side A may begin before side B is there: what it sends meanwhile is kept,
-// up to the watermark, past which its reads are held, and goes to B first
-// when Attach joins it. A side that closes closes the other once what was
+// Side A may begin before side B is there: its reads are held until Attach
+// joins B, and what it had read already is kept, up to the watermark, and
+// goes to B first. A side that closes closes the other once what was
 // sent to it has gone (Closed).
 //
 // The sides' handlers call it: Forward from each side's OnData, Closed from
@@ -131,17 +131,33 @@ type relayDir struct {
 	bytes atomic.Int64
 }
 
-// relaySide is a side as a direction sends to it. conn is the side as a
-// Connection, whose backlog is looked at without its lock first, so that a
-// send that leaves it short costs no more than two loads.
+// relaySide is a side as a direction sends to it. conn is the connection
+// whose send queue holds what the side is sent, the side itself or an
+// HTTP/1.1 tunnel's (RelayQueue), whose backlog is looked at without its
+// lock first, so that a send that leaves it short costs no more than two
+// loads.
 type relaySide struct {
 	s    RelaySide
 	conn *Connection
 }
 
 func newRelaySide(s RelaySide) *relaySide {
-	c, _ := s.(*Connection)
-	return &relaySide{s: s, conn: c}
+	switch v := s.(type) {
+	case *Connection:
+		return &relaySide{s: s, conn: v}
+	case RelayQueue:
+		return &relaySide{s: s, conn: v.QueueConnection()}
+	}
+	return &relaySide{s: s}
+}
+
+// RelayQueue is a RelaySide whose sends queue on a connection of its own,
+// as an HTTP/1.1 tunnel's do: a relay sending to it looks at that
+// connection's backlog without its lock before it calls NotifyOutput.
+// QueueConnection reports nil for a side with no such connection, as an
+// HTTP/2 or HTTP/3 tunnel, whose connection carries other streams too.
+type RelayQueue interface {
+	QueueConnection() *Connection
 }
 
 // backpressureSetter is a side whose own backlog may pace its reads, which
@@ -149,8 +165,12 @@ func newRelaySide(s RelaySide) *relaySide {
 type backpressureSetter interface{ SetWriteBackpressure(on bool) }
 
 // NewRelay returns a relay whose side A is a, which carries nothing until
-// Attach joins side B: what a sends meanwhile is kept, up to the
-// watermark, and a's reads are held past it.
+// Attach joins side B: a's reads are held from now until then, with
+// HoldRelay, and what a has read already, as the round that makes the relay
+// may have, is kept for B, up to the watermark. The rest waits in a's
+// socket, costing no memory here while B is being dialed. A datagram side
+// is not held, as UDP has no flow control to hold it with: its datagrams
+// are kept, each as one, up to the watermark, and dropped past it.
 func NewRelay(a RelaySide, cfg RelayConfig) *Relay {
 	r := &Relay{a: a, limit: cfg.Watermark, splice: cfg.Splice}
 	if r.limit <= 0 {
@@ -162,6 +182,10 @@ func NewRelay(a RelaySide, cfg RelayConfig) *Relay {
 	r.dirs[RelayB].to.Store(newRelaySide(a))
 	if s, ok := a.(backpressureSetter); ok {
 		s.SetWriteBackpressure(false)
+	}
+	if !isDatagrams(a) {
+		r.dirs[RelayA].held.Store(true)
+		a.HoldReadsFor(HoldRelay, true)
 	}
 	return r
 }

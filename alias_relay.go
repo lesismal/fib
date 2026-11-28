@@ -46,3 +46,8 @@ const RelayB = core.RelayB
 // Relay.Attach joins side B: what a sends meanwhile is kept, up to the
 // watermark, and a's reads are held past it.
 func NewRelay(a RelaySide, cfg RelayConfig) *Relay { return core.NewRelay(a, cfg) }
+
+// RelayQueue is a RelaySide whose sends queue on a connection of its own,
+// as an HTTP/1.1 tunnel's do, whose backlog a Relay looks at without its
+// lock.
+type RelayQueue = core.RelayQueue

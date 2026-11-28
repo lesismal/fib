@@ -110,9 +110,10 @@ release: lock(dir); if held { held = false; from.HoldReadsFor(HoldRelay, false) 
   lock orders "arm and hold" against "clear and release": a release that fires before
   `HoldReadsFor(true)` returns waits for the lock and then lifts the hold, so a release never
   undoes a newer hold, and a hold is never armed twice.
-- **The fast path takes no lock.** For a `*Connection` target the backlog (`pendingBytes +
-  corkedPending`, no queued file) is read without its mutex; `NotifyOutput`, which takes it, runs
-  only past the watermark. fit's L4 relay called `NotifyOutput` (and so took the target's lock) on
+- **The fast path takes no lock.** For a `*Connection` target, or a side whose sends queue on a
+  connection of its own (`RelayQueue`: an HTTP/1.1 `Tunnel`'s `QueueConnection`), the backlog
+  (`pendingBytes + corkedPending`, no queued file) is read without its mutex; `NotifyOutput`, which
+  takes it, runs only past the watermark. fit's L4 relay called `NotifyOutput` (and so took the target's lock) on
   every read, and its upgrade relay `Tunnel.Unsent()`; both are now two loads. `Tunnel.NotifyOutput`
   does the same lock-free look over HTTP/1.1.
 - **`HoldRelay`, not `HoldReads`.** The application's holds and the relay's are independent.
@@ -125,14 +126,19 @@ release: lock(dir); if held { held = false; from.HoldReadsFor(HoldRelay, false) 
   waits to pass on, and an upstream that reads only after its writes go through then waits forever
   (see `Connection.SetWriteBackpressure`).
 
-**Pending phase.** Side A may start before B exists (the upstream is being dialed). What A sends
-meanwhile is kept, up to the watermark, after which A's reads are held (`HoldRelay`), leaving the
-rest in A's socket. `Attach(b)` sends the kept bytes to b first, under the relay's mutex that
+**Pending phase.** Side A may start before B exists (the upstream is being dialed). `NewRelay`
+holds A's reads at once (`HoldRelay`), so what the client sends meanwhile waits in its socket and
+costs no memory here; what A had read already (the round that makes the relay may have) is kept, up
+to the watermark. `Attach(b)` sends the kept bytes to b first, under the relay's mutex that
 `Forward` also takes while B is missing, so order is preserved; then it lets A go, unless b's
 backlog is past the watermark, when b's drain does. If A closed first (a client that writes and
 hangs up while the upstream dials), `Attach` still sends b what A sent, closes b once that has gone,
-and reports false; `Fail()` ends a relay whose B never came, and closes a B attached after it. A UDP side A keeps each datagram as one and drops
-those past the watermark, since holds do nothing on UDP.
+and reports false; `Fail()` ends a relay whose B never came, and closes a B attached after it. A UDP
+side A is not held (holds do nothing on UDP): each datagram is kept as one, those past the
+watermark dropped. A first version read A up to the watermark during the dial instead, as fib's
+SOCKS server does; the A/B against fit main showed it as +4% peak RSS at 100 connections that send
+16 KiB at once (a copy of each connection's first bytes), so it holds from the start, as fit's
+hand-written L4 relay and websockify bridge did.
 
 **Close propagation.** `Closed(from)` closes the other side with `CloseAfterSend` (at once for a
 UDP side), so what was sent before the close still goes. A held side is let go by the closing
