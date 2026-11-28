@@ -56,6 +56,7 @@ measures, optimizes where it pays, and updates the row.
 | Bencode | `bittorrent/bencode` | yes (`BenchmarkMarshalStruct`, `BenchmarkUnmarshalStruct`) | no | No optimization recorded |
 | uTP | `bittorrent/utp` | no | no | Throughput and allocations per packet against libutp |
 | SOCKS relay | `socks` | no | no | Relay throughput and allocations per connection |
+| Relay pacing (`Relay`, `HoldReadsFor`) | `core` | partial (2026-11-29, through fit's L4 and WebSocket proxies on the benchmark host, fit's `bench/results/relay-2026-11-29.md`) | no | A benchmark of its own in fib: `Forward` per read with the target under and past the watermark, against the hand-written pairing; spliced relays (`RelayConfig.Splice`) against user-space ones |
 | File watching | `filewatch` | yes (`BenchmarkWatchWatched`) | yes (047fd40) | — |
 
 ## Open todo

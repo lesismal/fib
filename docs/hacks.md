@@ -560,8 +560,15 @@ Data: func(c *fib.Connection, data []byte) {
 - Callable from any goroutine; calls do not nest (the last call wins); `ReadsHeld()` reports the
   state.
 - No effect on UDP connections (the event loop has already read the datagrams).
-- `fibhttp`'s streamed body uses it for backpressure; use it for your own binary protocol or for
-  a forwarding proxy that must not let a slow consumer blow up memory.
+- `fibhttp`'s streamed body uses it for backpressure; use it for your own binary protocol.
+- Holds of different owners are kept apart: `HoldReadsFor(fib.HoldRelay, ...)` is a second hold
+  beside `HoldReads`'s (`fib.HoldApp`), and reads resume only once both are let go, so a relay's
+  release never lifts the application's hold.
+- For a forwarding proxy, don't write the pairing yourself: `fib.Relay` sends each side's bytes to
+  the other, holds the sender (with `HoldRelay`) while the receiver has more than the watermark
+  unsent, resumes it at half (`NotifyOutput`), keeps early bytes while the upstream dials, closes
+  each side after the other and counts the bytes; it takes `*fib.Connection`, `*fibhttp.Tunnel`
+  (HTTP/1.1, HTTP/2, HTTP/3) or any `fib.RelaySide`. See [Relay pacing](relay.md).
 - This is fundamentally different from "blocking in the callback": blocking occupies a worker,
   while `HoldReads` makes the connection **stop being scheduled** and the worker goes straight
   back to the pool.

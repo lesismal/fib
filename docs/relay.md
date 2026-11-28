@@ -15,7 +15,7 @@ each side by hand: after each `Send`, if the target's unsent backlog is past a w
 source's reads, and let them go when the target's `NotifyOutput(watermark, fn)` says the backlog
 has drained to half (or the target is closing).
 
-That pairing was written by hand in at least eight places, each with its own "held" flag and lock,
+That pairing was written by hand in at least six places, each with its own "held" flag and lock,
 and each slightly different:
 
 | Where | Pacing | Hold flag | Notes |
@@ -129,8 +129,9 @@ release: lock(dir); if held { held = false; from.HoldReadsFor(HoldRelay, false) 
 meanwhile is kept, up to the watermark, after which A's reads are held (`HoldRelay`), leaving the
 rest in A's socket. `Attach(b)` sends the kept bytes to b first, under the relay's mutex that
 `Forward` also takes while B is missing, so order is preserved; then it lets A go, unless b's
-backlog is past the watermark, when b's drain does. If A closed first, `Attach` closes b and reports
-false; `Fail()` ends a relay whose B never came. A UDP side A keeps each datagram as one and drops
+backlog is past the watermark, when b's drain does. If A closed first (a client that writes and
+hangs up while the upstream dials), `Attach` still sends b what A sent, closes b once that has gone,
+and reports false; `Fail()` ends a relay whose B never came, and closes a B attached after it. A UDP side A keeps each datagram as one and drops
 those past the watermark, since holds do nothing on UDP.
 
 **Close propagation.** `Closed(from)` closes the other side with `CloseAfterSend` (at once for a
@@ -174,7 +175,9 @@ cannot be spliced is relayed through `Forward`.
   moves no more bytes until the application lets go;
 - early data past the watermark (1 MiB at 32 KiB) reaches B in order, with A held meanwhile;
 - close propagates both ways after the queued bytes, and `Bytes` counts them;
-- a failed dial closes the client; a late `Attach` after A closed closes B and reports false.
+- a failed dial closes the client; a late `Attach` after A closed sends B what A sent, then closes
+  it, and reports false (fit's L4 test `TestTCPHangUp/client` found this case: a client that writes
+  and closes before the upstream opens).
 
 `core/relay_splice_linux_test.go` covers the spliced relay: echo both ways and close propagation
 with the bytes still in the pipe.

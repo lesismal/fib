@@ -409,8 +409,8 @@ func TestRelayClosePropagates(t *testing.T) {
 	})
 }
 
-// A dial that fails closes the client; a B attached after A has gone is
-// closed, and Attach says so.
+// A dial that fails closes the client; a B attached after A has gone gets
+// what A sent before it went, and is then closed, and Attach says so.
 func TestRelayFailAndLateAttach(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -430,9 +430,11 @@ func TestRelayFailAndLateAttach(t *testing.T) {
 		Open:  func(c *Connection) { opened <- c },
 		Close: func(c *Connection, _ error) { closed <- c },
 	})
-	_ = dialProxy(t, srv)
-	_ = dialProxy(t, srv)
-	a, b := <-opened, <-opened
+	peerA := dialProxy(t, srv)
+	a := <-opened
+	peerB := dialProxy(t, srv)
+	b := <-opened
+	_ = peerA
 	r := NewRelay(a, RelayConfig{})
 	r.Forward(RelayA, []byte("early"))
 	r.Closed(RelayA)
@@ -446,5 +448,8 @@ func TestRelayFailAndLateAttach(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the late B was not closed")
+	}
+	if got, err := io.ReadAll(peerB); err != nil || string(got) != "early" {
+		t.Fatalf("B's peer read %q (%v), want what A sent, then the end", got, err)
 	}
 }

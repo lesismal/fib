@@ -168,8 +168,10 @@ func NewRelay(a RelaySide, cfg RelayConfig) *Relay {
 
 // Attach joins b to the relay as side B: what A sent before goes to b first,
 // and A's reads, if they were held for it, are let go once b has taken no
-// more than the watermark of it. It reports false, having closed b, when A
-// closed first; Attach is called once.
+// more than the watermark of it. When A has closed already, b still gets
+// what A sent and is then closed once that has gone, and Attach reports
+// false; after Fail it closes b at once, and reports false too. Attach is
+// called once.
 func (r *Relay) Attach(b RelaySide) bool {
 	if s, ok := b.(backpressureSetter); ok {
 		s.SetWriteBackpressure(false)
@@ -177,12 +179,13 @@ func (r *Relay) Attach(b RelaySide) bool {
 	to := newRelaySide(b)
 	r.dirs[RelayB].from.Store(to)
 	r.mu.Lock()
-	if r.aGone || r.bDone {
+	if r.bDone {
 		r.mu.Unlock()
 		_ = b.Close()
 		return false
 	}
 	r.bDone = true
+	gone := r.aGone
 	early, ends := r.early, r.ends
 	r.early, r.ends = nil, nil
 	if len(early) > 0 {
@@ -199,6 +202,15 @@ func (r *Relay) Attach(b RelaySide) bool {
 	}
 	r.dirs[RelayA].to.Store(to)
 	r.mu.Unlock()
+	if gone {
+		// A's Closed found no B to close: this is its close of B.
+		if isDatagrams(b) {
+			_ = b.Close()
+		} else {
+			b.CloseAfterSend()
+		}
+		return false
+	}
 	d := &r.dirs[RelayA]
 	if d.held.Load() {
 		// Held for the early bytes: let go now, unless b has more than the
@@ -250,7 +262,8 @@ func (r *Relay) keep(data []byte) {
 		r.Forward(RelayA, data)
 		return
 	}
-	if r.aGone {
+	if r.aGone || r.bDone {
+		// A has ended, its last bytes after its close, or B never comes.
 		r.mu.Unlock()
 		return
 	}
@@ -306,15 +319,20 @@ func (d *relayDir) release() {
 
 // Closed is told that from has closed, from its OnClose: the other side is
 // closed once what was sent to it has gone, at once for a datagram one. A
-// closes no B that is not attached yet; Attach then closes it instead.
+// that closes before B is attached leaves that to Attach, which sends B
+// what A sent before closing it.
 func (r *Relay) Closed(from RelayEnd) {
+	var to *relaySide
 	if from&1 == RelayA {
 		r.mu.Lock()
 		r.aGone = true
-		r.early, r.ends = nil, nil
+		// Under the lock, so that an Attach either sees aGone or has stored
+		// B for this to close.
+		to = r.dirs[RelayA].to.Load()
 		r.mu.Unlock()
+	} else {
+		to = r.dirs[RelayB].to.Load()
 	}
-	to := r.dirs[from&1].to.Load()
 	if to == nil {
 		return
 	}

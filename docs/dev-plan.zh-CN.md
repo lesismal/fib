@@ -50,6 +50,7 @@
 | Bencode | `bittorrent/bencode` | 是（`BenchmarkMarshalStruct`、`BenchmarkUnmarshalStruct`） | 否 | 没有优化记录 |
 | uTP | `bittorrent/utp` | 否 | 否 | 对比 libutp 的吞吐和每包分配 |
 | SOCKS 中继 | `socks` | 否 | 否 | 中继吞吐和每连接分配 |
+| 转发节流（`Relay`、`HoldReadsFor`） | `core` | 部分（2026-11-29，在基准测试主机上通过 fit 的 L4 和 WebSocket 代理测量，见 fit 的 `bench/results/relay-2026-11-29.md`） | 否 | fib 自己的基准：目标低于和超过水位时每次读的 `Forward` 开销，对比手写的配对；splice 转发（`RelayConfig.Splice`）对比用户态转发 |
 | 文件监视 | `filewatch` | 是（`BenchmarkWatchWatched`） | 是（047fd40） | — |
 
 ## 待办

@@ -479,8 +479,13 @@ Data: func(c *fib.Connection, data []byte) {
 - 恢复读时 **不需要对端再发任何字节**：重新注册读事件会把已攒下的数据直接投递。
 - 可以在任意 goroutine 调用，不嵌套（以最后一次调用为准），`ReadsHeld()` 查状态。
 - UDP 连接上不生效（数据报已被事件循环读走）。
-- `fibhttp` 的流式 body 就是用它做背压的；你自己的二进制协议、转发代理想要"慢消费者不撑爆内存"，
-  就用它。
+- `fibhttp` 的流式 body 就是用它做背压的；你自己的二进制协议也可以用它。
+- 不同持有者的暂停互不覆盖：`HoldReadsFor(fib.HoldRelay, ...)` 是和 `HoldReads`（`fib.HoldApp`）
+  并列的另一个暂停，两个都解除后才恢复读，所以转发解除暂停不会顺带解除应用自己的暂停。
+- 转发代理不要自己手写这套配对：`fib.Relay` 把一侧读到的数据发到另一侧，接收方未发出的数据超过水位
+  就暂停发送方（`HoldRelay`），降到一半时恢复（`NotifyOutput`），上游拨号期间缓存早到的数据，一侧关闭
+  后在发完已排队数据时关闭另一侧，并统计字节数；两端可以是 `*fib.Connection`、`*fibhttp.Tunnel`
+  （HTTP/1.1、HTTP/2、HTTP/3）或任何 `fib.RelaySide`。见[转发节流](relay.zh-CN.md)。
 - 这与"回调里阻塞"根本不同：阻塞会占着 worker；`HoldReads` 让连接**不再被调度**，worker 立即还给池。
 
 排查"明明水位线远大于单条消息却触发了背压"：看 `Engine.Stats()` 的 `ReadsPausedByWatermark`
