@@ -4,6 +4,7 @@ package http
 
 import (
 	"errors"
+	"math"
 	stdhttp "net/http"
 	"strings"
 	"sync"
@@ -99,6 +100,12 @@ type Tunnel struct {
 	opened, delivering, ended, told bool
 	greeted, shutdown               bool
 	err                             error
+
+	// holds are the reasons' holds HoldReadsFor set on a writer that paces
+	// the tunnel itself, a bit for each fib.HoldReason; the writer holds
+	// while any is set. holdMu orders them.
+	holdMu sync.Mutex
+	holds  uint8
 }
 
 // Conn is the connection the tunnel runs on. On HTTP/2 and HTTP/3 it is
@@ -325,13 +332,31 @@ type TunnelNotifier interface {
 // giving the peer room for more, so that at most what its window allowed
 // already still arrives. Holds do not nest: the last call wins. It may be
 // called from any goroutine, OnTunnelData included, and does nothing on a
-// tunnel whose writer cannot pace it.
-func (t *Tunnel) HoldReads(hold bool) {
+// tunnel whose writer cannot pace it. It is HoldReadsFor with fib.HoldApp.
+func (t *Tunnel) HoldReads(hold bool) { t.HoldReadsFor(fib.HoldApp, hold) }
+
+// HoldReadsFor is HoldReads for one reason, as Connection.HoldReadsFor is:
+// the tunnel takes in nothing while any reason's hold is set, so that a
+// relay's release (fib.HoldRelay) never lifts the handler's own hold.
+func (t *Tunnel) HoldReadsFor(reason fib.HoldReason, hold bool) {
 	switch w := t.w.(type) {
 	case *fib.Connection:
-		w.HoldReads(hold)
+		w.HoldReadsFor(reason, hold)
 	case TunnelPacer:
-		w.HoldReads(hold)
+		if reason > 7 {
+			return
+		}
+		bit := uint8(1) << reason
+		t.holdMu.Lock()
+		holds := t.holds &^ bit
+		if hold {
+			holds |= bit
+		}
+		if (holds != 0) != (t.holds != 0) {
+			w.HoldReads(holds != 0)
+		}
+		t.holds = holds
+		t.holdMu.Unlock()
 	}
 }
 
@@ -402,6 +427,19 @@ func (t *Tunnel) NotifySendable(limit int, fn func(error)) bool {
 		return w.NotifySendable(limit, fn)
 	}
 	return false
+}
+
+// NotifyOutput is NotifySendable as a fib.RelaySide has it, so that a
+// fib.Relay can join two tunnels, or a tunnel and a connection: when more
+// than limit bytes sent through the tunnel are still waiting to go it
+// arranges for fn to run once no more than half of limit are, or with an
+// error once the tunnel has ended, and reports true. Over HTTP/1.1 it looks
+// at the connection's backlog without its lock first.
+func (t *Tunnel) NotifyOutput(limit int64, fn func(error)) bool {
+	if c, ok := t.w.(*fib.Connection); ok && outputwait.Queued != nil && outputwait.Queued(c) <= limit {
+		return false
+	}
+	return t.NotifySendable(int(min(limit, math.MaxInt32)), fn)
 }
 
 // Upgrade switches the request to protocol, whose data handler then takes,

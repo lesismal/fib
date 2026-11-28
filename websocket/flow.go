@@ -229,12 +229,17 @@ func (c *Connection) OnWritable(fn func(error)) bool {
 // much of it as was read, until reads resume. Nothing at all is read while
 // reads are held, pings and close frames included, so a peer's ping goes
 // unanswered until then: hold for less time than the peer waits for a pong.
-func (c *Connection) HoldReads(hold bool) {
+func (c *Connection) HoldReads(hold bool) { c.HoldReadsFor(fib.HoldApp, hold) }
+
+// HoldReadsFor is HoldReads for one reason; see fib.Connection.HoldReadsFor.
+// A relay that holds the WebSocket's reads for the other side's backlog uses
+// fib.HoldRelay, so that its release never lifts the application's hold.
+func (c *Connection) HoldReadsFor(reason fib.HoldReason, hold bool) {
 	switch t := c.conn.(type) {
 	case *fib.Connection:
-		t.HoldReads(hold)
+		t.HoldReadsFor(reason, hold)
 	case *epollhttp.Tunnel:
-		t.HoldReads(hold)
+		t.HoldReadsFor(reason, hold)
 	}
 }
 

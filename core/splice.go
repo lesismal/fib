@@ -49,6 +49,13 @@ type Splice struct {
 	// with a nil err, or why they will not. A splice that cannot finish
 	// closes the destination, whose stream it has cut in the middle.
 	Written func(err error)
+	// UntilEOF has the splice finish, rather than fail, when the source's
+	// peer ends its side before as many bytes as Begin asked for have come:
+	// Read is told what came with a nil err, the bytes still go to the
+	// destination, and the source's next read for OnData meets the end,
+	// which closes it as ever. A relay, which moves everything until the end,
+	// asks Begin for math.MaxInt64 bytes with it.
+	UntilEOF bool
 }
 
 // SpliceTo moves the next bytes that arrive on c to dst's socket through a
@@ -424,6 +431,11 @@ func (c *Connection) spliceRound() (more bool, err error) {
 				return false, nil
 			}
 		default:
+			if err == nil && j.cb.UntilEOF {
+				// The peer ended its side: what came is all there is, and the
+				// read that goes back to OnData meets the end again.
+				return c.spliceTaken(j, 0), nil
+			}
 			if err == nil {
 				err = io.ErrUnexpectedEOF
 			}

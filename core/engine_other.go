@@ -813,10 +813,11 @@ type Connection struct {
 	mu                                 sync.Mutex
 	events                             []portableEvent
 	scheduled, closing, closeDelivered bool
-	// readHeld is an application-driven read pause, set through HoldReads.
-	// readWake is what the reader goroutine parks on while it is set.
-	readHeld bool
-	readWake *sync.Cond
+	// readHolds are the read pauses set through HoldReadsFor, a bit for
+	// each HoldReason. readWake is what the reader goroutine parks on while
+	// any is set.
+	readHolds uint8
+	readWake  *sync.Cond
 	// readShut and writeShut record CloseRead and CloseWrite. Guarded by mu.
 	readShut, writeShut bool
 	// lingerFor is what CloseAfterSendLinger asked for, and lingering marks
@@ -981,13 +982,21 @@ func (c *Connection) closeWithError(err error) {
 // HoldReads stops or resumes reading from this connection. See the native
 // backends' HoldReads: here the connection's reader goroutine parks while the
 // hold is set, which leaves the peer's bytes in the socket.
-func (c *Connection) HoldReads(hold bool) {
-	if c.udp {
+func (c *Connection) HoldReads(hold bool) { c.HoldReadsFor(HoldApp, hold) }
+
+// HoldReadsFor is HoldReads for one reason; see the native backends'.
+func (c *Connection) HoldReadsFor(reason HoldReason, hold bool) {
+	if c.udp || reason > HoldRelay {
 		return
 	}
+	bit := uint8(1) << reason
 	c.mu.Lock()
-	if c.readHeld != hold {
-		c.readHeld = hold
+	holds := c.readHolds &^ bit
+	if hold {
+		holds |= bit
+	}
+	if holds != c.readHolds {
+		c.readHolds = holds
 		if c.readWake == nil {
 			c.readWake = sync.NewCond(&c.mu)
 		}
@@ -995,6 +1004,10 @@ func (c *Connection) HoldReads(hold bool) {
 	}
 	c.mu.Unlock()
 }
+
+// backlogWithin reports true on the portable backend, whose Send writes
+// before it returns.
+func (c *Connection) backlogWithin(int64) bool { return true }
 
 // NotifyOutput reports false on the portable backend, whose Send writes
 // before it returns, so nothing is ever left queued to wait for.
@@ -1009,10 +1022,16 @@ func (c *Connection) NotifyWritable(func()) bool { return false }
 func (c *Connection) SetWriteBackpressure(bool) {}
 
 // ReadsHeld reports whether HoldReads is currently holding reads back.
-func (c *Connection) ReadsHeld() bool {
+func (c *Connection) ReadsHeld() bool { return c.ReadsHeldFor(HoldApp) }
+
+// ReadsHeldFor reports whether reason's hold is set.
+func (c *Connection) ReadsHeldFor(reason HoldReason) bool {
+	if reason > HoldRelay {
+		return false
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.readHeld
+	return c.readHolds&(1<<reason) != 0
 }
 
 // awaitReadable parks the reader goroutine while reads are held, and reports
@@ -1020,7 +1039,7 @@ func (c *Connection) ReadsHeld() bool {
 func (c *Connection) awaitReadable() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for c.readHeld && !c.closing {
+	for c.readHolds != 0 && !c.closing {
 		if c.readWake == nil {
 			c.readWake = sync.NewCond(&c.mu)
 		}
@@ -1147,6 +1166,11 @@ func (c *Connection) sendClosed() bool {
 	c.mu.Unlock()
 	return closing
 }
+
+// CloseAfterSend closes the connection once what Send accepted has gone,
+// which on this backend it has by the time Send returns, after the layer's
+// closing message.
+func (c *Connection) CloseAfterSend() { c.CloseAfterSendLinger(0) }
 
 // CloseAfterSendLinger is CloseAfterSend for a connection whose peer may
 // still be sending: rather than close with input unread, which makes the

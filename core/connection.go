@@ -250,7 +250,15 @@ const (
 	// its pipe, which pauses its reads as a hold does.
 	flagSplicing
 	flagSpliceWait
+	// flagRelayHeld is a relay's pause, set through HoldReadsFor with
+	// HoldRelay, beside the application's flagReadHeld: the two are kept
+	// apart so that a relay letting go of its hold never lifts the
+	// application's, and the other way round. Either holds the reads.
+	flagRelayHeld
 )
+
+// flagsHeld are the holds, any one of which pauses the reads.
+const flagsHeld = flagReadHeld | flagRelayHeld
 
 // attachSeq is the unit of the sequence count kept in the upper half of
 // connFlags, which is odd while SetAttachment is writing the attachment.
@@ -888,9 +896,9 @@ func (c *Connection) pauseDecision(readPaused bool) (pause, byBudget bool) {
 		// full, paces them, and a hold the splice's Begin lets go of.
 		return c.flags.has(flagSpliceWait), false
 	}
-	if c.flags.has(flagReadHeld) {
-		// The application asked for the socket to be left alone; only it can
-		// say when reads resume.
+	if c.flags.has(flagsHeld) {
+		// The application, or a relay, asked for the socket to be left
+		// alone; only it can say when reads resume.
 		return true, false
 	}
 	e := c.engine
@@ -1494,7 +1502,7 @@ func (c *Connection) process() {
 			closeErr = c.socketError()
 			alive = false
 		} else if alive && events&(evHup|evRdHup)&^deferred != 0 {
-			if c.flags.has(flagReadHeld) || c.roundStalled {
+			if c.flags.has(flagsHeld) || c.roundStalled {
 				// The handler holds reads, or the round's read stopped short
 				// for a hold or the write budget, so what the peer sent
 				// before it ended may still be in the socket, behind the
@@ -1769,6 +1777,14 @@ func init() {
 	}
 }
 
+// backlogWithin reports, without the lock, whether no more than limit bytes
+// sent are queued for the socket: a relay's look before it takes NotifyOutput's
+// lock, which only a backlog past limit needs. A cork's bytes not folded in
+// yet count, as waitOutput counts them, and a queued file makes it false.
+func (c *Connection) backlogWithin(limit int64) bool {
+	return c.pendingBytes.Load()+c.corkedPending.Load() <= limit && !c.flags.has(flagFileQueued)
+}
+
 // unsent is how many bytes Send accepted are still queued for the socket,
 // and what is left of the files SendFile queued. A flush writes and then
 // uncounts what the socket took under c.mu, so read under it the count never
@@ -1921,15 +1937,40 @@ func (c *Connection) stallRead() {
 // current read round stops before its next read. Holds do not nest: the last
 // call wins, and a hold left set on a closed connection is harmless. It does
 // nothing on a UDP connection, whose datagrams the event loop has already read.
-func (c *Connection) HoldReads(hold bool) {
-	if c.udp != nil || c.flags.set(flagReadHeld, hold) == hold {
+// It is HoldReadsFor with HoldApp; a Relay's holds are kept apart from it.
+func (c *Connection) HoldReads(hold bool) { c.HoldReadsFor(HoldApp, hold) }
+
+// HoldReadsFor is HoldReads for one reason: it sets or lifts reason's hold,
+// and reads stop while any reason's hold is set. Within one reason holds do
+// not nest, as with HoldReads. An unknown reason does nothing.
+func (c *Connection) HoldReadsFor(reason HoldReason, hold bool) {
+	flag := reason.flag()
+	if c.udp != nil || flag == 0 || c.flags.set(flag, hold) == hold {
 		return
 	}
 	c.engine.request(command{kind: commandRefresh, connection: c})
 }
 
+// flag is the connection flag that records reason's hold, or zero for a
+// reason there is none for.
+func (r HoldReason) flag() connFlag {
+	switch r {
+	case HoldApp:
+		return flagReadHeld
+	case HoldRelay:
+		return flagRelayHeld
+	}
+	return 0
+}
+
 // ReadsHeld reports whether HoldReads is currently holding reads back.
 func (c *Connection) ReadsHeld() bool { return c.flags.has(flagReadHeld) }
+
+// ReadsHeldFor reports whether reason's hold is set.
+func (c *Connection) ReadsHeldFor(reason HoldReason) bool {
+	flag := reason.flag()
+	return flag != 0 && c.flags.has(flag)
+}
 
 // SetWriteBackpressure says whether the connection's own backlog paces its
 // reads: while more than Config.WriteBufferHighWatermark of what it was sent
@@ -2090,7 +2131,7 @@ func (c *Connection) readLoop() error {
 			}
 			continue
 		}
-		if c.flags.has(flagReadHeld) {
+		if c.flags.has(flagsHeld) {
 			// The application is holding reads until it has worked through
 			// what it already has. Leave the rest in the socket, where TCP
 			// flow control slows the peer down instead of this side growing:
