@@ -228,19 +228,19 @@ func (e *Engine) workerPoll() {
 	if !e.roundMu.TryLock() {
 		return
 	}
-	if e.stopping.Load() || e.loop.Load() == nil {
-		e.roundMu.Unlock()
-		return
-	}
-	if e.workerEvents == nil {
-		e.workerEvents = make([]syscall.EpollEvent, e.pollBatchSize)
-	}
-	n, err := pollEvents(e.epollFD, e.workerEvents)
-	if n > 0 && err == nil {
-		e.workerRound = true
-		e.workerReady, e.workerTasks = e.runEvents(e.workerEvents[:n], e.workerReady, e.workerTasks)
-		e.workerRound = false
-		workerRounds.Add(1)
+	// However short its hold, a worker that took the lock lets it go through
+	// the check below: the loop may have come for its events meanwhile.
+	if !e.stopping.Load() && e.loop.Load() != nil {
+		if e.workerEvents == nil {
+			e.workerEvents = make([]syscall.EpollEvent, e.pollBatchSize)
+		}
+		n, err := pollEvents(e.epollFD, e.workerEvents)
+		if n > 0 && err == nil {
+			e.workerRound = true
+			e.workerReady, e.workerTasks = e.runEvents(e.workerEvents[:n], e.workerReady, e.workerTasks)
+			e.workerRound = false
+			workerRounds.Add(1)
+		}
 	}
 	e.roundMu.Unlock()
 	if w.missed.Swap(false) || e.stopping.Load() {
