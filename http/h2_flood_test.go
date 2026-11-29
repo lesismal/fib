@@ -5,6 +5,7 @@ package http
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -304,17 +305,31 @@ func TestH2ClientEndsServerFloods(t *testing.T) {
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			goAway := make(chan H2ErrorCode, 1)
+			// The server always says what it read, so that a GOAWAY the
+			// client never sent, or a reset threw away, fails the test
+			// rather than hanging it; the connection's deadline ends the
+			// server's reads.
+			goAway := make(chan error, 1)
 			url := cvH2cServe(t, func(p *cvH2cPeer, _ int) {
 				p.settings()
 				id, _, ok := p.request()
 				if !ok {
+					goAway <- fmt.Errorf("no request: read error %v", p.readErr)
 					return
 				}
 				p.write(tt.flood(p, id))
 				f, _, ok := p.await(h2FrameGoAway)
-				if ok && len(f.payload) >= 8 {
-					goAway <- H2ErrorCode(binary.BigEndian.Uint32(f.payload[4:]))
+				switch {
+				case !ok:
+					goAway <- fmt.Errorf("no GOAWAY: read error %v", p.readErr)
+				case len(f.payload) < 8:
+					goAway <- fmt.Errorf("GOAWAY payload of %d bytes", len(f.payload))
+				default:
+					if code := H2ErrorCode(binary.BigEndian.Uint32(f.payload[4:])); code != H2EnhanceYourCalm {
+						goAway <- fmt.Errorf("GOAWAY code %v, want ENHANCE_YOUR_CALM", code)
+					} else {
+						goAway <- nil
+					}
 				}
 				p.drain()
 			})
@@ -325,8 +340,8 @@ func TestH2ClientEndsServerFloods(t *testing.T) {
 			if !errors.As(err, &connErr) || connErr.Code != H2EnhanceYourCalm {
 				t.Fatalf("err = %v, want a connection error ENHANCE_YOUR_CALM", err)
 			}
-			if code := <-goAway; code != H2EnhanceYourCalm {
-				t.Fatalf("GOAWAY code %v, want ENHANCE_YOUR_CALM", code)
+			if err := <-goAway; err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

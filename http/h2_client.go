@@ -668,6 +668,13 @@ func (hc *h2ClientConn) shutdown(err error) {
 }
 
 // fail ends the connection with GOAWAY; OnClose then settles its streams.
+// The server may still be sending, often the very flood that failed it, and
+// a socket closed with bytes unread is reset rather than finished: the reset
+// throws away what it had not yet sent, GOAWAY among it, and what reached the
+// server and is unread there. So the connection lingers, as the server's does
+// after its own GOAWAY (closeAfterGoAway): it shuts its write side once
+// GOAWAY is out, then reads and drops what arrives until the server closes
+// its side, or for lingerTimeout at most.
 func (hc *h2ClientConn) fail(err *H2ConnError) {
 	hc.mu.Lock()
 	if !hc.closed {
@@ -679,7 +686,7 @@ func (hc *h2ClientConn) fail(err *H2ConnError) {
 	}
 	hc.mu.Unlock()
 	hc.client.retire(hc.cc)
-	hc.cc.conn.CloseAfterSend()
+	hc.cc.conn.CloseAfterSendLinger(lingerTimeout)
 }
 
 // closeIfDoneLocked closes a connection the server is retiring once its last
