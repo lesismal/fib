@@ -219,11 +219,25 @@ func TestStreamRequestBodyReadReportsWouldBlock(t *testing.T) {
 // TestStreamRequestBodyReadsToEOFWithoutOnBody covers the body that is all
 // there by the time the handler runs: it reads to io.EOF and answers, with no
 // callback and nothing retained.
+//
+// The whole request must reach the server as one TCP segment, which lands in
+// the socket all at once: a request in several segments can be read after
+// the threshold's worth has come and before the rest has, and the handler
+// then rightly meets ErrWouldBlock. One write is not one segment: an 8 KiB
+// body on a loopback with an MTU of 1500, as on the benchmark host, went in
+// six, and 7% of runs read the first five alone. So the body is 1 KiB past a
+// threshold of its own, and the request fits a segment even at IPv6's
+// minimum MTU of 1280; the handler reads it in small pieces.
 func TestStreamRequestBodyReadsToEOFWithoutOnBody(t *testing.T) {
-	addr := serveStreamingServer(t, streamingConfig(), func(c *Context) {
+	config := streamingConfig()
+	config.StreamRequestBodyThreshold = 256
+	addr := serveStreamingServer(t, config, func(c *Context) {
+		if bodyOf(c.Request) == nil {
+			t.Errorf("the body was buffered, want it streamed")
+		}
 		digest := sha256.New()
 		var total int64
-		buf := make([]byte, 4096)
+		buf := make([]byte, 100)
 		for {
 			n, err := c.Request.Body.Read(buf)
 			digest.Write(buf[:n])
@@ -239,9 +253,10 @@ func TestStreamRequestBodyReadsToEOFWithoutOnBody(t *testing.T) {
 			}
 		}
 	})
-	payload := bytes.Repeat([]byte("p"), 8<<10)
+	payload := bytes.Repeat([]byte("p"), 1<<10)
 	conn := dialRaw(t, addr)
-	// Header and body in one write, so the body is there when the handler is.
+	// Header and body in one write of one segment, so the body is there when
+	// the handler is.
 	conn.send(fmt.Sprintf("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: %d\r\n\r\n%s", len(payload), payload))
 	if _, body := conn.response(stdhttp.MethodPost); body != wantSizeAndDigest(payload) {
 		t.Fatalf("body = %q, want %q", body, wantSizeAndDigest(payload))
