@@ -86,9 +86,28 @@ func TestMuxAddresses(t *testing.T) {
 	if addrs := m.Addrs(); len(addrs) != 1 || addrs[0].Addr() != public || addrs[0].Port() == 0 {
 		t.Fatalf("public addresses %v", addrs)
 	}
+	if _, err := NewMux(e, MuxConfig{Network: "udp", Addr: "no-such-address"}); err == nil {
+		t.Fatal("a bad address accepted")
+	}
 	// A wildcard address advertises the interfaces', IPv4 ones only for an
-	// IPv4 socket.
+	// IPv4 socket. A host with none but loopback, such as a network
+	// namespace of its own, has nothing to advertise, and the Mux says so.
+	hosts, err := ice.HostAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	has4 := false
+	for _, h := range hosts {
+		has4 = has4 || h.Is4()
+	}
 	w, err := NewMux(e, MuxConfig{Network: "udp4"})
+	if !has4 {
+		if err == nil {
+			_ = w.Close()
+			t.Fatalf("wildcard mux with no IPv4 interface advertises %v", w.Addrs())
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +116,6 @@ func TestMuxAddresses(t *testing.T) {
 		if !a.Addr().Is4() || a.Addr().IsUnspecified() || a.Port() == 0 {
 			t.Fatalf("wildcard mux advertises %v", a)
 		}
-	}
-	if _, err := NewMux(e, MuxConfig{Network: "udp", Addr: "no-such-address"}); err == nil {
-		t.Fatal("a bad address accepted")
 	}
 }
 
