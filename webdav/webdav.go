@@ -1,0 +1,947 @@
+//go:build linux || darwin || dragonfly || freebsd || netbsd || openbsd || windows
+
+// Package webdav serves WebDAV (RFC 4918) on fib's HTTP server: classes 1
+// and 2, so OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE, PROPFIND,
+// PROPPATCH, LOCK and UNLOCK, over HTTP/1, HTTP/2 and HTTP/3 alike.
+//
+// A Handler serves a FileSystem: Dir, a directory on the local disk that no
+// request can reach outside of, or MemFS, a tree in memory. Write locks are
+// kept by a LockSystem, MemLS by default.
+//
+//	dir, err := webdav.NewDir("/srv/dav")
+//	...
+//	router.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
+//
+// Uploads larger than the server's Config.MaxBodyBytes need
+// Config.StreamRequestBody, with which PUT writes the body to the file as it
+// arrives rather than holding it in memory.
+package webdav
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"mime"
+	"net/url"
+	"os"
+	"path"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	stdhttp "net/http"
+
+	fibhttp "github.com/lesismal/fib/http"
+)
+
+const (
+	// DefaultMaxLockTimeout is the longest a lock lasts without a refresh
+	// when Handler.MaxLockTimeout is zero.
+	DefaultMaxLockTimeout = time.Hour
+	// DefaultMaxXMLBytes bounds a PROPFIND, PROPPATCH or LOCK body when
+	// Handler.MaxXMLBytes is zero.
+	DefaultMaxXMLBytes = 1 << 20
+
+	infiniteDepth = -1
+)
+
+// Handler serves WebDAV. Its fields are set before it serves its first
+// request, and not changed after.
+type Handler struct {
+	// Prefix is the URL path the tree is served under, taken off each
+	// request's path, as when the Handler is mounted under it. A request
+	// outside it is answered 404 Not Found.
+	Prefix string
+	// FileSystem is the tree served.
+	FileSystem FileSystem
+	// LockSystem keeps the locks; a MemLS when nil.
+	LockSystem LockSystem
+	// MaxLockTimeout is the longest a lock is granted for, whatever its
+	// Timeout header asks: DefaultMaxLockTimeout when zero, and no limit,
+	// Infinite included, when negative.
+	MaxLockTimeout time.Duration
+	// MaxXMLBytes bounds the XML body of PROPFIND, PROPPATCH and LOCK;
+	// DefaultMaxXMLBytes when zero.
+	MaxXMLBytes int64
+	// Logger, when set, is told of each request answered with a server
+	// error, and why.
+	Logger func(c *fibhttp.Context, err error)
+
+	once sync.Once
+	ls   LockSystem
+}
+
+func (h *Handler) locks() LockSystem {
+	h.once.Do(func() {
+		h.ls = h.LockSystem
+		if h.ls == nil {
+			h.ls = NewMemLS()
+		}
+	})
+	return h.ls
+}
+
+func (h *Handler) prefix() string {
+	p := strings.TrimRight(h.Prefix, "/")
+	if p != "" && p[0] != '/' {
+		p = "/" + p
+	}
+	return p
+}
+
+// stripPrefix turns a URL path into a FileSystem name.
+func (h *Handler) stripPrefix(p string) (string, bool) {
+	if prefix := h.prefix(); prefix != "" {
+		switch {
+		case p == prefix:
+			p = "/"
+		case strings.HasPrefix(p, prefix+"/"):
+			p = p[len(prefix):]
+		default:
+			return "", false
+		}
+	}
+	return path.Clean("/" + p), true
+}
+
+// href is the escaped URL path of a FileSystem name; a collection's ends in
+// a slash.
+func (h *Handler) href(name string, dir bool) string {
+	p := h.prefix() + name
+	if dir && !strings.HasSuffix(p, "/") {
+		p += "/"
+	}
+	return (&url.URL{Path: p}).EscapedPath()
+}
+
+// urlName turns a URL from a Destination or If header into a FileSystem
+// name, false for one on another host or outside Prefix.
+func (h *Handler) urlName(c *fibhttp.Context, raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, c.Request.Host) {
+		return "", false
+	}
+	return h.stripPrefix(u.Path)
+}
+
+func (h *Handler) ServeHTTP(c *fibhttp.Context) {
+	name, ok := h.stripPrefix(c.Request.URL.Path)
+	if !ok {
+		h.status(c, stdhttp.StatusNotFound)
+		return
+	}
+	if h.FileSystem == nil {
+		h.fail(c, errors.New("webdav: Handler has no FileSystem"))
+		return
+	}
+	now := time.Now()
+	submitted, status := h.checkIf(c, name, now)
+	if status != 0 {
+		h.status(c, status)
+		return
+	}
+	switch c.Request.Method {
+	case stdhttp.MethodOptions:
+		h.options(c, name)
+	case stdhttp.MethodGet, stdhttp.MethodHead:
+		h.get(c, name)
+	case stdhttp.MethodPut:
+		h.put(c, name, now, submitted)
+	case stdhttp.MethodDelete:
+		h.delete(c, name, now, submitted)
+	case "MKCOL":
+		h.mkcol(c, name, now, submitted)
+	case "COPY":
+		h.copyMove(c, name, now, submitted, false)
+	case "MOVE":
+		h.copyMove(c, name, now, submitted, true)
+	case "PROPFIND":
+		h.propfind(c, name, now)
+	case "PROPPATCH":
+		h.proppatch(c, name, now, submitted)
+	case "LOCK":
+		h.lock(c, name, now, submitted)
+	case "UNLOCK":
+		h.unlock(c, name, now)
+	default:
+		_ = c.WriteResponse(fibhttp.Response{
+			StatusCode: stdhttp.StatusMethodNotAllowed,
+			Header:     stdhttp.Header{"Allow": {allowed(true, true)}},
+		})
+	}
+}
+
+// status answers with a status and its text.
+func (h *Handler) status(c *fibhttp.Context, status int) {
+	h.respond(c, status, nil, nil)
+}
+
+func (h *Handler) respond(c *fibhttp.Context, status int, header stdhttp.Header, body []byte) {
+	if body == nil && status >= 400 {
+		body = []byte(stdhttp.StatusText(status) + "\n")
+		if header == nil {
+			header = stdhttp.Header{}
+		}
+		header.Set("Content-Type", "text/plain; charset=utf-8")
+	}
+	_ = c.WriteResponse(fibhttp.Response{StatusCode: status, Header: header, Body: body})
+}
+
+func (h *Handler) respondXML(c *fibhttp.Context, status int, header stdhttp.Header, body []byte) {
+	if header == nil {
+		header = stdhttp.Header{}
+	}
+	header.Set("Content-Type", "application/xml; charset=utf-8")
+	h.respond(c, status, header, body)
+}
+
+// fail answers an error with the status it maps to.
+func (h *Handler) fail(c *fibhttp.Context, err error) {
+	status := errStatus(err)
+	if status >= 500 && h.Logger != nil {
+		h.Logger(c, err)
+	}
+	h.status(c, status)
+}
+
+func errStatus(err error) int {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return stdhttp.StatusNotFound
+	case errors.Is(err, os.ErrExist):
+		return stdhttp.StatusMethodNotAllowed
+	case errors.Is(err, os.ErrPermission), errors.Is(err, errInvalidName):
+		return stdhttp.StatusForbidden
+	case errors.Is(err, errTooLarge):
+		return stdhttp.StatusRequestEntityTooLarge
+	case errors.Is(err, errBadXML):
+		return stdhttp.StatusBadRequest
+	}
+	return stdhttp.StatusInternalServerError
+}
+
+// parentName is the name of the collection name is in.
+func parentName(name string) string { return path.Dir(name) }
+
+// depth parses the Depth header, def when there is none.
+func depth(c *fibhttp.Context, def int) (int, bool) {
+	switch strings.ToLower(strings.TrimSpace(c.Request.Header.Get("Depth"))) {
+	case "":
+		return def, true
+	case "0":
+		return 0, true
+	case "1":
+		return 1, true
+	case "infinity":
+		return infiniteDepth, true
+	}
+	return 0, false
+}
+
+// checkIf evaluates the If header (RFC 4918, 10.4): it answers 412 when no
+// list in it holds, and returns the lock tokens it submits.
+func (h *Handler) checkIf(c *fibhttp.Context, name string, now time.Time) (map[string]bool, int) {
+	v := c.Request.Header.Get("If")
+	if v == "" {
+		return nil, 0
+	}
+	lists, err := parseIf(v)
+	if err != nil {
+		return nil, stdhttp.StatusBadRequest
+	}
+	ctx := c.Context()
+	submitted := map[string]bool{}
+	holds := false
+	for _, list := range lists {
+		for _, cond := range list.conditions {
+			if cond.token != "" && !cond.not {
+				submitted[cond.token] = true
+			}
+		}
+		if holds {
+			continue
+		}
+		target := name
+		if list.resource != "" {
+			n, ok := h.urlName(c, list.resource)
+			if !ok {
+				continue
+			}
+			target = n
+		}
+		holds = h.listHolds(ctx, now, target, list)
+	}
+	if !holds {
+		return nil, stdhttp.StatusPreconditionFailed
+	}
+	return submitted, 0
+}
+
+func (h *Handler) listHolds(ctx context.Context, now time.Time, name string, list ifList) bool {
+	var locks []Lock
+	looked := false
+	etag, tagged := "", false
+	for _, cond := range list.conditions {
+		var ok bool
+		if cond.token != "" {
+			if !looked {
+				locks, looked = h.locks().Lookup(now, name, false), true
+			}
+			for _, l := range locks {
+				if l.Token == cond.token {
+					ok = true
+					break
+				}
+			}
+		} else {
+			if !tagged {
+				if info, err := h.FileSystem.Stat(ctx, name); err == nil {
+					etag = etagOf(info)
+				}
+				tagged = true
+			}
+			ok = etag != "" && strings.TrimPrefix(cond.etag, "W/") == etag
+		}
+		if ok == cond.not {
+			return false
+		}
+	}
+	return true
+}
+
+// lockCheck is a resource a request changes: deep for a whole subtree, and
+// member when the request adds or removes it from its parent collection,
+// which a lock on the parent protects.
+type lockCheck struct {
+	name   string
+	deep   bool
+	member bool
+}
+
+// confirmLocks returns the first lock the request must hold the token of
+// but did not submit, or nil when it may go ahead.
+func (h *Handler) confirmLocks(now time.Time, submitted map[string]bool, checks ...lockCheck) *Lock {
+	ls := h.locks()
+	for _, check := range checks {
+		locks := ls.Lookup(now, check.name, check.deep)
+		if check.member && check.name != "/" {
+			locks = append(locks, ls.Lookup(now, parentName(check.name), false)...)
+		}
+		for i := range locks {
+			if !submitted[locks[i].Token] {
+				return &locks[i]
+			}
+		}
+	}
+	return nil
+}
+
+// locked answers 423 Locked for a lock whose token was not submitted.
+func (h *Handler) locked(c *fibhttp.Context, l *Lock) {
+	var b bytes.Buffer
+	b.WriteString(xmlHead + `<D:error xmlns:D="DAV:"><D:lock-token-submitted><D:href>`)
+	escapeAttr(&b, h.href(l.Root, false))
+	b.WriteString(`</D:href></D:lock-token-submitted></D:error>`)
+	h.respondXML(c, stdhttp.StatusLocked, nil, b.Bytes())
+}
+
+// dropLocks removes the locks rooted at name or below it, which a resource
+// deleted or moved away takes with it.
+func (h *Handler) dropLocks(now time.Time, name string) {
+	ls := h.locks()
+	for _, l := range ls.Lookup(now, name, true) {
+		if l.Root == name || isBelow(l.Root, name) {
+			_ = ls.Unlock(now, l.Token)
+		}
+	}
+}
+
+func allowed(exists, dir bool) string {
+	switch {
+	case !exists:
+		return "OPTIONS, LOCK, PUT, MKCOL"
+	case dir:
+		return "OPTIONS, LOCK, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND, GET, HEAD"
+	}
+	return "OPTIONS, LOCK, GET, HEAD, PUT, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND"
+}
+
+func (h *Handler) options(c *fibhttp.Context, name string) {
+	info, err := h.FileSystem.Stat(c.Context(), name)
+	_ = c.WriteResponse(fibhttp.Response{
+		StatusCode: stdhttp.StatusOK,
+		Header: stdhttp.Header{
+			"Allow":         {allowed(err == nil, err == nil && info.IsDir())},
+			"Dav":           {"1, 2"},
+			"Ms-Author-Via": {"DAV"},
+		},
+	})
+}
+
+func etagOf(info os.FileInfo) string {
+	return fmt.Sprintf(`"%x%x"`, info.ModTime().UnixNano(), info.Size())
+}
+
+func contentType(name string) string {
+	if t := mime.TypeByExtension(path.Ext(name)); t != "" {
+		return t
+	}
+	return "application/octet-stream"
+}
+
+func (h *Handler) get(c *fibhttp.Context, name string) {
+	ctx := c.Context()
+	info, err := h.FileSystem.Stat(ctx, name)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDONLY, 0)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	defer f.Close()
+	if info.IsDir() {
+		h.listing(c, name, f)
+		return
+	}
+	c.Header().Set("Etag", etagOf(info))
+	c.Header().Set("Content-Type", contentType(name))
+	stdhttp.ServeContent(c, c.Request, path.Base(name), info.ModTime(), f)
+}
+
+// listing answers GET on a collection with an HTML list of its members.
+func (h *Handler) listing(c *fibhttp.Context, name string, f File) {
+	infos, err := f.Readdir(0)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	sort.Slice(infos, func(i, j int) bool { return infos[i].Name() < infos[j].Name() })
+	var b bytes.Buffer
+	title := html.EscapeString(name)
+	b.WriteString("<!doctype html>\n<meta charset=\"utf-8\">\n<title>" + title + "</title>\n<h1>" + title + "</h1>\n<ul>\n")
+	if name != "/" {
+		b.WriteString("<li><a href=\"../\">../</a></li>\n")
+	}
+	for _, info := range infos {
+		n := info.Name()
+		if info.IsDir() {
+			n += "/"
+		}
+		ref := (&url.URL{Path: n}).EscapedPath()
+		if strings.Contains(n, ":") {
+			ref = "./" + ref
+		}
+		b.WriteString("<li><a href=\"" + html.EscapeString(ref) + "\">" + html.EscapeString(n) + "</a></li>\n")
+	}
+	b.WriteString("</ul>\n")
+	if c.Request.Method == stdhttp.MethodHead {
+		_ = c.WriteResponse(fibhttp.Response{StatusCode: stdhttp.StatusOK, Header: stdhttp.Header{
+			"Content-Type": {"text/html; charset=utf-8"},
+		}})
+		return
+	}
+	_ = c.Respond(stdhttp.StatusOK, "text/html; charset=utf-8", b.Bytes())
+}
+
+// hasBody reports whether the request carries a body.
+func hasBody(c *fibhttp.Context) bool {
+	return c.Request.ContentLength > 0 || c.RequestBody() != nil || len(c.Body()) > 0
+}
+
+var errTooLarge = errors.New("webdav: request body too large")
+
+// readBody hands fn the whole request body: at once when it arrived before
+// the handler ran, and once it has when it streams. A body over max is
+// errTooLarge.
+func (h *Handler) readBody(c *fibhttp.Context, fn func(body []byte, err error)) {
+	limit := h.MaxXMLBytes
+	if limit <= 0 {
+		limit = DefaultMaxXMLBytes
+	}
+	if c.RequestBody() == nil {
+		body := c.Body()
+		if int64(len(body)) > limit {
+			fn(nil, errTooLarge)
+			return
+		}
+		fn(body, nil)
+		return
+	}
+	var (
+		buf    []byte
+		failed bool
+	)
+	c.OnBody(func(data []byte, fin bool, err error) {
+		if err != nil || failed {
+			return
+		}
+		if int64(len(buf)+len(data)) > limit {
+			failed = true
+			fn(nil, errTooLarge)
+			return
+		}
+		buf = append(buf, data...)
+		if fin {
+			fn(buf, nil)
+		}
+	})
+}
+
+func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {
+	ctx := c.Context()
+	if c.Request.Header.Get("Content-Range") != "" {
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	info, err := h.FileSystem.Stat(ctx, name)
+	exists := err == nil
+	if exists && info.IsDir() {
+		h.status(c, stdhttp.StatusMethodNotAllowed)
+		return
+	}
+	if !exists {
+		if parent, err := h.FileSystem.Stat(ctx, parentName(name)); err != nil || !parent.IsDir() {
+			h.status(c, stdhttp.StatusConflict)
+			return
+		}
+	}
+	if l := h.confirmLocks(now, submitted, lockCheck{name: name, member: !exists}); l != nil {
+		h.locked(c, l)
+		return
+	}
+	f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	finish := func(werr error) {
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			h.fail(c, werr)
+			return
+		}
+		header := stdhttp.Header{}
+		if info, err := h.FileSystem.Stat(ctx, name); err == nil {
+			header.Set("Etag", etagOf(info))
+		}
+		status := stdhttp.StatusNoContent
+		if !exists {
+			status = stdhttp.StatusCreated
+		}
+		h.respond(c, status, header, nil)
+	}
+	if c.RequestBody() == nil {
+		_, err := f.Write(c.Body())
+		finish(err)
+		return
+	}
+	var werr error
+	c.OnBody(func(data []byte, fin bool, err error) {
+		if err != nil {
+			_ = f.Close()
+			return
+		}
+		if werr == nil && len(data) > 0 {
+			_, werr = f.Write(data)
+		}
+		if fin {
+			finish(werr)
+		}
+	})
+}
+
+func (h *Handler) delete(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {
+	ctx := c.Context()
+	if d, ok := depth(c, infiniteDepth); !ok || d != infiniteDepth {
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	if _, err := h.FileSystem.Stat(ctx, name); err != nil {
+		h.fail(c, err)
+		return
+	}
+	if l := h.confirmLocks(now, submitted, lockCheck{name: name, deep: true, member: true}); l != nil {
+		h.locked(c, l)
+		return
+	}
+	if err := h.FileSystem.RemoveAll(ctx, name); err != nil {
+		h.fail(c, err)
+		return
+	}
+	h.dropLocks(now, name)
+	h.status(c, stdhttp.StatusNoContent)
+}
+
+func (h *Handler) mkcol(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {
+	ctx := c.Context()
+	if hasBody(c) {
+		h.status(c, stdhttp.StatusUnsupportedMediaType)
+		return
+	}
+	if _, err := h.FileSystem.Stat(ctx, name); err == nil {
+		h.status(c, stdhttp.StatusMethodNotAllowed)
+		return
+	}
+	if parent, err := h.FileSystem.Stat(ctx, parentName(name)); err != nil || !parent.IsDir() {
+		h.status(c, stdhttp.StatusConflict)
+		return
+	}
+	if l := h.confirmLocks(now, submitted, lockCheck{name: name, member: true}); l != nil {
+		h.locked(c, l)
+		return
+	}
+	if err := h.FileSystem.Mkdir(ctx, name, 0o777); err != nil {
+		h.fail(c, err)
+		return
+	}
+	h.status(c, stdhttp.StatusCreated)
+}
+
+func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool, move bool) {
+	ctx := c.Context()
+	dest := c.Request.Header.Get("Destination")
+	if dest == "" {
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	dst, ok := h.urlName(c, dest)
+	if !ok {
+		h.status(c, stdhttp.StatusBadGateway)
+		return
+	}
+	if dst == name || isBelow(dst, name) || name == "/" {
+		h.status(c, stdhttp.StatusForbidden)
+		return
+	}
+	overwrite := true
+	switch c.Request.Header.Get("Overwrite") {
+	case "", "T", "t":
+	case "F", "f":
+		overwrite = false
+	default:
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	d, ok := depth(c, infiniteDepth)
+	if !ok || d == 1 || move && d != infiniteDepth {
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	info, err := h.FileSystem.Stat(ctx, name)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	if parent, err := h.FileSystem.Stat(ctx, parentName(dst)); err != nil || !parent.IsDir() {
+		h.status(c, stdhttp.StatusConflict)
+		return
+	}
+	_, err = h.FileSystem.Stat(ctx, dst)
+	exists := err == nil
+	if exists && !overwrite {
+		h.status(c, stdhttp.StatusPreconditionFailed)
+		return
+	}
+	checks := []lockCheck{{name: dst, deep: true, member: !exists}}
+	if move {
+		checks = append(checks, lockCheck{name: name, deep: true, member: true})
+	}
+	if l := h.confirmLocks(now, submitted, checks...); l != nil {
+		h.locked(c, l)
+		return
+	}
+	if exists {
+		if err := h.FileSystem.RemoveAll(ctx, dst); err != nil {
+			h.fail(c, err)
+			return
+		}
+		h.dropLocks(now, dst)
+	}
+	if move {
+		err = h.FileSystem.Rename(ctx, name, dst)
+		if err == nil {
+			h.dropLocks(now, name)
+		}
+	} else {
+		err = h.copyTree(ctx, name, dst, info, d)
+	}
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	if exists {
+		h.status(c, stdhttp.StatusNoContent)
+		return
+	}
+	h.status(c, stdhttp.StatusCreated)
+}
+
+// copyTree copies src to dst, a collection's members too unless depth is 0.
+// A member that is a symbolic link to a collection is copied as an empty
+// collection, so that a link cycle cannot make the copy endless.
+func (h *Handler) copyTree(ctx context.Context, src, dst string, info os.FileInfo, depth int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	fs := h.FileSystem
+	if info.IsDir() {
+		if err := fs.Mkdir(ctx, dst, info.Mode().Perm()); err != nil {
+			return err
+		}
+		sf, err := fs.OpenFile(ctx, src, os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		defer sf.Close()
+		if err := h.copyDeadProps(ctx, sf, nil, dst); err != nil {
+			return err
+		}
+		if depth == 0 {
+			return nil
+		}
+		infos, err := sf.Readdir(0)
+		if err != nil {
+			return err
+		}
+		for _, ci := range infos {
+			child := path.Join(src, ci.Name())
+			d := depth
+			if ci.Mode()&os.ModeSymlink != 0 {
+				if ci, err = fs.Stat(ctx, child); err != nil {
+					continue
+				}
+				d = 0
+			}
+			if err := h.copyTree(ctx, child, path.Join(dst, ci.Name()), ci, d); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	sf, err := fs.OpenFile(ctx, src, os.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer sf.Close()
+	df, err := fs.OpenFile(ctx, dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(df, sf); err != nil {
+		_ = df.Close()
+		return err
+	}
+	if err := h.copyDeadProps(ctx, sf, df, dst); err != nil {
+		_ = df.Close()
+		return err
+	}
+	return df.Close()
+}
+
+// copyDeadProps copies the dead properties of from to dst, opening dst when
+// to is nil.
+func (h *Handler) copyDeadProps(ctx context.Context, from, to File, dst string) error {
+	holder, ok := from.(DeadPropsHolder)
+	if !ok {
+		return nil
+	}
+	props, err := holder.DeadProps()
+	if err != nil || len(props) == 0 {
+		return err
+	}
+	if to == nil {
+		f, err := h.FileSystem.OpenFile(ctx, dst, os.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		to = f
+	}
+	target, ok := to.(DeadPropsHolder)
+	if !ok {
+		return nil
+	}
+	patch := Proppatch{Props: make([]Property, 0, len(props))}
+	for _, p := range props {
+		patch.Props = append(patch.Props, p)
+	}
+	return target.Patch([]Proppatch{patch})
+}
+
+func (h *Handler) unlock(c *fibhttp.Context, name string, now time.Time) {
+	v := strings.TrimSpace(c.Request.Header.Get("Lock-Token"))
+	if len(v) < 2 || v[0] != '<' || v[len(v)-1] != '>' {
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	token := v[1 : len(v)-1]
+	ls := h.locks()
+	for _, l := range ls.Lookup(now, name, false) {
+		if l.Token == token {
+			if err := ls.Unlock(now, token); err != nil {
+				break
+			}
+			h.status(c, stdhttp.StatusNoContent)
+			return
+		}
+	}
+	h.respondXML(c, stdhttp.StatusConflict, nil,
+		[]byte(xmlHead+`<D:error xmlns:D="DAV:"><D:lock-token-matches-request-uri/></D:error>`))
+}
+
+// timeout is the duration a LOCK's Timeout header gets, capped by
+// MaxLockTimeout.
+func (h *Handler) timeout(c *fibhttp.Context) time.Duration {
+	limit := h.MaxLockTimeout
+	if limit == 0 {
+		limit = DefaultMaxLockTimeout
+	}
+	want := time.Duration(0)
+	for _, v := range strings.Split(c.Request.Header.Get("Timeout"), ",") {
+		v = strings.TrimSpace(v)
+		if strings.EqualFold(v, "Infinite") {
+			want = -1
+			break
+		}
+		if len(v) > 7 && strings.EqualFold(v[:7], "Second-") {
+			if n, err := strconv.ParseUint(v[7:], 10, 32); err == nil {
+				want = time.Duration(n) * time.Second
+				break
+			}
+		}
+	}
+	switch {
+	case limit < 0 && want == 0:
+		return -1
+	case limit < 0:
+		return want
+	case want <= 0 || want > limit:
+		return limit
+	}
+	return want
+}
+
+func (h *Handler) lock(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {
+	d, ok := depth(c, infiniteDepth)
+	if !ok || d == 1 {
+		h.status(c, stdhttp.StatusBadRequest)
+		return
+	}
+	duration := h.timeout(c)
+	h.readBody(c, func(body []byte, err error) {
+		if err != nil {
+			h.fail(c, err)
+			return
+		}
+		ctx := c.Context()
+		ls := h.locks()
+		if len(bytes.TrimSpace(body)) == 0 {
+			// A refresh, of the lock whose token the If header submits.
+			for _, l := range ls.Lookup(now, name, false) {
+				if submitted[l.Token] {
+					refreshed, err := ls.Refresh(now, l.Token, duration)
+					if err != nil {
+						break
+					}
+					h.respondXML(c, stdhttp.StatusOK, nil, h.lockBody(now, refreshed))
+					return
+				}
+			}
+			h.status(c, stdhttp.StatusPreconditionFailed)
+			return
+		}
+		info, err := parseLockInfo(body)
+		if err != nil {
+			h.fail(c, err)
+			return
+		}
+		_, err = h.FileSystem.Stat(ctx, name)
+		exists := err == nil
+		if !exists {
+			if parent, err := h.FileSystem.Stat(ctx, parentName(name)); err != nil || !parent.IsDir() {
+				h.status(c, stdhttp.StatusConflict)
+				return
+			}
+		}
+		details := LockDetails{Root: name, Duration: duration, OwnerXML: info.owner, ZeroDepth: d == 0, Shared: info.shared}
+		token, err := ls.Create(now, details)
+		if errors.Is(err, ErrLocked) {
+			h.status(c, stdhttp.StatusLocked)
+			return
+		}
+		if err != nil {
+			h.fail(c, err)
+			return
+		}
+		status := stdhttp.StatusOK
+		if !exists {
+			// LOCK of an unmapped URL creates an empty resource (RFC 4918,
+			// 7.3).
+			f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
+			if err == nil {
+				err = f.Close()
+			}
+			if err != nil {
+				_ = ls.Unlock(now, token)
+				h.fail(c, err)
+				return
+			}
+			status = stdhttp.StatusCreated
+		}
+		l := Lock{Token: token, LockDetails: details, Expires: expiry(now, duration)}
+		h.respondXML(c, status, stdhttp.Header{"Lock-Token": {"<" + token + ">"}}, h.lockBody(now, l))
+	})
+}
+
+// lockBody is a LOCK response: the lockdiscovery of the lock granted.
+func (h *Handler) lockBody(now time.Time, l Lock) []byte {
+	var b bytes.Buffer
+	b.WriteString(xmlHead + `<D:prop xmlns:D="DAV:"><D:lockdiscovery>`)
+	h.activeLock(&b, now, l)
+	b.WriteString("</D:lockdiscovery></D:prop>")
+	return b.Bytes()
+}
+
+func (h *Handler) activeLock(b *bytes.Buffer, now time.Time, l Lock) {
+	b.WriteString("<D:activelock><D:locktype><D:write/></D:locktype><D:lockscope>")
+	if l.Shared {
+		b.WriteString("<D:shared/>")
+	} else {
+		b.WriteString("<D:exclusive/>")
+	}
+	b.WriteString("</D:lockscope><D:depth>")
+	if l.ZeroDepth {
+		b.WriteString("0")
+	} else {
+		b.WriteString("infinity")
+	}
+	b.WriteString("</D:depth>")
+	if l.OwnerXML != "" {
+		b.WriteString("<D:owner>" + l.OwnerXML + "</D:owner>")
+	}
+	b.WriteString("<D:timeout>")
+	if l.Expires.IsZero() {
+		b.WriteString("Infinite")
+	} else {
+		left := (l.Expires.Sub(now) + time.Second - 1) / time.Second
+		fmt.Fprintf(b, "Second-%d", max(left, 0))
+	}
+	b.WriteString("</D:timeout><D:locktoken><D:href>")
+	escapeAttr(b, l.Token)
+	b.WriteString("</D:href></D:locktoken><D:lockroot><D:href>")
+	escapeAttr(b, h.href(l.Root, false))
+	b.WriteString("</D:href></D:lockroot></D:activelock>")
+}

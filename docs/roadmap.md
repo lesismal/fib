@@ -117,6 +117,7 @@ Each protocol document (`http1*.md`, `http2*.md`, `http3*.md`, `webrtc*.md`, `me
 | Streaming media limits and intentional omissions | `docs/media.zh-CN.md`, "配置与限制", "有意没有实现的功能" | `docs/media.md`, "Configuration and limits", "Intentionally not implemented" |
 | KCP decisions and compatibility | `docs/kcp.zh-CN.md`, "待审的决定" | `docs/kcp.md`, "Decisions pending review" |
 | BitTorrent decisions, BEP coverage and interop | `docs/bittorrent.zh-CN.md`, "待审的决定", "BEP 覆盖" | `docs/bittorrent.md`, "Decisions pending review", "BEP coverage" |
+| WebDAV decisions and litmus results | `docs/webdav.zh-CN.md`, "待审的决定", "一致性测试" | `docs/webdav.md`, "Decisions pending review", "Conformance" |
 | Engine, TLS and WebSocket trade-offs | `docs/guide.zh-CN.md`, the relevant sections | The same (the guide is Chinese only) |
 | Load-test method and conclusions | `docs/loadtest.zh-CN.md` | `docs/loadtest.md` |
 | Benchmark and optimization status of each hot-path feature | `docs/dev-plan.zh-CN.md` | `docs/dev-plan.md` |

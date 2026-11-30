@@ -117,6 +117,7 @@
 | 流媒体限制与有意不做 | `docs/media.zh-CN.md` "配置与限制"、"有意没有实现的功能" | `docs/media.md` "Configuration and limits"、"Intentionally not implemented" |
 | KCP 的决定与兼容性 | `docs/kcp.zh-CN.md`，"待审的决定" | `docs/kcp.md`，"Decisions pending review" |
 | BitTorrent 的决定、BEP 覆盖与互通 | `docs/bittorrent.zh-CN.md`，"待审的决定"、"BEP 覆盖" | `docs/bittorrent.md`，"Decisions pending review"、"BEP coverage" |
+| WebDAV 的决定与 litmus 结果 | `docs/webdav.zh-CN.md`，"待审的决定"、"一致性测试" | `docs/webdav.md`，"Decisions pending review"、"Conformance" |
 | 引擎、TLS、WebSocket 的取舍 | `docs/guide.zh-CN.md` 对应小节 | 同左（guide 只有中文） |
 | 压测方法与结论 | `docs/loadtest.zh-CN.md` | `docs/loadtest.md` |
 | 各热路径功能的基准测试与优化状态 | `docs/dev-plan.zh-CN.md` | `docs/dev-plan.md` |

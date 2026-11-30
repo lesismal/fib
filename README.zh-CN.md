@@ -47,6 +47,7 @@ HTTP/3、WebSocket 和 WebRTC，以及基于 RTMP、RTSP、SRT、HTTP-FLV、HLS 
 | WebRTC | ✓ | ✓ | 多个 PeerConnection 共用一个 UDP 端口：ICE（lite 与 full、trickle）、DTLS 1.2-SRTP、data channel、供 SFU 使用的 RTP 转发、支持 UDP、TCP 与 TLS 的 TURN 客户端与服务端（配额、事件与统计、热加载、drain），全部自行实现；可与浏览器和 pion 互通（[详见](docs/webrtc.zh-CN.md)） |
 | 流媒体 | ✓ | ✓ | RTMP/RTMPS（Enhanced RTMP）、TCP 与 UDP 的 RTSP、SRT、HTTP-FLV 与 WebSocket-FLV、fMP4 或 TS 分片的 HLS 及 LL-HLS、WHIP 与 WHEP，由一个 hub 在它们之间转封装、不转码；每种协议都有拉流转发和转推；与 ffmpeg 和 Chromium 互通验证（[详见](docs/media.zh-CN.md)） |
 | BitTorrent | ✓ | ✓ | bencode、.torrent 文件与磁力链接（v1、v2 与 hybrid）、HTTP 与 UDP tracker 的客户端和服务端、带 Fast 与扩展协议、ut_metadata、ut_pex 和 MSE 加密的 peer wire 协议、带 LEDBAT 的 uTP，以及支持 BEP 42/44/51 的主线 DHT；uTP、DHT 与 UDP tracker 客户端共用一个 UDP 端口；下载和做种 v1、v2、hybrid torrent 的客户端，可边下载边读文件，通过 tracker、DHT、PEX、本地发现和 web seed 找数据源；与 libtorrent、anacrolix/torrent、anacrolix/dht、libutp 和 opentracker 互通验证（[详见](docs/bittorrent.zh-CN.md)） |
+| WebDAV | ✓ | — | 在 HTTP 服务器上实现 RFC 4918 的 class 1 与 class 2（HTTP/1.1、HTTP/2、HTTP/3）：带死属性的 PROPFIND/PROPPATCH、COPY/MOVE、独占与共享写锁及 `If` 头；用 `os.Root` 限定范围的磁盘后端和内存后端；CI 中跑 litmus（[详见](docs/webdav.zh-CN.md)） |
 
 ### 引擎
 
@@ -209,6 +210,7 @@ gRPC，通常另外用 quic-go、gorilla/websocket、grpc-go。
 - [KCP](docs/kcp.zh-CN.md)：分层、按需 flush、与 kcp-go 和 kcptun 的对应、服务端的会话规则，以及与 kcp-go 的互通
 - [BitTorrent](docs/bittorrent.zh-CN.md)：各个包、TCP 与 UDP 共用一个端口、各协议、客户端、BEP 覆盖情况，以及与
   libtorrent、anacrolix/torrent、anacrolix/dht、libutp 和 opentracker 的互通验证
+- [WebDAV](docs/webdav.zh-CN.md)：处理器、各方法、锁与 If 头、后端、litmus 结果以及待审的决定
 - [路线图](docs/roadmap.zh-CN.md)：计划中但未做、以及有意不做的项，各带原因、成本量级和重新评估的条件
 - [开发计划](docs/dev-plan.zh-CN.md)：每个热路径功能是否已做基准测试和优化，以及还要测什么
 - [压测](docs/loadtest.zh-CN.md)：`benchmark/loadtest` 压测、结果，以及整体响应发给慢客户端时的内存代价

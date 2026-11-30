@@ -52,11 +52,12 @@
 | SOCKS 中继 | `socks` | 否 | 否 | 中继吞吐和每连接分配 |
 | 转发节流（`Relay`、`HoldReadsFor`） | `core` | 部分（2026-11-29，在基准测试主机上通过 fit 的 L4 和 WebSocket 代理测量，见 fit 的 `bench/results/relay-2026-11-29.md`） | 否 | fib 自己的基准：目标低于和超过水位时每次读的 `Forward` 开销，对比手写的配对；splice 转发（`RelayConfig.Splice`）对比用户态转发 |
 | 文件监视 | `filewatch` | 是（`BenchmarkWatchWatched`） | 是（047fd40） | — |
+| WebDAV：PROPFIND 的 Multi-Status XML、文件的 PUT 与 GET、锁 | `webdav` | 否 | 否 | 对成员很多的集合做 PROPFIND Depth 1（生成的 XML 及每个成员的分配）；`Dir` 上 PUT 和 GET 的吞吐，对比 `x/net/webdav`；锁很多时的 `MemLS.Lookup`（它逐个扫描） |
 
 ## 待办
 
 根据上表，留给压测任务的：
 
-- 完全没有基准：KCP、STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继。
+- 完全没有基准：KCP、STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
 - 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器。
 - 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode。

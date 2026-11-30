@@ -58,13 +58,14 @@ measures, optimizes where it pays, and updates the row.
 | SOCKS relay | `socks` | no | no | Relay throughput and allocations per connection |
 | Relay pacing (`Relay`, `HoldReadsFor`) | `core` | partial (2026-11-29, through fit's L4 and WebSocket proxies on the benchmark host, fit's `bench/results/relay-2026-11-29.md`) | no | A benchmark of its own in fib: `Forward` per read with the target under and past the watermark, against the hand-written pairing; spliced relays (`RelayConfig.Splice`) against user-space ones |
 | File watching | `filewatch` | yes (`BenchmarkWatchWatched`) | yes (047fd40) | — |
+| WebDAV: PROPFIND Multi-Status XML, PUT and GET of files, locks | `webdav` | no | no | PROPFIND Depth 1 on a collection of many members (the XML built and its allocations per member); PUT and GET throughput on `Dir` against `x/net/webdav`; `MemLS.Lookup` with many locks (it scans them all) |
 
 ## Open todo
 
 From the table, for benchmark tasks:
 
 - Not benchmarked at all: KCP, STUN/ICE/TURN relay, media hub and the muxers other than HLS, uTP,
-  SOCKS relay.
+  SOCKS relay, WebDAV.
 - Benchmarked only in part: UDP batching and GSO, the HTTP/2 client, the HLS muxer.
 - Benchmarked but not (fully) optimized: TLS handshakes, permessage-deflate, arpc, SCTP, SRTP,
   bencode.

@@ -48,6 +48,7 @@ uSockets, workflow, axum, h2, quiche and rustls.
 | WebRTC | ✓ | ✓ | PeerConnections sharing one UDP port: ICE (lite and full, trickle), DTLS 1.2-SRTP, data channels, RTP forwarding for SFUs, and a TURN client and server over UDP, TCP and TLS (quotas, events and stats, hot reload, drain), all written from scratch; talks to browsers and pion ([details](docs/webrtc.md)) |
 | Streaming media | ✓ | ✓ | RTMP/RTMPS (Enhanced RTMP), RTSP over TCP and UDP, SRT, HTTP-FLV and WebSocket-FLV, HLS with fMP4 or TS segments and LL-HLS, WHIP and WHEP, joined by a hub that remuxes between them without transcoding; pull and push relays for each; checked against ffmpeg and Chromium ([details](docs/media.md)) |
 | BitTorrent | ✓ | ✓ | bencode, .torrent files and magnet links (v1, v2 and hybrid), HTTP and UDP trackers in both roles, the peer wire protocol with the Fast and extension protocols, ut_metadata, ut_pex and MSE encryption, uTP with LEDBAT, and the mainline DHT with BEP 42/44/51; uTP, the DHT and the UDP tracker client share one UDP port; a client that downloads and seeds v1, v2 and hybrid torrents, streams files as they download, and finds peers through trackers, the DHT, PEX, local discovery and web seeds; checked against libtorrent, anacrolix/torrent, anacrolix/dht, libutp and opentracker ([details](docs/bittorrent.md)) |
+| WebDAV | ✓ | — | RFC 4918 classes 1 and 2 on the HTTP server (HTTP/1.1, HTTP/2, HTTP/3): PROPFIND/PROPPATCH with dead properties, COPY/MOVE, exclusive and shared write locks with the `If` header; a disk backend confined by `os.Root` and an in-memory one; litmus in CI ([details](docs/webdav.md)) |
 
 ### Engine
 
@@ -242,6 +243,8 @@ HTTP/3, WebSocket or gRPC; those usually come from quic-go, gorilla/websocket an
   the server's session rules, and the interop with kcp-go
 - [BitTorrent](docs/bittorrent.md): the packages, one port for TCP and UDP, each protocol, the client,
   the BEPs covered, and the interop with libtorrent, anacrolix/torrent, anacrolix/dht, libutp and opentracker
+- [WebDAV](docs/webdav.md): the handler, the methods, locks and the If header, the backends, the
+  litmus results and the decisions pending review
 - [Roadmap](docs/roadmap.md): what is planned but not done, and what is deliberately not done, with the reason, the rough cost and when to reconsider each
 - [Dev plan](docs/dev-plan.md): for every hot-path feature, whether it has been benchmarked and
   optimized, and what is left to measure
