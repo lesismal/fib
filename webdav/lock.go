@@ -3,6 +3,7 @@
 package webdav
 
 import (
+	"container/heap"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -35,6 +36,9 @@ type LockDetails struct {
 	// Shared is a shared lock, which other shared locks may overlap; an
 	// exclusive one overlaps no other lock.
 	Shared bool
+	// Principal is who took the lock, as Handler.Principal names them; ""
+	// when the Handler has no Principal. A LockSystem keeps it as given.
+	Principal string
 }
 
 // Lock is a live lock.
@@ -48,7 +52,12 @@ type Lock struct {
 
 // LockSystem keeps the write locks of a Handler. Names are as FileSystem
 // takes them. Every method is given the current time, so that a lock past
-// its timeout is gone.
+// its timeout is gone. Each method is atomic on its own; the Handler makes a
+// request's lookups and the change it then makes one step by holding the
+// names it touches (see Handler), so a LockSystem needs no Confirm of its
+// own. A LockSystem shared between Handlers, or between servers, does not
+// get that from one Handler's holds: it is then for the FileSystem and the
+// LockSystem together to keep a lock from being granted mid-change.
 type LockSystem interface {
 	// Create grants a new lock and returns its token, or ErrLocked when it
 	// would overlap a lock it may not: any lock, for an exclusive one, and
@@ -62,16 +71,43 @@ type LockSystem interface {
 	// those rooted above it with depth infinity. With deep, it also returns
 	// the locks rooted below name.
 	Lookup(now time.Time, name string, deep bool) []Lock
+	// Get returns the live lock whose token is token, or ErrNoSuchLock.
+	Get(now time.Time, token string) (Lock, error)
 }
 
-// MemLS is a LockSystem held in memory.
+// MemLS is a LockSystem held in memory. Its locks are indexed by the path of
+// their roots, so finding the locks that cover a name costs the name's depth
+// and a deep lookup the size of the locked part of the subtree below it,
+// however many other locks there are; and expired locks leave through a heap
+// ordered by expiry, so expiring costs only the locks that expire.
 type MemLS struct {
-	mu    sync.Mutex
-	locks map[string]*Lock
+	mu      sync.Mutex
+	byToken map[string]*memLock
+	root    lockNode
+	expiry  expiryHeap
+}
+
+// memLock is a Lock in a MemLS.
+type memLock struct {
+	Lock
+	node *lockNode
+	// index is the lock's place in the expiry heap, -1 for one that does
+	// not expire.
+	index int
+}
+
+// lockNode is a name in the tree of lock roots: the locks rooted at it, and
+// how many are rooted at it or below. A node with none is removed.
+type lockNode struct {
+	parent   *lockNode
+	name     string
+	children map[string]*lockNode
+	locks    []*memLock
+	count    int
 }
 
 // NewMemLS returns an empty MemLS.
-func NewMemLS() *MemLS { return &MemLS{locks: map[string]*Lock{}} }
+func NewMemLS() *MemLS { return &MemLS{byToken: map[string]*memLock{}} }
 
 // isBelow reports whether name is strictly below root.
 func isBelow(name, root string) bool {
@@ -86,15 +122,6 @@ func (l *LockDetails) covers(name string) bool {
 	return name == l.Root || !l.ZeroDepth && isBelow(name, l.Root)
 }
 
-// expire drops the locks past their time; called with mu held.
-func (m *MemLS) expire(now time.Time) {
-	for token, l := range m.locks {
-		if !l.Expires.IsZero() && !now.Before(l.Expires) {
-			delete(m.locks, token)
-		}
-	}
-}
-
 func expiry(now time.Time, d time.Duration) time.Time {
 	if d < 0 {
 		return time.Time{}
@@ -102,14 +129,121 @@ func expiry(now time.Time, d time.Duration) time.Time {
 	return now.Add(d)
 }
 
+// segments splits a name into its path elements, none for "/".
+func segments(name string) []string {
+	name = strings.Trim(name, "/")
+	if name == "" {
+		return nil
+	}
+	return strings.Split(name, "/")
+}
+
+// find returns the node of name, or nil when no lock is rooted at it or
+// below; with visit, it calls visit on each node above name on the way.
+func (m *MemLS) find(name string, visit func(*lockNode)) *lockNode {
+	n := &m.root
+	for _, s := range segments(name) {
+		if visit != nil {
+			visit(n)
+		}
+		if n = n.children[s]; n == nil {
+			return nil
+		}
+	}
+	return n
+}
+
+// covering appends the locks that cover name: rooted at it, or above it with
+// depth infinity. With deep, it appends those rooted below it as well.
+func (m *MemLS) covering(found []*memLock, name string, deep bool) []*memLock {
+	n := m.find(name, func(a *lockNode) {
+		for _, l := range a.locks {
+			if !l.ZeroDepth {
+				found = append(found, l)
+			}
+		}
+	})
+	if n == nil {
+		return found
+	}
+	found = append(found, n.locks...)
+	if deep {
+		found = below(found, n)
+	}
+	return found
+}
+
+// below appends the locks rooted strictly below n.
+func below(found []*memLock, n *lockNode) []*memLock {
+	for _, child := range n.children {
+		found = append(found, child.locks...)
+		if child.count > len(child.locks) {
+			found = below(found, child)
+		}
+	}
+	return found
+}
+
+func (m *MemLS) add(l *memLock) {
+	n := &m.root
+	n.count++
+	for _, s := range segments(l.Root) {
+		child := n.children[s]
+		if child == nil {
+			if n.children == nil {
+				n.children = map[string]*lockNode{}
+			}
+			child = &lockNode{parent: n, name: s}
+			n.children[s] = child
+		}
+		n = child
+		n.count++
+	}
+	n.locks = append(n.locks, l)
+	l.node = n
+	m.byToken[l.Token] = l
+	l.index = -1
+	if !l.Expires.IsZero() {
+		heap.Push(&m.expiry, l)
+	}
+}
+
+func (m *MemLS) remove(l *memLock) {
+	delete(m.byToken, l.Token)
+	if l.index >= 0 {
+		heap.Remove(&m.expiry, l.index)
+	}
+	n := l.node
+	for i, x := range n.locks {
+		if x == l {
+			last := len(n.locks) - 1
+			n.locks[i] = n.locks[last]
+			n.locks[last] = nil
+			n.locks = n.locks[:last]
+			break
+		}
+	}
+	for ; n != nil; n = n.parent {
+		n.count--
+		if n.count == 0 && n.parent != nil {
+			delete(n.parent.children, n.name)
+		}
+	}
+	l.node = nil
+}
+
+// expire drops the locks past their time; called with mu held.
+func (m *MemLS) expire(now time.Time) {
+	for len(m.expiry) > 0 && !now.Before(m.expiry[0].Expires) {
+		m.remove(m.expiry[0])
+	}
+}
+
 func (m *MemLS) Create(now time.Time, details LockDetails) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.expire(now)
-	for _, l := range m.locks {
-		if !l.covers(details.Root) && !details.covers(l.Root) {
-			continue
-		}
+	for _, l := range m.covering(nil, details.Root, !details.ZeroDepth) {
 		if !l.Shared || !details.Shared {
 			return "", ErrLocked
 		}
@@ -118,7 +252,7 @@ func (m *MemLS) Create(now time.Time, details LockDetails) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	m.locks[token] = &Lock{Token: token, LockDetails: details, Expires: expiry(now, details.Duration)}
+	m.add(&memLock{Lock: Lock{Token: token, LockDetails: details, Expires: expiry(now, details.Duration)}})
 	return token, nil
 }
 
@@ -126,23 +260,32 @@ func (m *MemLS) Refresh(now time.Time, token string, duration time.Duration) (Lo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.expire(now)
-	l := m.locks[token]
+	l := m.byToken[token]
 	if l == nil {
 		return Lock{}, ErrNoSuchLock
 	}
 	l.Duration = duration
 	l.Expires = expiry(now, duration)
-	return *l, nil
+	switch {
+	case l.Expires.IsZero() && l.index >= 0:
+		heap.Remove(&m.expiry, l.index)
+	case !l.Expires.IsZero() && l.index < 0:
+		heap.Push(&m.expiry, l)
+	case l.index >= 0:
+		heap.Fix(&m.expiry, l.index)
+	}
+	return l.Lock, nil
 }
 
 func (m *MemLS) Unlock(now time.Time, token string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.expire(now)
-	if m.locks[token] == nil {
+	l := m.byToken[token]
+	if l == nil {
 		return ErrNoSuchLock
 	}
-	delete(m.locks, token)
+	m.remove(l)
 	return nil
 }
 
@@ -150,13 +293,52 @@ func (m *MemLS) Lookup(now time.Time, name string, deep bool) []Lock {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.expire(now)
-	var found []Lock
-	for _, l := range m.locks {
-		if l.covers(name) || deep && isBelow(l.Root, name) {
-			found = append(found, *l)
-		}
+	found := m.covering(nil, name, deep)
+	if len(found) == 0 {
+		return nil
 	}
-	return found
+	locks := make([]Lock, len(found))
+	for i, l := range found {
+		locks[i] = l.Lock
+	}
+	return locks
+}
+
+func (m *MemLS) Get(now time.Time, token string) (Lock, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expire(now)
+	l := m.byToken[token]
+	if l == nil {
+		return Lock{}, ErrNoSuchLock
+	}
+	return l.Lock, nil
+}
+
+// expiryHeap orders the locks that expire by when they do.
+type expiryHeap []*memLock
+
+func (h expiryHeap) Len() int           { return len(h) }
+func (h expiryHeap) Less(i, j int) bool { return h[i].Expires.Before(h[j].Expires) }
+func (h expiryHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index = i
+	h[j].index = j
+}
+
+func (h *expiryHeap) Push(x any) {
+	l := x.(*memLock)
+	l.index = len(*h)
+	*h = append(*h, l)
+}
+
+func (h *expiryHeap) Pop() any {
+	old := *h
+	l := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	l.index = -1
+	return l
 }
 
 // newToken returns a fresh lock token, a urn:uuid URI (RFC 4918, 6.5).

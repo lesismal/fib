@@ -71,9 +71,20 @@ type Handler struct {
 	// Logger, when set, is told of each request answered with a server
 	// error, and why.
 	Logger func(c *fibhttp.Context, err error)
+	// Principal, when set, names who sends each request, as the
+	// authentication in front of the Handler knows them; "" is anonymous.
+	// A lock records the principal that took it, and its token then counts
+	// as submitted only in a request from that principal (RFC 4918, 6.4):
+	// from anyone else, a change to the locked resource answers 423 as if
+	// the token were missing, and an UNLOCK or a refresh of the lock answers
+	// 403. Unset, any request that submits a token may use it.
+	Principal func(c *fibhttp.Context) string
 
 	once sync.Once
 	ls   LockSystem
+	// ns makes each change's lock check and the change itself one step;
+	// see nslock.go.
+	ns nsLock
 }
 
 func (h *Handler) locks() LockSystem {
@@ -142,6 +153,38 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 		h.fail(c, errors.New("webdav: Handler has no FileSystem"))
 		return
 	}
+	if holds := h.changes(c, name); holds != nil {
+		// A change evaluates If, confirms the locks and makes the change
+		// holding the names it touches, so that no LOCK is granted and no
+		// other change made on them in between.
+		h.withNamespace(c, holds, func(release func()) {
+			if !untilAnswered(c, release) {
+				defer release()
+			}
+			now := time.Now()
+			submitted, status := h.checkIf(c, name, now)
+			if status != 0 {
+				h.status(c, status)
+				return
+			}
+			submitted = h.owned(c, now, submitted)
+			switch c.Request.Method {
+			case stdhttp.MethodPut:
+				h.put(c, name, now, submitted)
+			case stdhttp.MethodDelete:
+				h.delete(c, name, now, submitted)
+			case "MKCOL":
+				h.mkcol(c, name, now, submitted)
+			case "COPY":
+				h.copyMove(c, name, now, submitted, false)
+			case "MOVE":
+				h.copyMove(c, name, now, submitted, true)
+			case "PROPPATCH":
+				h.proppatch(c, name, now, submitted)
+			}
+		})
+		return
+	}
 	now := time.Now()
 	submitted, status := h.checkIf(c, name, now)
 	if status != 0 {
@@ -153,20 +196,8 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 		h.options(c, name)
 	case stdhttp.MethodGet, stdhttp.MethodHead:
 		h.get(c, name)
-	case stdhttp.MethodPut:
-		h.put(c, name, now, submitted)
-	case stdhttp.MethodDelete:
-		h.delete(c, name, now, submitted)
-	case "MKCOL":
-		h.mkcol(c, name, now, submitted)
-	case "COPY":
-		h.copyMove(c, name, now, submitted, false)
-	case "MOVE":
-		h.copyMove(c, name, now, submitted, true)
 	case "PROPFIND":
 		h.propfind(c, name, now)
-	case "PROPPATCH":
-		h.proppatch(c, name, now, submitted)
 	case "LOCK":
 		h.lock(c, name, now, submitted)
 	case "UNLOCK":
@@ -177,6 +208,65 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 			Header:     stdhttp.Header{"Allow": {allowed(true, true)}},
 		})
 	}
+}
+
+// changes returns the namespace holds of a method that changes the tree,
+// nil for one that does not: exclusive on what it changes, deep for a
+// subtree, and shared on the collection it adds a member to or removes one
+// from, whose lock state guards its membership, and on what a COPY reads.
+func (h *Handler) changes(c *fibhttp.Context, name string) []nsHold {
+	member := func(holds []nsHold, name string) []nsHold {
+		if name == "/" {
+			return holds
+		}
+		return append(holds, nsHold{name: parentName(name)})
+	}
+	switch c.Request.Method {
+	case stdhttp.MethodPut, "MKCOL":
+		return member([]nsHold{{name: name, exclusive: true}}, name)
+	case "PROPPATCH":
+		return []nsHold{{name: name, exclusive: true}}
+	case stdhttp.MethodDelete:
+		return member([]nsHold{{name: name, deep: true, exclusive: true}}, name)
+	case "COPY", "MOVE":
+		move := c.Request.Method == "MOVE"
+		holds := []nsHold{{name: name, deep: true, exclusive: move}}
+		if move {
+			holds = member(holds, name)
+		}
+		// A Destination copyMove refuses needs no hold beyond the source.
+		if dest := c.Request.Header.Get("Destination"); dest != "" {
+			if dst, ok := h.urlName(c, dest); ok {
+				holds = member(append(holds, nsHold{name: dst, deep: true, exclusive: true}), dst)
+			}
+		}
+		return holds
+	}
+	return nil
+}
+
+// owned drops from submitted, when the Handler has a Principal, the tokens
+// of locks another principal took, which this request does not hold.
+func (h *Handler) owned(c *fibhttp.Context, now time.Time, submitted map[string]bool) map[string]bool {
+	if h.Principal == nil || len(submitted) == 0 {
+		return submitted
+	}
+	who := h.Principal(c)
+	ls := h.locks()
+	for token := range submitted {
+		if l, err := ls.Get(now, token); err != nil || l.Principal != who {
+			delete(submitted, token)
+		}
+	}
+	return submitted
+}
+
+// principal is who sends the request, "" when the Handler has no Principal.
+func (h *Handler) principal(c *fibhttp.Context) string {
+	if h.Principal == nil {
+		return ""
+	}
+	return h.Principal(c)
 }
 
 // status answers with a status and its text.
@@ -791,6 +881,10 @@ func (h *Handler) unlock(c *fibhttp.Context, name string, now time.Time) {
 	ls := h.locks()
 	for _, l := range ls.Lookup(now, name, false) {
 		if l.Token == token {
+			if h.Principal != nil && l.Principal != h.Principal(c) {
+				h.status(c, stdhttp.StatusForbidden)
+				return
+			}
 			if err := ls.Unlock(now, token); err != nil {
 				break
 			}
@@ -846,12 +940,15 @@ func (h *Handler) lock(c *fibhttp.Context, name string, now time.Time, submitted
 			h.fail(c, err)
 			return
 		}
-		ctx := c.Context()
 		ls := h.locks()
 		if len(bytes.TrimSpace(body)) == 0 {
 			// A refresh, of the lock whose token the If header submits.
 			for _, l := range ls.Lookup(now, name, false) {
 				if submitted[l.Token] {
+					if h.Principal != nil && l.Principal != h.Principal(c) {
+						h.status(c, stdhttp.StatusForbidden)
+						return
+					}
 					refreshed, err := ls.Refresh(now, l.Token, duration)
 					if err != nil {
 						break
@@ -868,42 +965,59 @@ func (h *Handler) lock(c *fibhttp.Context, name string, now time.Time, submitted
 			h.fail(c, err)
 			return
 		}
-		_, err = h.FileSystem.Stat(ctx, name)
-		exists := err == nil
-		if !exists {
-			if parent, err := h.FileSystem.Stat(ctx, parentName(name)); err != nil || !parent.IsDir() {
-				h.status(c, stdhttp.StatusConflict)
-				return
-			}
+		// The lock is granted holding its root shared, deep for depth
+		// infinity, so that it waits for a change under way there, and the
+		// parent the empty resource it may create goes into.
+		holds := []nsHold{{name: name, deep: d != 0}}
+		if name != "/" {
+			holds = append(holds, nsHold{name: parentName(name)})
 		}
-		details := LockDetails{Root: name, Duration: duration, OwnerXML: info.owner, ZeroDepth: d == 0, Shared: info.shared}
-		token, err := ls.Create(now, details)
-		if errors.Is(err, ErrLocked) {
-			h.status(c, stdhttp.StatusLocked)
+		h.withNamespace(c, holds, func(release func()) {
+			defer release()
+			h.createLock(c, name, time.Now(), duration, d, info)
+		})
+	})
+}
+
+// createLock grants a new lock on name.
+func (h *Handler) createLock(c *fibhttp.Context, name string, now time.Time, duration time.Duration, d int, info lockInfo) {
+	ctx := c.Context()
+	ls := h.locks()
+	_, err := h.FileSystem.Stat(ctx, name)
+	exists := err == nil
+	if !exists {
+		if parent, err := h.FileSystem.Stat(ctx, parentName(name)); err != nil || !parent.IsDir() {
+			h.status(c, stdhttp.StatusConflict)
 			return
 		}
+	}
+	details := LockDetails{Root: name, Duration: duration, OwnerXML: info.owner, ZeroDepth: d == 0, Shared: info.shared, Principal: h.principal(c)}
+	token, err := ls.Create(now, details)
+	if errors.Is(err, ErrLocked) {
+		h.status(c, stdhttp.StatusLocked)
+		return
+	}
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	status := stdhttp.StatusOK
+	if !exists {
+		// LOCK of an unmapped URL creates an empty resource (RFC 4918,
+		// 7.3).
+		f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
+		if err == nil {
+			err = f.Close()
+		}
 		if err != nil {
+			_ = ls.Unlock(now, token)
 			h.fail(c, err)
 			return
 		}
-		status := stdhttp.StatusOK
-		if !exists {
-			// LOCK of an unmapped URL creates an empty resource (RFC 4918,
-			// 7.3).
-			f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
-			if err == nil {
-				err = f.Close()
-			}
-			if err != nil {
-				_ = ls.Unlock(now, token)
-				h.fail(c, err)
-				return
-			}
-			status = stdhttp.StatusCreated
-		}
-		l := Lock{Token: token, LockDetails: details, Expires: expiry(now, duration)}
-		h.respondXML(c, status, stdhttp.Header{"Lock-Token": {"<" + token + ">"}}, h.lockBody(now, l))
-	})
+		status = stdhttp.StatusCreated
+	}
+	l := Lock{Token: token, LockDetails: details, Expires: expiry(now, duration)}
+	h.respondXML(c, status, stdhttp.Header{"Lock-Token": {"<" + token + ">"}}, h.lockBody(now, l))
 }
 
 // lockBody is a LOCK response: the lockdiscovery of the lock granted.
