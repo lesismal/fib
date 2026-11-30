@@ -119,13 +119,16 @@ type propfind struct {
 	allprop  bool
 	propname bool
 	props    []xml.Name
+	// dead is set when the request asks for a dead property, which reading
+	// takes opening each resource.
+	dead bool
 }
 
 // parsePropfind parses a PROPFIND body; an empty one asks for allprop.
 func parsePropfind(body []byte) (propfind, error) {
 	var pf propfind
 	if len(bytes.TrimSpace(body)) == 0 {
-		pf.allprop = true
+		pf.allprop, pf.dead = true, true
 		return pf, nil
 	}
 	d := newDecoder(body)
@@ -163,6 +166,13 @@ func parsePropfind(body []byte) (propfind, error) {
 	}
 	if kinds != 1 {
 		return pf, errBadXML
+	}
+	pf.dead = pf.allprop || pf.propname
+	for _, n := range pf.props {
+		if !isLive(n) {
+			pf.dead = true
+			break
+		}
 	}
 	return pf, nil
 }
@@ -373,6 +383,25 @@ func (m *multistatus) statusResponse(href string, status int) {
 	escapeAttr(&m.b, href)
 	m.b.WriteString("</D:href>")
 	writeStatus(&m.b, status)
+	m.b.WriteString("</D:response>")
+}
+
+// errorResponse adds a response that is a status alone, with the
+// precondition or postcondition element errElem ("propfind-finite-depth")
+// when it is not empty, and desc as its responsedescription when that is not.
+func (m *multistatus) errorResponse(href string, status int, errElem, desc string) {
+	m.b.WriteString("<D:response><D:href>")
+	escapeAttr(&m.b, href)
+	m.b.WriteString("</D:href>")
+	writeStatus(&m.b, status)
+	if errElem != "" {
+		m.b.WriteString("<D:error><D:" + errElem + "/></D:error>")
+	}
+	if desc != "" {
+		m.b.WriteString("<D:responsedescription>")
+		escapeAttr(&m.b, desc)
+		m.b.WriteString("</D:responsedescription>")
+	}
 	m.b.WriteString("</D:response>")
 }
 

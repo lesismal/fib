@@ -23,9 +23,6 @@ import (
 // skip such members, so a temporary resource is never seen.
 const tempPrefix = ".fib-webdav-"
 
-// readdirBatch is how many members a collection is read in at a time.
-const readdirBatch = 256
-
 // isReserved reports whether a FileSystem name has a member that starts with
 // tempPrefix.
 func isReserved(name string) bool {

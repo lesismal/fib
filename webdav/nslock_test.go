@@ -519,7 +519,9 @@ func TestPrincipal(t *testing.T) {
 	c.expect(403, "LOCK", "/d", bob(withToken()), "")
 	// The If header itself still holds for him: the token names a lock on
 	// the resource, so a request that changes nothing is not refused.
-	c.expect(207, "PROPFIND", "/d", bob(withToken()), "")
+	propfind := bob(withToken())
+	propfind["Depth"] = "0"
+	c.expect(207, "PROPFIND", "/d", propfind, "")
 
 	c.expect(201, "PUT", "/d/f", ann(withToken()), "x")
 	c.expect(200, "LOCK", "/d", ann(withToken()), "")

@@ -30,6 +30,8 @@ with; a request outside it gets 404.
 | `LockSystem` | a `MemLS` | where locks are kept |
 | `MaxLockTimeout` | 1 hour | the longest lock granted; negative allows `Infinite` |
 | `MaxXMLBytes` | 1 MiB | bound on PROPFIND, PROPPATCH and LOCK bodies (413 past it) |
+| `AllowPropfindInfinity` | false | lets PROPFIND list a whole tree (Depth infinity, or no Depth header); refused with 403 otherwise |
+| `MaxPropfindResponses` | 100000 | responses one PROPFIND answers with before it stops with a 507 inside the 207; negative for no limit |
 | `Logger` | none | told of each request answered with a 5xx, and why |
 | `Principal` | none | names who sends a request; a lock token then counts only from the principal that took the lock |
 
@@ -59,13 +61,38 @@ work, and a `Dir` file is sent by sendfile(2) on HTTP/1.
 | DELETE | Depth infinity only |
 | MKCOL | 415 with a body, 405 over an existing resource, 409 without a parent |
 | COPY, MOVE | `Destination` (same host and prefix, else 502), `Overwrite`, `Depth` 0 or infinity for COPY; dead properties are copied |
-| PROPFIND | Depth 0, 1 and infinity (the default); `allprop`, `propname`, `prop`; 207 Multi-Status |
+| PROPFIND | Depth 0 and 1; infinity (also what no Depth header means) only with `AllowPropfindInfinity`, else 403 `propfind-finite-depth`; `allprop`, `propname`, `prop`; 207 Multi-Status, streamed |
 | PROPPATCH | dead properties, all or nothing: a protected property gets 403 and the rest 424 |
 | LOCK | exclusive and shared write locks, Depth 0 or infinity, `Timeout`, refresh by an empty body with the token in `If`; a LOCK of an unmapped URL creates an empty file (201) |
 | UNLOCK | `Lock-Token` must name a lock on the resource, else 409 |
 
 Live properties: `resourcetype`, `displayname`, `getcontentlength`, `getcontenttype`, `getetag`,
 `getlastmodified`, `supportedlock`, `lockdiscovery`.
+
+## PROPFIND on large trees
+
+A PROPFIND's 207 Multi-Status is written as the walk produces it, never built whole in memory:
+
+- Collections are read 256 members at a time (`Readdir(256)`) and listed in the order the
+  `FileSystem` gives them: by name on a `MemFS`, as the OS lists them on a `Dir`. The walk is depth
+  first and keeps one collection open per level it is down.
+- The body is gathered in a 32 KiB buffer. A body that never outgrows it is answered whole, with a
+  `Content-Length`, as before. A larger one streams (chunked on HTTP/1.1, DATA frames on HTTP/2 and
+  HTTP/3), paced by the client: a write waits while 64 KiB are queued for it, so a slow reader holds
+  the walk rather than memory.
+- A member's dead properties are read, which on a `FileSystem` other than `Dir` opens it, only when
+  the request asks for one (`allprop`, `propname`, or a `prop` naming anything other than the `DAV:` live properties).
+- `MaxPropfindResponses` caps the responses: past it the walk stops and the body ends with a
+  response for the request's URL whose status is `507 Insufficient Storage`, with
+  `<D:error><D:number-of-matches-within-limits/></D:error>`, the way RFC 5323 (2.4) and RFC 6578
+  (3.6) mark a truncated result. That is the same whether the body had begun to stream or not.
+- An error before anything is sent answers the request with its status (404, 403, 500...), as
+  before. Once the 207 header has gone out the status cannot change: an error then (a collection
+  that cannot be opened or listed, a member whose properties cannot be read) ends the body, well
+  formed, with a last response for the resource where the walk failed, carrying the error's status
+  and a `responsedescription` of `PROPFIND stopped here: ...`; a 5xx is also given to `Logger`.
+  That resource's href may then appear twice, once with its properties and once with the error. A
+  client that cannot be written to, or a cancelled request, just stops the walk.
 
 ## Locks and the If header
 
@@ -179,4 +206,17 @@ suites fail on a `Dir` only where they set dead properties. The CI job `webdav-l
 - **No fsync** before the rename: a crash may lose a PUT the server answered, as without the
   temporary file. A crash also leaves the temporary file, hidden but taking space; nothing sweeps
   them.
-- **PROPFIND Depth infinity is allowed** rather than refused with `propfind-finite-depth`.
+- **PROPFIND Depth infinity is refused by default** (`AllowPropfindInfinity` false) with 403 and
+  `propfind-finite-depth` (RFC 4918, 9.1), as Apache's mod_dav does by default; so is a PROPFIND with
+  no Depth header, which RFC 4918 treats as infinity. A missing resource is still 404 first. Clients
+  (litmus, Finder, Windows, davfs2, rclone) list collection by collection with Depth 1.
+- **`MaxPropfindResponses` defaults to 100000**, and a PROPFIND past it is truncated with a 507
+  response for the request's URL inside the 207, rather than refused: once the listing streams its
+  status cannot change, and the cap bounds the time and work one request takes, not its memory,
+  which streaming bounds already.
+- **A PROPFIND that fails after its 207 has begun to stream** ends the body well formed with an
+  error response for where it failed (see "PROPFIND on large trees"), rather than cutting the
+  connection or stream so that the client sees an incomplete body: fib's handler API has no way to
+  abort a response, and a well-formed body lets the client keep what it got.
+- **PROPFIND lists members in the `FileSystem`'s order**, no longer sorted by name, since sorting
+  needs the whole collection in memory; `MemFS` sorts its own listings.
