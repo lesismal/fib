@@ -256,7 +256,12 @@ func TestResetForUnknownConn(t *testing.T) {
 	cb.unlock()
 	waitGone(t, b.mux)
 	if _, err := ca.Write([]byte("hello")); err != nil {
-		t.Fatal(err)
+		// A packet a sent before b forgot the connection, an ACK say, may
+		// have drawn the RESET already.
+		if !errors.Is(err, ErrReset) {
+			t.Fatal(err)
+		}
+		return
 	}
 	_ = ca.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := ca.Read(make([]byte, 1)); !errors.Is(err, ErrReset) {

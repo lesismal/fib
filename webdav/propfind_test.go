@@ -198,7 +198,13 @@ func TestPropfindResponseLimit(t *testing.T) {
 		fill(t, fs, "/d", 30)
 		c := newClient(t, serve(t, &Handler{FileSystem: fs, MaxPropfindResponses: limit}, fibhttp.DefaultConfig()), false)
 		_, body := c.expect(207, "PROPFIND", "/d", map[string]string{"Depth": "1"}, "")
-		if strings.Contains(body, "507") || len(parseMS(t, body).Responses) != 31 {
+		// A 507 is a response's status; the body's dates may hold "507".
+		ms := parseMS(t, body)
+		cut := false
+		for _, r := range ms.Responses {
+			cut = cut || strings.Contains(r.Status, "507")
+		}
+		if cut || strings.Contains(body, "number-of-matches-within-limits") || len(ms.Responses) != 31 {
 			t.Fatalf("limit %d: %s", limit, body)
 		}
 	}

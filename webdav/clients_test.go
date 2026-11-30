@@ -195,10 +195,16 @@ func runCadaver(t *testing.T, bin, base string) {
 		"Copying `/cad/up.txt' to `/cad/copy.txt': succeeded.",
 		"Moving `/cad/copy.txt' to `/cad/moved.txt': succeeded.",
 		"moved.txt",
-		"Deleting `up.txt': succeeded.",
-		"Deleting collection `cad': succeeded.",
+		// Versions differ in how they name what they delete: Ubuntu's
+		// cadaver gives the path, others the name as typed.
+		"Deleting `up.txt': succeeded.|Deleting `/cad/up.txt': succeeded.",
+		"Deleting collection `cad': succeeded.|Deleting collection `/cad/': succeeded.",
 	} {
-		if !strings.Contains(out, want) {
+		found := false
+		for _, alt := range strings.Split(want, "|") {
+			found = found || strings.Contains(out, alt)
+		}
+		if !found {
 			t.Errorf("cadaver output lacks %q", want)
 		}
 	}
