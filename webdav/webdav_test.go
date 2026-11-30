@@ -325,8 +325,6 @@ func TestPropfind(t *testing.T) {
 		}{
 			{"0", []string{"/d/"}},
 			{"1", []string{"/d/", "/d/e/", "/d/f.html"}},
-			{"infinity", []string{"/d/", "/d/e/", "/d/e/g", "/d/f.html"}},
-			{"", []string{"/d/", "/d/e/", "/d/e/g", "/d/f.html"}},
 		} {
 			header := map[string]string{}
 			if tc.depth != "" {
@@ -341,6 +339,14 @@ func TestPropfind(t *testing.T) {
 			}
 		}
 		c.expect(400, "PROPFIND", "/d", map[string]string{"Depth": "2"}, "")
+		// Depth infinity, asked for or by default, is refused unless the
+		// Handler allows it.
+		for _, header := range []map[string]string{{"Depth": "infinity"}, nil} {
+			_, body := c.expect(403, "PROPFIND", "/d", header, "")
+			if !strings.Contains(body, "propfind-finite-depth") {
+				t.Fatalf("Depth infinity refused with %q", body)
+			}
+		}
 
 		// allprop
 		_, body := c.expect(207, "PROPFIND", "/d/f.html", map[string]string{"Depth": "0"},
@@ -382,10 +388,11 @@ func TestPropfind(t *testing.T) {
 			t.Fatalf("missing property status %q", status)
 		}
 
-		c.expect(400, "PROPFIND", "/d", nil, `<D:propfind xmlns:D="DAV:"><D:prop>`)
-		c.expect(400, "PROPFIND", "/d", nil, `<D:propfind xmlns:D="DAV:"/>`)
-		c.expect(400, "PROPFIND", "/d", nil, `<propfind/>`)
-		c.expect(400, "PROPFIND", "/d", nil, `<D:propfind xmlns:D="DAV:"><D:prop><bar:foo xmlns:bar=""/></D:prop></D:propfind>`)
+		depth1 := map[string]string{"Depth": "1"}
+		c.expect(400, "PROPFIND", "/d", depth1, `<D:propfind xmlns:D="DAV:"><D:prop>`)
+		c.expect(400, "PROPFIND", "/d", depth1, `<D:propfind xmlns:D="DAV:"/>`)
+		c.expect(400, "PROPFIND", "/d", depth1, `<propfind/>`)
+		c.expect(400, "PROPFIND", "/d", depth1, `<D:propfind xmlns:D="DAV:"><D:prop><bar:foo xmlns:bar=""/></D:prop></D:propfind>`)
 		c.expect(404, "PROPFIND", "/nothing", nil, "")
 	})
 }
@@ -738,7 +745,7 @@ func TestStreamedBodies(t *testing.T) {
 		}
 		c.expect(204, "DELETE", "/big", nil, "")
 		c.expect(207, "PROPFIND", "/", map[string]string{"Depth": "0"}, `<D:propfind xmlns:D="DAV:"><D:allprop/></D:propfind>`)
-		c.expect(413, "PROPFIND", "/", nil, `<D:propfind xmlns:D="DAV:"><D:prop>`+strings.Repeat(`<D:getetag/>`, 200)+`</D:prop></D:propfind>`)
+		c.expect(413, "PROPFIND", "/", map[string]string{"Depth": "0"}, `<D:propfind xmlns:D="DAV:"><D:prop>`+strings.Repeat(`<D:getetag/>`, 200)+`</D:prop></D:propfind>`)
 	}
 }
 
@@ -765,7 +772,7 @@ func TestDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dir.Close() })
-	c := newClient(t, serve(t, &Handler{FileSystem: dir}, fibhttp.DefaultConfig()), false)
+	c := newClient(t, serve(t, &Handler{FileSystem: dir, AllowPropfindInfinity: true}, fibhttp.DefaultConfig()), false)
 
 	c.expect(201, "MKCOL", "/d", nil, "")
 	c.expect(201, "PUT", "/d/f.txt", nil, "on disk")

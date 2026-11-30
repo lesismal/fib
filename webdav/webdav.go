@@ -46,6 +46,9 @@ const (
 	// DefaultMaxXMLBytes bounds a PROPFIND, PROPPATCH or LOCK body when
 	// Handler.MaxXMLBytes is zero.
 	DefaultMaxXMLBytes = 1 << 20
+	// DefaultMaxPropfindResponses bounds the responses of one PROPFIND
+	// when Handler.MaxPropfindResponses is zero.
+	DefaultMaxPropfindResponses = 100000
 
 	infiniteDepth = -1
 )
@@ -68,6 +71,18 @@ type Handler struct {
 	// MaxXMLBytes bounds the XML body of PROPFIND, PROPPATCH and LOCK;
 	// DefaultMaxXMLBytes when zero.
 	MaxXMLBytes int64
+	// AllowPropfindInfinity lets PROPFIND list a whole tree, Depth
+	// infinity, which a request with no Depth header asks for too. Without
+	// it such a request is refused with 403 Forbidden and the
+	// propfind-finite-depth precondition (RFC 4918, 9.1), as Apache's
+	// mod_dav does by default; clients then list collection by collection,
+	// with Depth 1.
+	AllowPropfindInfinity bool
+	// MaxPropfindResponses bounds the responses, one per resource, that a
+	// PROPFIND answers with: DefaultMaxPropfindResponses when zero, and no
+	// limit when negative. Past it the Multi-Status ends with a response for
+	// the request's URL of 507 Insufficient Storage.
+	MaxPropfindResponses int
 	// Logger, when set, is told of each request answered with a server
 	// error, and why.
 	Logger func(c *fibhttp.Context, err error)
