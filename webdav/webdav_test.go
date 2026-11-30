@@ -779,9 +779,9 @@ func TestDir(t *testing.T) {
 	if body != "on disk" {
 		t.Fatalf("moved file %q", body)
 	}
-	// Dir keeps no dead properties.
+	// Dir keeps dead properties (TestDirDeadProps has the rest).
 	_, body = c.expect(207, "PROPPATCH", "/g.txt", nil, propSet(`<x:a xmlns:x="urn:x">1</x:a>`))
-	if _, status, _ := parseMS(t, body).Responses[0].prop("urn:x", "a"); !strings.Contains(status, "403") {
+	if _, status, _ := parseMS(t, body).Responses[0].prop("urn:x", "a"); !strings.Contains(status, "200") {
 		t.Fatalf("PROPPATCH on Dir: %s", body)
 	}
 
