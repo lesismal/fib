@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // FileSystem is the tree a Handler serves. Every name it is given is
@@ -58,19 +59,39 @@ var errInvalidName = errors.New("webdav: invalid name")
 // the directory through os.Root, so that no name, ".." or symbolic link
 // included, leads outside it.
 //
-// Dir keeps no dead properties: PROPPATCH on it answers 403 Forbidden for
-// each property. MemFS keeps them.
+// Dir keeps dead properties beside the resources, in a hidden directory
+// named .davprops in each collection: the properties of /a/b.txt are in
+// /a/.davprops/b.txt, and those of the root collection in
+// /.davprops/.davprops. Every name that starts with ".davprops", in any
+// case, is Dir's own: it is not listed, and a request for it is answered 403
+// Forbidden. The properties move, are copied and are deleted with their
+// resource. Setting Win32LastModifiedTime (namespace urn:schemas-microsoft-com:,
+// which Windows' WebDAV client sets after an upload) sets the file's
+// modification time as well.
+//
+// Dir reports the creationdate property where the platform records when a
+// file was created (Linux 4.11 and later through statx, macOS, FreeBSD,
+// NetBSD, OpenBSD, Windows) and the free and used space of the file system it
+// is on as the RFC 4331 quota properties.
 type Dir struct {
 	root *os.Root
+	// path is the directory's absolute path, for what os.Root cannot do.
+	path string
+	// mu serialises changes to the sidecar property files.
+	mu sync.Mutex
 }
 
 // NewDir opens dir as the root of a FileSystem. Close releases it.
 func NewDir(dir string) (*Dir, error) {
-	root, err := os.OpenRoot(dir)
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &Dir{root: root}, nil
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		return nil, err
+	}
+	return &Dir{root: root, path: abs}, nil
 }
 
 // Close closes the root directory.
@@ -89,6 +110,11 @@ func (d *Dir) rel(name string) (string, error) {
 	if name == "/" {
 		return ".", nil
 	}
+	for _, part := range strings.Split(name[1:], "/") {
+		if isPropsElem(part) {
+			return "", errInvalidName
+		}
+	}
 	return filepath.FromSlash(name[1:]), nil
 }
 
@@ -97,7 +123,13 @@ func (d *Dir) Mkdir(_ context.Context, name string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return confine(d.root.Mkdir(p, perm))
+	if err := d.root.Mkdir(p, perm); err != nil {
+		return confine(err)
+	}
+	// A new collection starts with no properties, whatever a crash may have
+	// left behind of one that had its name.
+	d.dropProps(p)
+	return nil
 }
 
 func (d *Dir) OpenFile(_ context.Context, name string, flag int, perm os.FileMode) (File, error) {
@@ -105,11 +137,19 @@ func (d *Dir) OpenFile(_ context.Context, name string, flag int, perm os.FileMod
 	if err != nil {
 		return nil, err
 	}
+	created := false
+	if flag&os.O_CREATE != 0 {
+		_, err := d.root.Lstat(p)
+		created = errors.Is(err, os.ErrNotExist)
+	}
 	f, err := d.root.OpenFile(p, flag, perm)
 	if err != nil {
 		return nil, confine(err)
 	}
-	return f, nil
+	if created {
+		d.dropProps(p)
+	}
+	return &dirFile{File: f, d: d, rel: p}, nil
 }
 
 func (d *Dir) RemoveAll(_ context.Context, name string) error {
@@ -120,7 +160,11 @@ func (d *Dir) RemoveAll(_ context.Context, name string) error {
 	if p == "." {
 		return errInvalidName
 	}
-	return confine(d.root.RemoveAll(p))
+	if err := d.root.RemoveAll(p); err != nil {
+		return confine(err)
+	}
+	d.dropProps(p)
+	return nil
 }
 
 func (d *Dir) Rename(_ context.Context, oldName, newName string) error {
@@ -135,7 +179,13 @@ func (d *Dir) Rename(_ context.Context, oldName, newName string) error {
 	if op == "." || np == "." {
 		return errInvalidName
 	}
-	return confine(d.root.Rename(op, np))
+	_, err = d.root.Lstat(np)
+	replaced := err == nil
+	if err := d.root.Rename(op, np); err != nil {
+		return confine(err)
+	}
+	d.moveProps(op, np, replaced)
+	return nil
 }
 
 func (d *Dir) Stat(_ context.Context, name string) (os.FileInfo, error) {
@@ -144,7 +194,10 @@ func (d *Dir) Stat(_ context.Context, name string) (os.FileInfo, error) {
 		return nil, err
 	}
 	info, err := d.root.Stat(p)
-	return info, confine(err)
+	if err != nil {
+		return nil, confine(err)
+	}
+	return d.info(p, info), nil
 }
 
 // confine reports a name that os.Root found leads outside the root, by ".."

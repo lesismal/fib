@@ -14,8 +14,7 @@ import (
 )
 
 // TestLitmus runs litmus, the WebDAV conformance suite of the neon project,
-// against a Handler: every suite on a MemFS, and on a Dir the suites that
-// need no dead properties, which Dir does not keep. It runs only with
+// against a Handler: every suite, on a MemFS and on a Dir. It runs only with
 // FIB_WEBDAV_LITMUS=1 and litmus on the PATH, as the CI job that installs it
 // sets up.
 func TestLitmus(t *testing.T) {
@@ -37,7 +36,7 @@ func TestLitmus(t *testing.T) {
 		suites []string
 	}{
 		{"MemFS", NewMemFS(), []string{"basic", "copymove", "props", "locks", "http"}},
-		{"Dir", dir, []string{"basic", "copymove", "http"}},
+		{"Dir", dir, []string{"basic", "copymove", "props", "locks", "http"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := serve(t, &Handler{FileSystem: tc.fs}, fibhttp.DefaultConfig())

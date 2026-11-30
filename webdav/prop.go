@@ -23,14 +23,23 @@ import (
 // allprop and propname list them. None can be set or removed by PROPPATCH.
 var liveProps = []string{
 	"resourcetype", "displayname", "getcontentlength", "getcontenttype",
-	"getetag", "getlastmodified", "supportedlock", "lockdiscovery",
+	"getetag", "getlastmodified", "creationdate", "supportedlock", "lockdiscovery",
 }
+
+// namedOnlyProps are live properties a PROPFIND gets only by naming them, not
+// through allprop or propname: the quota properties (RFC 4331, 3).
+var namedOnlyProps = []string{"quota-available-bytes", "quota-used-bytes"}
 
 func isLive(n xml.Name) bool {
 	if n.Space != nsDAV {
 		return false
 	}
 	for _, l := range liveProps {
+		if l == n.Local {
+			return true
+		}
+	}
+	for _, l := range namedOnlyProps {
 		if l == n.Local {
 			return true
 		}
@@ -74,6 +83,27 @@ func (h *Handler) liveProp(now time.Time, name string, info os.FileInfo, local s
 		escapeAttr(&b, etagOf(info))
 	case "getlastmodified":
 		b.WriteString(info.ModTime().UTC().Format(stdhttp.TimeFormat))
+	case "creationdate":
+		t, ok := creationTime(info)
+		if !ok {
+			return nil, false
+		}
+		b.WriteString(t.UTC().Format(time.RFC3339))
+	case "quota-available-bytes", "quota-used-bytes":
+		q, ok := h.FileSystem.(QuotaFileSystem)
+		if !ok {
+			return nil, false
+		}
+		// liveProp has no request context; Quota is a statfs at most.
+		available, used, err := q.Quota(context.Background(), name)
+		if err != nil {
+			return nil, false
+		}
+		if local == "quota-available-bytes" {
+			b.WriteString(strconv.FormatInt(available, 10))
+		} else {
+			b.WriteString(strconv.FormatInt(used, 10))
+		}
 	case "supportedlock":
 		b.WriteString(supportedLock)
 	case "lockdiscovery":
@@ -88,11 +118,17 @@ func (h *Handler) liveProp(now time.Time, name string, info os.FileInfo, local s
 	return b.Bytes(), true
 }
 
+// deadPropsReader is a FileSystem that reads a resource's dead properties
+// without opening it, as Dir does.
+type deadPropsReader interface {
+	deadProps(name string) (map[xml.Name]Property, error)
+}
+
 // deadProps returns the dead properties of a resource, nil for a
 // FileSystem that keeps none.
 func (h *Handler) deadProps(ctx context.Context, name string) (map[xml.Name]Property, error) {
-	if _, ok := h.FileSystem.(*Dir); ok {
-		return nil, nil
+	if r, ok := h.FileSystem.(deadPropsReader); ok {
+		return r.deadProps(name)
 	}
 	f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDONLY, 0)
 	if err != nil {

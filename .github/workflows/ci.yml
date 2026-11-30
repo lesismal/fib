@@ -782,10 +782,11 @@ jobs:
         run: go test -race -count=1 -v ./...
 
   # Package webdav against litmus, the neon project's WebDAV conformance
-  # suite, from Ubuntu's package: every suite on a MemFS, and on a Dir those
-  # that need no dead properties (webdav/litmus_test.go).
+  # suite, from Ubuntu's package: every suite on a MemFS and on a Dir
+  # (webdav/litmus_test.go); then against real clients, rclone's webdav
+  # backend and cadaver, scripted (webdav/clients_test.go).
   webdav-litmus:
-    name: WebDAV conformance (litmus)
+    name: WebDAV conformance (litmus, rclone, cadaver)
     if: ${{ !(github.event_name == 'pull_request' || inputs.scope == 'quick' || startsWith(github.ref_name, 'ci-quick-')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -794,12 +795,16 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
-      - name: Install litmus
-        run: sudo apt-get update -q && sudo apt-get install -y -q litmus
+      - name: Install litmus, rclone and cadaver
+        run: sudo apt-get update -q && sudo apt-get install -y -q litmus rclone cadaver
       - name: Test against litmus
         env:
           FIB_WEBDAV_LITMUS: "1"
         run: go test -race -count=1 -timeout 5m -v -run TestLitmus ./webdav/
+      - name: Test against rclone and cadaver
+        env:
+          FIB_WEBDAV_CLIENTS: "1"
+        run: go test -race -count=1 -timeout 5m -v -run TestClients ./webdav/
 
   # Package bittorrent and its parts against anacrolix/torrent, anacrolix/dht,
   # libutp (through go-libutp, so cgo) and libtorrent-rasterbar: metainfo

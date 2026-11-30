@@ -58,6 +58,7 @@ type memNode struct {
 	dir      bool
 	mode     os.FileMode
 	modTime  time.Time
+	created  time.Time
 	data     []byte
 	children map[string]*memNode
 	props    map[xml.Name]Property
@@ -65,7 +66,8 @@ type memNode struct {
 
 // NewMemFS returns an empty MemFS: a root collection and nothing in it.
 func NewMemFS() *MemFS {
-	return &MemFS{root: &memNode{name: "/", dir: true, mode: os.ModeDir | 0o777, modTime: time.Now(), children: map[string]*memNode{}}}
+	now := time.Now()
+	return &MemFS{root: &memNode{name: "/", dir: true, mode: os.ModeDir | 0o777, modTime: now, created: now, children: map[string]*memNode{}}}
 }
 
 // split cleans name into its elements, nil for the root.
@@ -114,7 +116,7 @@ func (fs *MemFS) Mkdir(_ context.Context, name string, perm os.FileMode) error {
 		return &os.PathError{Op: "mkdir", Path: name, Err: os.ErrExist}
 	}
 	now := time.Now()
-	parent.children[base] = &memNode{name: base, dir: true, mode: os.ModeDir | perm.Perm(), modTime: now, children: map[string]*memNode{}}
+	parent.children[base] = &memNode{name: base, dir: true, mode: os.ModeDir | perm.Perm(), modTime: now, created: now, children: map[string]*memNode{}}
 	parent.modTime = now
 	return nil
 }
@@ -132,7 +134,7 @@ func (fs *MemFS) OpenFile(_ context.Context, name string, flag int, perm os.File
 			return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrNotExist}
 		}
 		now := time.Now()
-		node = &memNode{name: base, mode: perm.Perm(), modTime: now}
+		node = &memNode{name: base, mode: perm.Perm(), modTime: now, created: now}
 		parent.children[base] = node
 		parent.modTime = now
 	} else {
@@ -233,7 +235,7 @@ func (e errorString) Error() string { return string(e) }
 
 // info is a snapshot of the node, called with fs.mu held.
 func (n *memNode) info() *memInfo {
-	return &memInfo{name: n.name, size: int64(len(n.data)), mode: n.mode, modTime: n.modTime}
+	return &memInfo{name: n.name, size: int64(len(n.data)), mode: n.mode, modTime: n.modTime, created: n.created}
 }
 
 type memInfo struct {
@@ -241,7 +243,11 @@ type memInfo struct {
 	size    int64
 	mode    os.FileMode
 	modTime time.Time
+	created time.Time
 }
+
+// CreationTime makes memInfo a CreationTimer.
+func (i *memInfo) CreationTime() (time.Time, bool) { return i.created, true }
 
 func (i *memInfo) Name() string       { return i.name }
 func (i *memInfo) Size() int64        { return i.size }
