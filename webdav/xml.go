@@ -377,15 +377,6 @@ func (m *multistatus) response(href string, stats []propstat) {
 	m.b.WriteString("</D:response>")
 }
 
-// statusResponse adds a response that is a status alone.
-func (m *multistatus) statusResponse(href string, status int) {
-	m.b.WriteString("<D:response><D:href>")
-	escapeAttr(&m.b, href)
-	m.b.WriteString("</D:href>")
-	writeStatus(&m.b, status)
-	m.b.WriteString("</D:response>")
-}
-
 // errorResponse adds a response that is a status alone, with the
 // precondition or postcondition element errElem ("propfind-finite-depth")
 // when it is not empty, and desc as its responsedescription when that is not.
