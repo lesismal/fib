@@ -209,3 +209,7 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
   也让客户端能保留已收到的部分。
 - **PROPFIND 按 `FileSystem` 给出的顺序列出成员**，不再按名字排序，因为排序需要把整个集合放进内存；`MemFS`
   自己会排序。
+- **ETag 在后端能做到时区分每一次写入**：实现了 `ETager` 的 `os.FileInfo` 给出自己的 ETag（`MemFS` 的带有每次修改都会
+  递增的版本号）；否则 ETag 由修改时间和大小组成，Unix 上再加 inode，`Dir` 的 PUT 写入新文件，inode 随之改变。Windows 上
+  `Dir` 没有 inode 可加，在时钟粒度内两次同样大小的写入可能得到相同的 ETag，这时指向前一个 ETag 的 `If` 或 `If-Match`
+  仍然成立。

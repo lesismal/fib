@@ -503,7 +503,24 @@ func (h *Handler) options(c *fibhttp.Context, name string) {
 	})
 }
 
+// ETager is an os.FileInfo that knows the ETag of what it describes, which
+// a FileSystem of its own gives when modification time and size cannot tell
+// two contents apart. MemFS's file information is one.
+type ETager interface {
+	ETag() string
+}
+
+// etagOf is the ETag of the content info describes: the ETager's, else one
+// of its modification time and size, and its inode where the platform has
+// one (Dir writes a PUT to a new file, so a new inode tells apart two writes
+// of one size within the clock's granularity).
 func etagOf(info os.FileInfo) string {
+	if e, ok := info.(ETager); ok {
+		return e.ETag()
+	}
+	if ino, ok := inodeOf(info); ok {
+		return fmt.Sprintf(`"%x%x-%x"`, info.ModTime().UnixNano(), info.Size(), ino)
+	}
 	return fmt.Sprintf(`"%x%x"`, info.ModTime().UnixNano(), info.Size())
 }
 

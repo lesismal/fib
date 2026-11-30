@@ -269,3 +269,8 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
   abort a response, and a well-formed body lets the client keep what it got.
 - **PROPFIND lists members in the `FileSystem`'s order**, no longer sorted by name, since sorting
   needs the whole collection in memory; `MemFS` sorts its own listings.
+- **ETags tell every write apart where the backend can**: an `os.FileInfo` that implements `ETager`
+  gives its own (`MemFS`'s carries a version that every change takes); otherwise the ETag is the
+  modification time and size, with the inode on Unix, which a `Dir` PUT changes since it writes a
+  new file. On Windows a `Dir` has no inode to add, so two writes of one size within the clock's
+  granularity can share an ETag there, and an `If` or `If-Match` naming the first still holds.

@@ -942,3 +942,36 @@ func TestInnerXML(t *testing.T) {
 		t.Fatalf("written property %s: %v", b.Bytes(), err)
 	}
 }
+
+// TestETagChangesOnEveryWrite checks that writes of one size in quick
+// succession, within the clock's granularity where it is coarse, as on
+// Windows, still get ETags of their own, so that an If or If-Match naming an
+// old one fails.
+func TestETagChangesOnEveryWrite(t *testing.T) {
+	dir, err := NewDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	for name, fs := range map[string]FileSystem{"MemFS": NewMemFS(), "Dir": dir} {
+		t.Run(name, func(t *testing.T) {
+			c := newClient(t, serve(t, &Handler{FileSystem: fs}, fibhttp.DefaultConfig()), false)
+			seen := map[string]bool{}
+			for i := 0; i < 20; i++ {
+				status := 204
+				if i == 0 {
+					status = 201
+				}
+				resp, _ := c.expect(status, "PUT", "/f", nil, string(rune('a'+i)))
+				etag := resp.Header.Get("Etag")
+				if seen[etag] {
+					if name == "Dir" && runtime.GOOS == "windows" {
+						t.Skip("Dir on Windows tells writes apart by modification time alone")
+					}
+					t.Fatalf("write %d: ETag %s again", i, etag)
+				}
+				seen[etag] = true
+			}
+		})
+	}
+}

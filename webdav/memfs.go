@@ -5,6 +5,7 @@ package webdav
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"os"
 	"path"
@@ -51,6 +52,9 @@ type DeadPropsHolder interface {
 type MemFS struct {
 	mu   sync.Mutex
 	root *memNode
+	// seq numbers the changes to the tree, so that every content a node
+	// has gets a version, and an ETag, of its own; see touch.
+	seq uint64
 }
 
 type memNode struct {
@@ -62,6 +66,17 @@ type memNode struct {
 	data     []byte
 	children map[string]*memNode
 	props    map[xml.Name]Property
+	// version is fs.seq as of the node's last change.
+	version uint64
+}
+
+// touch records a change of n at now: its modification time, and a version
+// no other content in fs has had, which its ETag carries, so that two
+// writes of the same size within the clock's granularity still differ.
+// Called with fs.mu held.
+func (fs *MemFS) touch(n *memNode, now time.Time) {
+	fs.seq++
+	n.modTime, n.version = now, fs.seq
 }
 
 // NewMemFS returns an empty MemFS: a root collection and nothing in it.
@@ -134,7 +149,8 @@ func (fs *MemFS) OpenFile(_ context.Context, name string, flag int, perm os.File
 			return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrNotExist}
 		}
 		now := time.Now()
-		node = &memNode{name: base, mode: perm.Perm(), modTime: now, created: now}
+		node = &memNode{name: base, mode: perm.Perm(), created: now}
+		fs.touch(node, now)
 		parent.children[base] = node
 		parent.modTime = now
 	} else {
@@ -146,7 +162,7 @@ func (fs *MemFS) OpenFile(_ context.Context, name string, flag int, perm os.File
 		}
 		if flag&os.O_TRUNC != 0 && writable {
 			node.data = nil
-			node.modTime = time.Now()
+			fs.touch(node, time.Now())
 		}
 	}
 	f := &memFile{fs: fs, node: node, name: name, writable: writable, read: flag&os.O_WRONLY == 0}
@@ -235,7 +251,7 @@ func (e errorString) Error() string { return string(e) }
 
 // info is a snapshot of the node, called with fs.mu held.
 func (n *memNode) info() *memInfo {
-	return &memInfo{name: n.name, size: int64(len(n.data)), mode: n.mode, modTime: n.modTime, created: n.created}
+	return &memInfo{name: n.name, size: int64(len(n.data)), mode: n.mode, modTime: n.modTime, created: n.created, version: n.version}
 }
 
 type memInfo struct {
@@ -244,7 +260,12 @@ type memInfo struct {
 	mode    os.FileMode
 	modTime time.Time
 	created time.Time
+	version uint64
 }
+
+// ETag makes memInfo an ETager: the node's version tells apart every content
+// it has had.
+func (i *memInfo) ETag() string { return fmt.Sprintf(`"%x-%x"`, i.version, i.size) }
 
 // CreationTime makes memInfo a CreationTimer.
 func (i *memInfo) CreationTime() (time.Time, bool) { return i.created, true }
@@ -321,7 +342,7 @@ func (f *memFile) Write(p []byte) (int, error) {
 	}
 	copy(f.node.data[f.pos:], p)
 	f.pos = end
-	f.node.modTime = time.Now()
+	f.fs.touch(f.node, time.Now())
 	return len(p), nil
 }
 
