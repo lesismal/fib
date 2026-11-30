@@ -31,6 +31,7 @@ with; a request outside it gets 404.
 | `MaxLockTimeout` | 1 hour | the longest lock granted; negative allows `Infinite` |
 | `MaxXMLBytes` | 1 MiB | bound on PROPFIND, PROPPATCH and LOCK bodies (413 past it) |
 | `Logger` | none | told of each request answered with a 5xx, and why |
+| `Principal` | none | names who sends a request; a lock token then counts only from the principal that took the lock |
 
 PUT bodies come through fib's request body handling: a body up to `Config.MaxBodyBytes` (16 MiB by
 default) arrives whole and is written at once; with `Config.StreamRequestBody` a larger one is
@@ -80,6 +81,36 @@ token of every lock on it submitted in the header, else it answers 423 with a
   guards its membership;
 - DELETE and MOVE take with them the locks rooted at the resource and below it.
 
+The check and the change are one step. A method that changes the tree (PUT, DELETE, MKCOL, COPY,
+MOVE, PROPPATCH) first takes a namespace hold, inside the `Handler`, on the names it touches, and
+only then evaluates `If`, confirms the locks and makes the change; it gives the hold back once it
+has answered, which for a PUT whose body streams is when its last piece has been written. A LOCK
+takes a hold on its root too before it grants the lock, so no lock can be granted on a resource,
+or above it with depth infinity, while a change there is under way, and no two changes of one
+name overlap:
+
+- a hold is exclusive on what the method changes (deep for DELETE, MOVE and the destination of
+  COPY or MOVE), and shared on the collection a member is added to or removed from and on the
+  source of a COPY; LOCK holds its root shared (deep for depth infinity) and the parent it may
+  create an empty resource in. Shared holds do not wait for one another, so concurrent LOCKs and
+  concurrent PUTs of different members of one collection go on side by side;
+- GET, HEAD, PROPFIND and OPTIONS take no hold and never wait for a write;
+- a request takes all its holds at once or none, so COPY and MOVE, which touch two names, cannot
+  deadlock; one that must wait queues in order, holding no goroutine (the request is retained and
+  goes on, on a goroutine of its own, once its holds are free), and a request that would overlap
+  one already queued queues behind it, so writes are not starved;
+- the holds are indexed by name, costing the depth of the name whatever else is held, and the
+  mutex guarding them is never held across `FileSystem` calls.
+
+The holds belong to one `Handler`: two `Handler`s serving the same tree, or servers sharing a
+`LockSystem`, do not see each other's.
+
+With `Principal` set, each lock records the principal that took it, and its token counts as
+submitted only in that principal's requests (RFC 4918, 6.4): from anyone else a change to the
+locked resource answers 423 as if the token were missing, and an UNLOCK or refresh of the lock
+answers 403. The `If` header itself is evaluated as before, whoever sends it. Unset, a token counts
+from anyone who submits it.
+
 ## Backends
 
 - **`Dir`** reaches its directory through `os.Root`, so no name, `..` or symbolic link, gets
@@ -89,7 +120,11 @@ token of every lock on it submitted in the header, else it answers 423 with a
 - Your own: implement `FileSystem` and `File` (`*os.File` is one); a `File` that also implements
   `DeadPropsHolder` keeps dead properties. Names given to a `FileSystem` are always absolute and
   clean.
-- **`MemLS`** keeps locks in memory; implement `LockSystem` to share them between servers.
+- **`MemLS`** keeps locks in memory; implement `LockSystem` to share them between servers. It
+  indexes locks by the path of their roots, so a lookup costs the depth of the name (and, deep, the
+  locked part of the subtree below it) rather than the number of locks, and it expires them through
+  a heap ordered by expiry, so expiring costs only the locks that expire. A `LockSystem` keeps
+  `LockDetails.Principal` as given and finds a lock by its token with `Get`.
 
 ## Conformance
 
@@ -105,9 +140,25 @@ suites fail on a `Dir` only where they set dead properties. The CI job `webdav-l
   a `FileSystem` of your own can add it through `DeadPropsHolder`.
 - **Lock timeouts are capped at one hour** by default, `Infinite` and a missing `Timeout` included,
   so that a client that vanishes cannot hold a lock forever; `MaxLockTimeout < 0` lifts the cap.
-- **A lock token is accepted from anyone who submits it**: the package does no authentication, so
-  it cannot check that the submitter is the lock's owner (RFC 4918, 6.4). Every state token in the
-  `If` header that is not negated counts as submitted, not only those in the list that held.
+- **A lock token is accepted from anyone who submits it unless `Handler.Principal` is set**: the
+  package does no authentication, so only a `Principal` hook, fed by the authentication in front of
+  it, lets it check that the submitter is the lock's owner (RFC 4918, 6.4). With one, another
+  principal's token does not count as submitted (423 on a change), and its UNLOCK or refresh answers
+  403 rather than 409 or 412, telling that the lock exists; principals are compared as strings, ""
+  (anonymous) included. Every state token in the `If` header that is not negated counts as
+  submitted, not only those in the list that held.
+- **Check-then-act is made atomic by a namespace lock in the `Handler`**, not by a `Confirm` in
+  the `LockSystem` as `x/net/webdav` does, so that the hold also covers a streamed PUT that
+  finishes after the handler returns, and COPY and MOVE take both names at once. `LockSystem` gained
+  `Get` (a lock by its token, for `Principal`) and `LockDetails` gained `Principal`; a
+  `LockSystem` of your own must add `Get`. The holds are per `Handler`, so they do not order changes
+  made through another `Handler` or server on a shared `FileSystem` or `LockSystem`.
+- **A change waits for a conflicting one rather than failing**, however long it takes: a LOCK, a
+  MOVE or a DELETE of a collection waits for a streamed PUT below it to finish (or fail). Reads never
+  wait. A waiting request whose client goes is dropped as its turn comes. There is no timeout of
+  its own: the server's request timeouts bound the PUT being waited for.
+- **The namespace holds and `MemLS` each take one mutex** for every change and every lock lookup;
+  the work under it is now bounded by the depth of names, not by the number of locks or requests.
 - **GET on a collection answers an HTML listing** rather than 405.
 - **`getcontenttype` is by file extension**, `application/octet-stream` otherwise, and GET sends the
   same, rather than sniffing content, which would read every file a PROPFIND lists.

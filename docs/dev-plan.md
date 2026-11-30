@@ -58,7 +58,7 @@ measures, optimizes where it pays, and updates the row.
 | SOCKS relay | `socks` | no | no | Relay throughput and allocations per connection |
 | Relay pacing (`Relay`, `HoldReadsFor`) | `core` | partial (2026-11-29, through fit's L4 and WebSocket proxies on the benchmark host, fit's `bench/results/relay-2026-11-29.md`) | no | A benchmark of its own in fib: `Forward` per read with the target under and past the watermark, against the hand-written pairing; spliced relays (`RelayConfig.Splice`) against user-space ones |
 | File watching | `filewatch` | yes (`BenchmarkWatchWatched`) | yes (047fd40) | — |
-| WebDAV: PROPFIND Multi-Status XML, PUT and GET of files, locks | `webdav` | no | no | PROPFIND Depth 1 on a collection of many members (the XML built and its allocations per member); PUT and GET throughput on `Dir` against `x/net/webdav`; `MemLS.Lookup` with many locks (it scans them all) |
+| WebDAV: PROPFIND Multi-Status XML, PUT and GET of files, locks | `webdav` | no | no | PROPFIND Depth 1 on a collection of many members (the XML built and its allocations per member); PUT and GET throughput on `Dir` against `x/net/webdav`; `MemLS.Lookup` and `Create` with many locks (now a path index and an expiry heap: check it stays flat as locks grow); the namespace hold every change takes (one mutex: concurrent PUTs of different files in one collection, and LOCK/UNLOCK churn) |
 
 ## Open todo
 

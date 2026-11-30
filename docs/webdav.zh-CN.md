@@ -28,6 +28,7 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 | `MaxLockTimeout` | 1 小时 | 锁的最长时长；为负数时允许 `Infinite` |
 | `MaxXMLBytes` | 1 MiB | PROPFIND、PROPPATCH、LOCK 请求体的上限（超过返回 413） |
 | `Logger` | 无 | 每个返回 5xx 的请求及原因都会告诉它 |
+| `Principal` | 无 | 给出请求的发送者；设置后锁令牌只对加锁的那个主体有效 |
 
 PUT 的请求体走 fib 的请求体处理：不超过 `Config.MaxBodyBytes`（默认 16 MiB）的整块到达，一次写入；
 开启 `Config.StreamRequestBody` 后，更大的请求体通过 `Context.OnBody` 边到边写入文件，不会整个放在内存里。
@@ -69,6 +70,26 @@ GET 和 HEAD 走 `http.ServeContent`，所以 Range、`If-None-Match`、`If-Modi
   包括深度 0 的锁，因为这种锁保护集合的成员列表；
 - DELETE 和 MOVE 会带走以该资源及其下级为根的锁。
 
+检查与修改是一步完成的。修改目录树的方法（PUT、DELETE、MKCOL、COPY、MOVE、PROPPATCH）先在 `Handler`
+内部对它涉及的名字取得命名空间持有，然后才求值 `If`、确认锁并执行修改；回复之后才归还持有，对请求体流式
+到达的 PUT 来说，就是最后一块写完之后。LOCK 在授予锁之前也对它的根取得持有，所以在某个资源（或者对深度
+infinity 的锁来说，其上级）正在修改时，不会有锁被授予，同一个名字上的两次修改也不会交叠：
+
+- 方法修改的名字上是独占持有（DELETE、MOVE 以及 COPY、MOVE 的目标是整个子树），被添加或删除成员的集合和
+  COPY 的源上是共享持有；LOCK 对它的根取共享持有（深度 infinity 时覆盖子树），以及可能在其中创建空资源的
+  父集合。共享持有之间互不等待，所以并发的 LOCK、对同一集合不同成员的并发 PUT 可以同时进行；
+- GET、HEAD、PROPFIND 和 OPTIONS 不取持有，从不等待写操作；
+- 一个请求要么一次取得全部持有，要么一个也不取，所以涉及两个名字的 COPY 和 MOVE 不会死锁；需要等待的请求
+  按顺序排队，不占用 goroutine（请求被保留，持有空出后在自己的 goroutine 上继续），会与已排队请求冲突的新请求
+  排在它之后，写操作不会饿死；
+- 持有按名字建立索引，开销取决于名字的深度而与其他持有无关，保护它的互斥锁从不跨 `FileSystem` 调用持有。
+
+持有属于单个 `Handler`：两个 `Handler` 服务同一棵树，或多台服务器共享一个 `LockSystem` 时，彼此看不到对方的持有。
+
+设置 `Principal` 后，每个锁记录加锁的主体，它的令牌只在该主体的请求中算作已提交（RFC 4918 6.4）：其他人修改
+被锁资源时返回 423，与没提交令牌一样；其他人 UNLOCK 或刷新这个锁返回 403。`If` 头本身照旧求值，不论是谁发送。
+不设置时，谁提交令牌都算。
+
 ## 后端
 
 - **`Dir`** 通过 `os.Root` 访问目录，因此任何名字（包括 `..` 和符号链接）都出不了这个目录；指向外部的链接返回 403。
@@ -76,7 +97,9 @@ GET 和 HEAD 走 `http.ServeContent`，所以 Range、`If-None-Match`、`If-Modi
 - **`MemFS`** 是内存中的目录树，支持死属性，用于测试和临时用途。
 - 自己实现：实现 `FileSystem` 与 `File`（`*os.File` 就是一个 `File`）；同时实现 `DeadPropsHolder` 的 `File`
   即可保存死属性。传给 `FileSystem` 的名字总是绝对、规整的路径。
-- **`MemLS`** 在内存中保存锁；要在多台服务器间共享锁就自己实现 `LockSystem`。
+- **`MemLS`** 在内存中保存锁；要在多台服务器间共享锁就自己实现 `LockSystem`。它按锁根的路径建立索引，
+  一次查找的开销取决于名字的深度（深查找再加上其下被锁住的那部分子树），而不是锁的总数；过期通过按到期时间
+  排序的堆完成，只处理到期的锁。`LockSystem` 原样保存 `LockDetails.Principal`，并用 `Get` 按令牌查找锁。
 
 ## 一致性测试
 
@@ -90,8 +113,20 @@ CI 任务 `webdav-litmus` 会运行它（PATH 中有 litmus 时执行 `FIB_WEBDA
   扩展属性的存储；自己的 `FileSystem` 可以通过 `DeadPropsHolder` 加上。
 - **锁超时默认上限一小时**，`Infinite` 和没有 `Timeout` 也一样，避免消失的客户端永远占着锁；`MaxLockTimeout < 0`
   取消上限。
-- **谁提交锁令牌都接受**：本包不做认证，无法检查提交者是否为锁的所有者（RFC 4918 6.4）。`If` 头中所有未取反的
-  状态令牌都算已提交，而不只是成立的那个列表里的。
+- **未设置 `Handler.Principal` 时谁提交锁令牌都接受**：本包不做认证，只有由前面的认证提供的 `Principal`
+  钩子才能让它检查提交者是否为锁的所有者（RFC 4918 6.4）。设置后，其他主体的令牌不算已提交（修改返回 423），
+  其 UNLOCK 或刷新返回 403 而不是 409 或 412，这会透露锁存在；主体按字符串比较，包括 ""（匿名）。`If` 头中
+  所有未取反的状态令牌都算已提交，而不只是成立的那个列表里的。
+- **检查再修改的原子性由 `Handler` 中的命名空间锁保证**，而不是像 `x/net/webdav` 那样由 `LockSystem` 的
+  `Confirm` 保证，这样持有也能覆盖处理函数返回后才结束的流式 PUT，COPY 和 MOVE 也能一次取得两个名字。
+  `LockSystem` 新增 `Get`（按令牌取锁，供 `Principal` 使用），`LockDetails` 新增 `Principal`；自己实现的
+  `LockSystem` 需要加上 `Get`。持有属于单个 `Handler`，不能为通过其他 `Handler` 或服务器对共享的
+  `FileSystem`、`LockSystem` 所做的修改排序。
+- **修改遇到冲突时等待而不是失败**，不论要等多久：LOCK、对集合的 MOVE 或 DELETE 会等其下的流式 PUT 完成（或
+  失败）。读操作从不等待。等待中的请求如果客户端已离开，轮到它时直接丢弃。没有单独的超时：被等待的 PUT 受
+  服务器的请求超时约束。
+- **命名空间持有和 `MemLS` 各用一个互斥锁**，每次修改和每次锁查找都要取；锁内的工作量现在取决于名字的深度，
+  而不是锁或请求的数量。
 - **对集合 GET 返回 HTML 列表**，而不是 405。
 - **`getcontenttype` 按扩展名判断**，否则为 `application/octet-stream`，GET 也发同样的值，不嗅探内容（嗅探要读
   PROPFIND 列出的每个文件）。
