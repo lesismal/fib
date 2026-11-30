@@ -310,6 +310,11 @@ func TestNativeHandshakeWaitsWithoutGoroutines(t *testing.T) {
 	defer listener.Close()
 	var held []net.Conn
 	var mu sync.Mutex
+	// unaccepted keeps the connects not yet accepted well inside the listen
+	// backlog (128 on macOS): one past it is reset, or dropped, when this
+	// goroutine falls behind on a loaded machine, and that dial then fails
+	// instead of waiting on a handshake.
+	unaccepted := make(chan struct{}, 64)
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -319,6 +324,7 @@ func TestNativeHandshakeWaitsWithoutGoroutines(t *testing.T) {
 			mu.Lock()
 			held = append(held, conn) // accepted, and never answered
 			mu.Unlock()
+			<-unaccepted
 		}
 	}()
 	defer func() {
@@ -338,8 +344,21 @@ func TestNativeHandshakeWaitsWithoutGoroutines(t *testing.T) {
 	h := NewClient(clientConfig, handler)
 	h.HandshakeTimeout = 1500 * time.Millisecond
 	clientConfig.ServerName = "localhost"
+	// A dial that fails reaches done alone, never OnClose, so it is reported
+	// here rather than missed among the handshakes that time out.
+	dialFailed := make(chan error, conns)
+	done := func(_ *fib.Connection, err error) {
+		if err != nil {
+			dialFailed <- err
+		}
+	}
 	for i := 0; i < conns; i++ {
-		if err := client.DialWithHandler("tcp", listener.Addr().String(), 5*time.Second, h, nil); err != nil {
+		select {
+		case unaccepted <- struct{}{}:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("connect %d: the listener stopped accepting", i)
+		}
+		if err := client.DialWithHandler("tcp", listener.Addr().String(), 5*time.Second, h, done); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -355,6 +374,8 @@ func TestNativeHandshakeWaitsWithoutGoroutines(t *testing.T) {
 			if !errors.Is(err, errHandshakeTimeout) {
 				t.Fatalf("closed with %v, want a handshake timeout", err)
 			}
+		case err := <-dialFailed:
+			t.Fatalf("dial failed: %v", err)
 		case <-time.After(10 * time.Second):
 			t.Fatalf("only %d of %d handshakes timed out", i, conns)
 		}
