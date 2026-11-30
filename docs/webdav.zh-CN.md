@@ -31,6 +31,12 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 
 PUT 的请求体走 fib 的请求体处理：不超过 `Config.MaxBodyBytes`（默认 16 MiB）的整块到达，一次写入；
 开启 `Config.StreamRequestBody` 后，更大的请求体通过 `Context.OnBody` 边到边写入文件，不会整个放在内存里。
+
+写入要么完整生效，要么不生效。PUT 把请求体写进目标旁边的临时文件，只有整个请求体写完后才重命名覆盖目标，所以上传失败或
+中断时旧内容保留，期间的 GET 读到的是完整的旧内容；任何失败（包括连接断开）都会删除临时文件。COPY 先在临时名下建好副本，
+MOVE 则是重命名；带 `Overwrite: T` 时，已有的目标先被挪到一边，新目标就位后才删除，就位失败则挪回原处，所以失败的 COPY
+或 MOVE 不会改动目标，也不会留下复制了一半的树。文件覆盖文件是一次原子重命名。临时名以 `.fib-webdav-` 开头：这类名字是
+保留的，任何请求都返回 403，列表、PROPFIND 和 COPY 都会跳过它们。
 GET 和 HEAD 走 `http.ServeContent`，所以 Range、`If-None-Match`、`If-Modified-Since` 都可用，`Dir`
 的文件在 HTTP/1 上用 sendfile(2) 发送。
 
@@ -90,5 +96,14 @@ CI 任务 `webdav-litmus` 会运行它（PATH 中有 litmus 时执行 `FIB_WEBDA
 - **`getcontenttype` 按扩展名判断**，否则为 `application/octet-stream`，GET 也发同样的值，不嗅探内容（嗅探要读
   PROPFIND 列出的每个文件）。
 - **没有 `creationdate`**：`FileSystem` 接口没有创建时间可报。
-- **COPY 遇到第一个失败就停止**并返回该错误，而不是用 207 列出每个失败的成员；流式 PUT 中途连接失败时，已写入的部分保留。
+- **COPY 遇到第一个失败就停止**并返回该错误，而不是用 207 列出每个失败的成员；副本不留任何部分，目标保持原样。
+- **原子写入通过 `FileSystem` 接口用临时名加重命名实现**，因此适用于任何后端：文件覆盖文件是一次 `Rename`（在 `Dir` 和
+  `MemFS` 上是原子的）；其他情况，或该 `Rename` 被拒绝时，先把目标重命名到一边、事后删除，这样是安全的，但目标会有片刻不存在。
+- **以 `.fib-webdav-` 开头的名字是保留的**：任何方法都返回 403（作为 `Destination` 也是，`If` 中指向它的列表永不成立），
+  并在列表、PROPFIND 和 COPY 中隐藏，包括用其他方式放进 `Dir` 的这类文件。
+- **PUT 覆盖文件时保留其权限位**（通过 `Chmod`，`File` 有该方法时，如 `*os.File`）**和死属性**，但不保留属主；对符号链接或
+  硬链接，PUT 会用新文件替换链接本身，而不是写穿到链接目标。`Stat` 失败且不是"不存在"的名字（如指向 `Dir` 之外的链接），
+  PUT 返回该错误（403）。
+- **重命名前不 fsync**：崩溃可能丢失服务器已应答的 PUT，和没有临时文件时一样。崩溃也会留下临时文件，虽然隐藏但占用空间；
+  不会自动清理。
 - **允许 PROPFIND Depth infinity**，而不是用 `propfind-finite-depth` 拒绝。

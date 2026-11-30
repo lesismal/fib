@@ -35,6 +35,16 @@ with; a request outside it gets 404.
 PUT bodies come through fib's request body handling: a body up to `Config.MaxBodyBytes` (16 MiB by
 default) arrives whole and is written at once; with `Config.StreamRequestBody` a larger one is
 written to the file piece by piece through `Context.OnBody` as it arrives, never held in memory.
+
+Writes are all or nothing. PUT writes its body into a temporary file beside the target and renames it
+over the target only once the whole body has been written, so a failed or aborted upload leaves the
+old content and a GET meanwhile reads the old content whole; the temporary file is removed on any
+failure, a dropped connection included. COPY builds its copy under a temporary name and MOVE renames;
+with `Overwrite: T` the existing destination is moved aside and removed only once the new one is in
+place, and moved back if that fails, so a failed COPY or MOVE leaves the destination as it was and no
+half-made copy. A file over a file is one atomic rename. Temporary names start with `.fib-webdav-`:
+such names are reserved, answer 403 to every request, and are left out of listings, PROPFIND and
+COPY.
 GET and HEAD go through `http.ServeContent`, so ranges, `If-None-Match` and `If-Modified-Since`
 work, and a `Dir` file is sent by sendfile(2) on HTTP/1.
 
@@ -103,5 +113,19 @@ suites fail on a `Dir` only where they set dead properties. The CI job `webdav-l
   same, rather than sniffing content, which would read every file a PROPFIND lists.
 - **No `creationdate`**: the `FileSystem` interface has no creation time to report.
 - **COPY stops at the first failure** with that error, rather than a 207 listing each member that
-  failed; a streamed PUT whose connection fails leaves what was written.
+  failed; nothing of the copy is left, and the destination is as it was.
+- **Atomic writes go by temporary name and rename** through the `FileSystem` interface, so they work
+  on any backend: a file over a file is one `Rename` (atomic on `Dir` and `MemFS`); otherwise, or if
+  that `Rename` is refused, the destination is renamed aside first and removed after, which is safe
+  but leaves a moment in which the destination is missing.
+- **Names starting with `.fib-webdav-` are reserved**: answered 403 for any method (also as a
+  `Destination`, and an `If` list naming one never holds) and hidden from listings, PROPFIND and
+  COPY, including such files that were put in a `Dir` by other means.
+- **A PUT over a file keeps its permission bits** (by `Chmod`, where the `File` has it, as
+  `*os.File` does) **and dead properties**, but not its owner, and it replaces a symbolic link or a
+  hard link with a new file rather than writing through it. A PUT to a name whose `Stat` fails other
+  than with not-exist (a link that leads out of a `Dir`) answers that error (403).
+- **No fsync** before the rename: a crash may lose a PUT the server answered, as without the
+  temporary file. A crash also leaves the temporary file, hidden but taking space; nothing sweeps
+  them.
 - **PROPFIND Depth infinity is allowed** rather than refused with `propfind-finite-depth`.

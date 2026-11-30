@@ -13,8 +13,9 @@
 //	router.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 //
 // Uploads larger than the server's Config.MaxBodyBytes need
-// Config.StreamRequestBody, with which PUT writes the body to the file as it
-// arrives rather than holding it in memory.
+// Config.StreamRequestBody, with which PUT writes the body as it arrives
+// rather than holding it in memory: into a temporary file, which replaces the
+// target only once the body is complete.
 package webdav
 
 import (
@@ -120,8 +121,15 @@ func (h *Handler) href(name string, dir bool) string {
 }
 
 // urlName turns a URL from a Destination or If header into a FileSystem
-// name, false for one on another host or outside Prefix.
+// name, false for one on another host or outside Prefix, and for a reserved
+// name.
 func (h *Handler) urlName(c *fibhttp.Context, raw string) (string, bool) {
+	name, ok := h.urlPath(c, raw)
+	return name, ok && !isReserved(name)
+}
+
+// urlPath is urlName with reserved names let through.
+func (h *Handler) urlPath(c *fibhttp.Context, raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return "", false
@@ -140,6 +148,10 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 	}
 	if h.FileSystem == nil {
 		h.fail(c, errors.New("webdav: Handler has no FileSystem"))
+		return
+	}
+	if isReserved(name) {
+		h.status(c, stdhttp.StatusForbidden)
 		return
 	}
 	now := time.Now()
@@ -421,8 +433,11 @@ func (h *Handler) get(c *fibhttp.Context, name string) {
 
 // listing answers GET on a collection with an HTML list of its members.
 func (h *Handler) listing(c *fibhttp.Context, name string, f File) {
-	infos, err := f.Readdir(0)
-	if err != nil {
+	var infos []os.FileInfo
+	if err := readdirAll(f, func(info os.FileInfo) error {
+		infos = append(infos, info)
+		return nil
+	}); err != nil {
 		h.fail(c, err)
 		return
 	}
@@ -506,6 +521,12 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 	}
 	info, err := h.FileSystem.Stat(ctx, name)
 	exists := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		// Such as a symbolic link that leads out of a Dir, which the
+		// rename below would otherwise replace.
+		h.fail(c, err)
+		return
+	}
 	if exists && info.IsDir() {
 		h.status(c, stdhttp.StatusMethodNotAllowed)
 		return
@@ -520,16 +541,35 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		h.locked(c, l)
 		return
 	}
-	f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
+	// The body goes into a temporary file beside the target, which replaces
+	// it only once the body has arrived whole and been written: an upload
+	// that fails leaves the old content, and a GET meanwhile reads all of it.
+	perm := os.FileMode(0o666)
+	var old os.FileInfo
+	if exists {
+		perm, old = info.Mode().Perm(), info
+	}
+	f, tmp, err := h.createTemp(ctx, parentName(name), perm)
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
+	abort := func() {
+		_ = f.Close()
+		_ = h.FileSystem.RemoveAll(cleanupContext(ctx), tmp)
+	}
 	finish := func(werr error) {
+		if werr == nil && exists {
+			werr = h.keepState(ctx, name, info, f, tmp)
+		}
 		if cerr := f.Close(); werr == nil {
 			werr = cerr
 		}
+		if werr == nil {
+			werr = h.replace(ctx, tmp, name, old)
+		}
 		if werr != nil {
+			_ = h.FileSystem.RemoveAll(cleanupContext(ctx), tmp)
 			h.fail(c, werr)
 			return
 		}
@@ -551,7 +591,7 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 	var werr error
 	c.OnBody(func(data []byte, fin bool, err error) {
 		if err != nil {
-			_ = f.Close()
+			abort()
 			return
 		}
 		if werr == nil && len(data) > 0 {
@@ -617,12 +657,12 @@ func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submi
 		h.status(c, stdhttp.StatusBadRequest)
 		return
 	}
-	dst, ok := h.urlName(c, dest)
+	dst, ok := h.urlPath(c, dest)
 	if !ok {
 		h.status(c, stdhttp.StatusBadGateway)
 		return
 	}
-	if dst == name || isBelow(dst, name) || name == "/" {
+	if dst == name || isBelow(dst, name) || name == "/" || isReserved(dst) {
 		h.status(c, stdhttp.StatusForbidden)
 		return
 	}
@@ -649,8 +689,11 @@ func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submi
 		h.status(c, stdhttp.StatusConflict)
 		return
 	}
-	_, err = h.FileSystem.Stat(ctx, dst)
+	dstInfo, err := h.FileSystem.Stat(ctx, dst)
 	exists := err == nil
+	if !exists {
+		dstInfo = nil
+	}
 	if exists && !overwrite {
 		h.status(c, stdhttp.StatusPreconditionFailed)
 		return
@@ -663,24 +706,30 @@ func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submi
 		h.locked(c, l)
 		return
 	}
-	if exists {
-		if err := h.FileSystem.RemoveAll(ctx, dst); err != nil {
-			h.fail(c, err)
-			return
-		}
-		h.dropLocks(now, dst)
-	}
+	// What is at dst is replaced only once the move or the copy has
+	// succeeded (see replace), and a COPY builds its tree under a reserved
+	// name first: a failure leaves dst as it was, and no half-made copy.
 	if move {
-		err = h.FileSystem.Rename(ctx, name, dst)
+		err = h.replace(ctx, name, dst, dstInfo)
 		if err == nil {
 			h.dropLocks(now, name)
 		}
 	} else {
-		err = h.copyTree(ctx, name, dst, info, d)
+		tmp := tempName(parentName(dst))
+		err = h.copyTree(ctx, name, tmp, info, d)
+		if err == nil {
+			err = h.replace(ctx, tmp, dst, dstInfo)
+		}
+		if err != nil {
+			_ = h.FileSystem.RemoveAll(cleanupContext(ctx), tmp)
+		}
 	}
 	if err != nil {
 		h.fail(c, err)
 		return
+	}
+	if exists {
+		h.dropLocks(now, dst)
 	}
 	if exists {
 		h.status(c, stdhttp.StatusNoContent)
@@ -712,31 +761,25 @@ func (h *Handler) copyTree(ctx context.Context, src, dst string, info os.FileInf
 		if depth == 0 {
 			return nil
 		}
-		infos, err := sf.Readdir(0)
-		if err != nil {
-			return err
-		}
-		for _, ci := range infos {
+		return readdirAll(sf, func(ci os.FileInfo) error {
 			child := path.Join(src, ci.Name())
 			d := depth
 			if ci.Mode()&os.ModeSymlink != 0 {
+				var err error
 				if ci, err = fs.Stat(ctx, child); err != nil {
-					continue
+					return nil
 				}
 				d = 0
 			}
-			if err := h.copyTree(ctx, child, path.Join(dst, ci.Name()), ci, d); err != nil {
-				return err
-			}
-		}
-		return nil
+			return h.copyTree(ctx, child, path.Join(dst, ci.Name()), ci, d)
+		})
 	}
 	sf, err := fs.OpenFile(ctx, src, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
 	defer sf.Close()
-	df, err := fs.OpenFile(ctx, dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
+	df, err := fs.OpenFile(ctx, dst, os.O_RDWR|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return err
 	}

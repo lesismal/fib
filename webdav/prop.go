@@ -220,6 +220,9 @@ func (h *Handler) walk(ctx context.Context, name string, info os.FileInfo, depth
 		next = 0
 	}
 	for _, ci := range infos {
+		if isTempMember(ci.Name()) {
+			continue // a temporary file of a PUT, COPY or MOVE (atomic.go)
+		}
 		child := path.Join(name, ci.Name())
 		if ci.Mode()&os.ModeSymlink != 0 {
 			st, err := h.FileSystem.Stat(ctx, child)

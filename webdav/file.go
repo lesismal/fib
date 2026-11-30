@@ -29,8 +29,10 @@ type FileSystem interface {
 	// RemoveAll removes a resource and, for a collection, everything below
 	// it. A missing resource is no error, as with os.RemoveAll.
 	RemoveAll(ctx context.Context, name string) error
-	// Rename moves a resource. The Handler removes whatever is at newName
-	// first, and checks that newName's parent exists.
+	// Rename moves a resource. The Handler checks that newName's parent
+	// exists. A file at newName may be replaced, atomically, as os.Rename
+	// replaces one, or refused; the Handler moves a refused file, and any
+	// collection at newName, aside before it renames, and back on failure.
 	Rename(ctx context.Context, oldName, newName string) error
 	// Stat describes a resource, following symbolic links.
 	Stat(ctx context.Context, name string) (os.FileInfo, error)
