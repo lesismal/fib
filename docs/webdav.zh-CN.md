@@ -254,6 +254,8 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
 - **PROPFIND 按 `FileSystem` 给出的顺序列出成员**，不再按名字排序，因为排序需要把整个集合放进内存；`MemFS`
   自己会排序。
 - **ETag 在后端能做到时区分每一次写入**：实现了 `ETager` 的 `os.FileInfo` 给出自己的 ETag（`MemFS` 的带有每次修改都会
-  递增的版本号）；否则 ETag 由修改时间和大小组成，Unix 上再加 inode，`Dir` 的 PUT 写入新文件，inode 随之改变。Windows 上
-  `Dir` 没有 inode 可加，在时钟粒度内两次同样大小的写入可能得到相同的 ETag，这时指向前一个 ETag 的 `If` 或 `If-Match`
-  仍然成立。
+  递增的版本号）；否则 ETag 由修改时间和大小组成，Unix 上再加 inode。`Dir` 在关闭每个写过的文件时给它一个独有的修改
+  时间：取当前时间（精确到微秒）与上一次给出的时间加一微秒中较晚的一个。文件系统自己的时间太粗（Linux 上是一个 jiffy），
+  而 PUT 写入的新文件又可能用上被替换文件释放的 inode，没有这一步，短时间内两次同样大小的写入可能得到相同的 ETag，指向前
+  一个 ETag 的 `If` 或 `If-Match` 仍然成立。时间精度粗于一微秒的文件系统（FAT、HFS+）上仍可能如此。因此新内容不会把被替换
+  文件的 `Win32LastModifiedTime` 当作修改时间，但该属性会保留；COPY 两者都保留。

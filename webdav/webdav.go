@@ -566,8 +566,9 @@ type ETager interface {
 
 // etagOf is the ETag of the content info describes: the ETager's, else one
 // of its modification time and size, and its inode where the platform has
-// one (Dir writes a PUT to a new file, so a new inode tells apart two writes
-// of one size within the clock's granularity).
+// one. Dir gives every file it writes a modification time of its own (see
+// Dir.stampWrite), so that two writes of one size in quick succession differ
+// though the file system's clock is coarse and the inode is reused.
 func etagOf(info os.FileInfo) string {
 	if e, ok := info.(ETager); ok {
 		return e.ETag()
@@ -973,11 +974,13 @@ func (h *Handler) copyTree(ctx context.Context, src, dst string, info os.FileInf
 		_ = df.Close()
 		return err
 	}
-	if err := h.copyDeadProps(ctx, sf, df, dst); err != nil {
-		_ = df.Close()
+	// The dead properties go over once the copy is closed: one may set its
+	// modification time (Dir's Win32LastModifiedTime), which closing a file
+	// written to would set again (Dir gives every write a time of its own).
+	if err := df.Close(); err != nil {
 		return err
 	}
-	return df.Close()
+	return h.copyDeadProps(ctx, sf, nil, dst)
 }
 
 // copyDeadProps copies the dead properties of from to dst, opening dst when
