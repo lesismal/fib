@@ -383,9 +383,9 @@ func stalledRequest(t *testing.T, base, request string) func() []byte {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetReadBuffer(4 << 10)
-	}
+	// The socket's receive buffer is left as it is: one smaller than
+	// loopback's MSS (about 64 KiB) has Linux send only by zero-window
+	// probes once the client reads, far too slowly for the test.
 	if _, err := io.WriteString(conn, request); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func stalledRequest(t *testing.T, base, request string) func() []byte {
 		_ = conn.SetReadDeadline(time.Now().Add(testTimeout))
 		data, err := io.ReadAll(conn)
 		if err != nil {
-			t.Fatalf("reading the stalled response: %v", err)
+			t.Fatalf("reading the stalled response: %v after %d bytes; head %q", err, len(data), data[:min(len(data), 300)])
 		}
 		return data
 	}
