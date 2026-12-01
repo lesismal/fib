@@ -28,12 +28,14 @@ with; a request outside it gets 404.
 | `Prefix` | none | URL path the tree is served under |
 | `FileSystem` | required | the tree: `Dir`, `MemFS`, or an implementation of your own |
 | `LockSystem` | a `MemLS` | where locks are kept |
+| `MaxLocks` | 10000 | locks the `MemLS` the `Handler` makes holds; a LOCK past it gets 503; negative for no limit |
 | `MaxLockTimeout` | 1 hour | the longest lock granted; negative allows `Infinite` |
 | `MaxXMLBytes` | 1 MiB | bound on PROPFIND, PROPPATCH and LOCK bodies (413 past it) |
 | `AllowPropfindInfinity` | false | lets PROPFIND list a whole tree (Depth infinity, or no Depth header); refused with 403 otherwise |
 | `MaxPropfindResponses` | 100000 | responses one PROPFIND answers with before it stops with a 507 inside the 207; negative for no limit |
 | `Logger` | none | told of each request answered with a 5xx, and why |
 | `Principal` | none | names who sends a request; a lock token then counts only from the principal that took the lock |
+| `Offload` | none | runs the `FileSystem` work off the goroutine serving the request (see below); unset, it runs there |
 
 PUT bodies come through fib's request body handling: a body up to `Config.MaxBodyBytes` (16 MiB by
 default) arrives whole and is written at once; with `Config.StreamRequestBody` a larger one is
@@ -50,6 +52,44 @@ such names are reserved, answer 403 to every request, and are left out of listin
 COPY.
 GET and HEAD go through `http.ServeContent`, so ranges, `If-None-Match` and `If-Modified-Since`
 work, and a `Dir` file is sent by sendfile(2) on HTTP/1.
+
+## Offloading the FileSystem work
+
+On fib's server a handler runs on a worker that must not block, and a `FileSystem` on a disk does
+block. `Handler.Offload` hands the work elsewhere, such as a bounded pool of goroutines:
+
+```go
+h := &webdav.Handler{Prefix: "/dav", FileSystem: dir, Offload: func(work func(error)) {
+	if !pool.TrySubmit(func() { work(nil) }) {
+		work(errPoolFull) // answered 503, with Retry-After
+	}
+}}
+```
+
+`Offload` calls `work` once: with nil on a goroutine that may block (never the caller's), or with an
+error, from anywhere, when it cannot run it, a pool that is full or a job that waited too long, and
+the request is then answered 503 Service Unavailable with `Retry-After`, the error given to
+`Logger`. `Offload` itself must not block. The request is retained until `work` has run. With it set:
+
+- every `FileSystem` and `File` call runs in `work`: the `If` header's entity-tag lookups, OPTIONS,
+  GET, HEAD, PROPFIND, LOCK and every change; only UNLOCK and requests refused before anything is
+  looked up (a bad prefix, a reserved name, an unknown method) are answered where they arrive;
+- a change that waits for another's namespace hold goes on through `Offload` once its holds are
+  free, and gives them back if it is refused;
+- a streamed PUT body is copied as it arrives and written by one piece of `work` at a time; while
+  more than 1 MiB waits for the disk the body is held (`Context.HoldBody`), so a disk slower than
+  the client paces the client and an upload holds at most about 2 MiB; a refusal in the middle
+  answers 503 and removes the temporary file;
+- PROPFIND walks the tree one resource at a time and writes its Multi-Status with `WriteNoWait`;
+  while the client is behind it gives `work` back and goes on, in new `work`, when `OnWritable`
+  reports room, so a slow reader holds no goroutine of the pool. A refusal then ends the body with
+  a 503 response for the request's URL. (This pacing applies without `Offload` too, the walk then
+  going on on the goroutine `OnWritable` runs on.)
+- GET and HEAD of a file settle preconditions and the range as `http.ServeContent` does, without
+  reading the file, then send it with `Context.SendFile` when it is an `*os.File` or wraps one, as
+  `Dir`'s do (sendfile(2) on HTTP/1), and otherwise read it 32 KiB at a time in `work`, paced by
+  `WriteNoWait` and `OnWritable`. A request for several ranges is answered with the whole file
+  (RFC 9110, 14.2 allows it) rather than a multipart body.
 
 ## Methods
 
@@ -195,6 +235,22 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
 `TestDirWin32Props` sends the PROPPATCH it sends after an upload.
 
 ## Decisions pending review
+
+- **`Offload` is one func, `func(work func(error))`**, not a pool type or an `Executor`
+  interface: a pool of the caller's, with its bound, its timeout and its 503, adapts to it in a
+  line, and nil keeps the old behaviour. The `Handler` retains the request around `work`, so the
+  pool needs to know nothing of fib's `Context`.
+- **With `Offload`, a request for several ranges gets the whole file** (200), so that every file
+  goes out by `SendFile` or a paced pump, never through `ServeContent`'s multipart pipe and its
+  goroutine. Without `Offload`, GET still goes through `ServeContent` as before.
+- **A streamed PUT holds its body past 1 MiB waiting for the disk** (a constant, not a field): at
+  most about 2 MiB per upload, one buffer being written and one gathering.
+- **PROPFIND is paced by `OnWritable` whether or not `Offload` is set**, rather than by a `Write`
+  that waits; the walk became an iterator (`walker`) for it, with the same order and the same
+  handling of links and errors.
+- **`MaxLocks` defaults to 10000** for the `MemLS` a `Handler` makes, a change for those who
+  relied on no limit (negative restores it); a `MemLS` made with `NewMemLS` has none unless its
+  `MaxLocks` is set. A LOCK past it answers 503 with `Retry-After: 60`.
 
 - **`Dir` keeps dead properties in `.davprops` sidecar files, not extended attributes.** Sidecar
   files work the same on every OS (Windows included) and every file system, stay inside `os.Root`,

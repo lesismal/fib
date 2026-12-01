@@ -25,12 +25,14 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 | `Prefix` | 无 | 目录树所在的 URL 路径 |
 | `FileSystem` | 必填 | 目录树：`Dir`、`MemFS`，或自己的实现 |
 | `LockSystem` | 一个 `MemLS` | 锁保存在哪里 |
+| `MaxLocks` | 10000 | `Handler` 自建的 `MemLS` 最多持有的锁数，超过后 LOCK 答 503；负数为不限 |
 | `MaxLockTimeout` | 1 小时 | 锁的最长时长；为负数时允许 `Infinite` |
 | `MaxXMLBytes` | 1 MiB | PROPFIND、PROPPATCH、LOCK 请求体的上限（超过返回 413） |
 | `AllowPropfindInfinity` | false | 允许 PROPFIND 列出整棵树（Depth infinity，或没有 Depth 头）；否则返回 403 |
 | `MaxPropfindResponses` | 100000 | 一次 PROPFIND 最多给出的 response 数，超过后在 207 内以 507 结束；负数为不限 |
 | `Logger` | 无 | 每个返回 5xx 的请求及原因都会告诉它 |
 | `Principal` | 无 | 给出请求的发送者；设置后锁令牌只对加锁的那个主体有效 |
+| `Offload` | 无 | 把 `FileSystem` 的工作移出处理请求的 goroutine（见下文）；不设则在原处执行 |
 
 PUT 的请求体走 fib 的请求体处理：不超过 `Config.MaxBodyBytes`（默认 16 MiB）的整块到达，一次写入；
 开启 `Config.StreamRequestBody` 后，更大的请求体通过 `Context.OnBody` 边到边写入文件，不会整个放在内存里。
@@ -42,6 +44,37 @@ MOVE 则是重命名；带 `Overwrite: T` 时，已有的目标先被挪到一�
 保留的，任何请求都返回 403，列表、PROPFIND 和 COPY 都会跳过它们。
 GET 和 HEAD 走 `http.ServeContent`，所以 Range、`If-None-Match`、`If-Modified-Since` 都可用，`Dir`
 的文件在 HTTP/1 上用 sendfile(2) 发送。
+
+## 把 FileSystem 的工作移出 worker
+
+在 fib 的服务器上，handler 运行在不能阻塞的 worker 上，而磁盘上的 `FileSystem` 会阻塞。
+`Handler.Offload` 把这些工作交给别处，例如一个有界的 goroutine 池：
+
+```go
+h := &webdav.Handler{Prefix: "/dav", FileSystem: dir, Offload: func(work func(error)) {
+	if !pool.TrySubmit(func() { work(nil) }) {
+		work(errPoolFull) // 答 503，带 Retry-After
+	}
+}}
+```
+
+`Offload` 只调用 `work` 一次：在可以阻塞的 goroutine 上（不能是调用者自己的）传 nil；或者在无法执行时
+（池满、排队超时）从任何地方传入错误，此时请求答 503 Service Unavailable 并带 `Retry-After`，错误交给
+`Logger`。`Offload` 自身不得阻塞。`work` 运行前请求一直被 retain。设置后：
+
+- 所有 `FileSystem` 与 `File` 调用都在 `work` 里：`If` 头的实体标签查找、OPTIONS、GET、HEAD、PROPFIND、
+  LOCK 以及所有修改；只有 UNLOCK 和在查找任何东西之前就被拒绝的请求（前缀不符、保留名、未知方法）在原处应答；
+- 等待其他请求命名空间持有的修改，在持有空出后经 `Offload` 继续；被拒绝时归还持有；
+- 流式 PUT 的请求体到达时复制，每次由一个 `work` 写盘；等待写盘的数据超过 1 MiB 时暂停读取请求体
+  （`Context.HoldBody`），磁盘比客户端慢时由磁盘给客户端限速，一次上传最多占约 2 MiB；中途被拒绝则答 503
+  并删除临时文件；
+- PROPFIND 每次遍历一个资源，用 `WriteNoWait` 写 Multi-Status；客户端跟不上时交还 `work`，在
+  `OnWritable` 报告有空间时以新的 `work` 继续，慢读者不占池里的 goroutine。此时被拒绝则以一个针对请求 URL 的
+  503 response 结束响应体。（不设 `Offload` 时同样按此节奏，遍历在 `OnWritable` 所在的 goroutine 上继续。）
+- 对文件的 GET 和 HEAD 像 `http.ServeContent` 那样判定前置条件与范围但不读文件，然后在文件是 `*os.File`
+  或包装了它（`Dir` 的文件即是）时用 `Context.SendFile` 发送（HTTP/1 上走 sendfile(2)），否则在 `work`
+  中每次读 32 KiB，由 `WriteNoWait` 与 `OnWritable` 控制节奏。请求多个范围时答整个文件（RFC 9110 14.2
+  允许），不发 multipart。
 
 ## 方法
 
@@ -156,6 +189,17 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
 它不发 PROPPATCH。没有试 Windows 资源管理器；`TestDirWin32Props` 发送它上传后发送的那个 PROPPATCH。
 
 ## 待审的决定
+
+- **`Offload` 是一个函数 `func(work func(error))`**，不是池类型或 `Executor` 接口：调用方自己的池
+  （有界、超时、503）一行即可适配，nil 保持原行为。请求的 retain 由 `Handler` 负责，池无需了解 fib 的 `Context`。
+- **设置 `Offload` 时，多范围请求得到整个文件**（200），使每个文件都经 `SendFile` 或有节奏的泵发出，
+  不经 `ServeContent` 的 multipart 管道及其 goroutine。不设 `Offload` 时 GET 仍如以前经 `ServeContent`。
+- **流式 PUT 等待写盘的数据超过 1 MiB 即暂停请求体**（常量，不是字段）：每个上传最多约 2 MiB，
+  一块在写、一块在收。
+- **无论是否设置 `Offload`，PROPFIND 都由 `OnWritable` 控制节奏**，不再用会等待的 `Write`；为此遍历改为
+  迭代器（`walker`），顺序、链接与错误处理不变。
+- **`MaxLocks` 默认 10000**（`Handler` 自建的 `MemLS`），对依赖无上限的用户是个变化（设负数恢复）；
+  `NewMemLS` 建的 `MemLS` 除非设置 `MaxLocks` 否则不限。超过时 LOCK 答 503，`Retry-After: 60`。
 
 - **`Dir` 用 `.davprops` 旁路文件保存死属性，而不用扩展属性。** 旁路文件在所有操作系统（包括 Windows）和所有文件系统上
   行为一致，不出 `os.Root`，也不需要标准库没有的系统调用（macOS 的 xattr 调用要 libc 跳板）。代价：以 `.davprops`

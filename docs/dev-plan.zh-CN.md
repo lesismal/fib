@@ -52,7 +52,7 @@
 | SOCKS 中继 | `socks` | 否 | 否 | 中继吞吐和每连接分配 |
 | 转发节流（`Relay`、`HoldReadsFor`） | `core` | 部分（2026-11-29，在基准测试主机上通过 fit 的 L4 和 WebSocket 代理测量，见 fit 的 `bench/results/relay-2026-11-29.md`） | 否 | fib 自己的基准：目标低于和超过水位时每次读的 `Forward` 开销，对比手写的配对；splice 转发（`RelayConfig.Splice`）对比用户态转发 |
 | 文件监视 | `filewatch` | 是（`BenchmarkWatchWatched`） | 是（047fd40） | — |
-| WebDAV：PROPFIND 的 Multi-Status XML、文件的 PUT 与 GET、锁 | `webdav` | 否 | 否 | 对成员很多的集合做 PROPFIND Depth 1，现在是流式发送（首字节时间、每个成员的分配和 RSS、`Dir` 与 `MemFS` 上 `Readdir(256)` 分批，HTTP/1 对比 HTTP/2），以及开启 `AllowPropfindInfinity` 后深目录树的遍历开销；`Dir` 上 PUT 和 GET 的吞吐，对比 `x/net/webdav`；锁很多时的 `MemLS.Lookup`（它逐个扫描） |
+| WebDAV：PROPFIND 的 Multi-Status XML、文件的 PUT 与 GET、锁 | `webdav` | 否 | 否 | 对成员很多的集合做 PROPFIND Depth 1，现在是流式发送（首字节时间、每个成员的分配和 RSS、`Dir` 与 `MemFS` 上 `Readdir(256)` 分批，HTTP/1 对比 HTTP/2），以及开启 `AllowPropfindInfinity` 后深目录树的遍历开销；`Dir` 上 PUT 和 GET 的吞吐，对比 `x/net/webdav`；锁很多时的 `MemLS.Lookup`（它逐个扫描）；设置 `Offload` 后（fit 的 A105）：经有界池的 PUT 吞吐与延迟对比原地写（每块一次池跳转），`Dir` 文件经 `SendFile` 的 GET 对比 `ServeContent`，由 `WriteNoWait`/`OnWritable` 控制节奏的 PROPFIND 对比原先会等待的 `Write`，以及每次 GET 的 `probe`（在 recorder 上跑 `ServeContent`）开销 |
 
 ## 待办
 

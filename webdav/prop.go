@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
-	"io"
 	"os"
 	"path"
 	"sort"
@@ -263,105 +262,91 @@ func (h *Handler) propfind(c *fibhttp.Context, name string, now time.Time) {
 		}
 		ctx := c.Context()
 		s := h.newMSStream(c)
+		w := h.newWalker(name, info, d)
 		limit, n := h.maxPropfindResponses(), 0
-		err = h.walk(ctx, name, info, d, func(rn string, fi os.FileInfo) error {
-			if limit > 0 && n >= limit {
-				return errTruncated
+		// The request is retained while the walk waits for the client.
+		c.Retain()
+		end := func(err error) {
+			w.close()
+			defer c.Release()
+			var we *walkError
+			switch {
+			case err == nil:
+				s.close()
+			case s.err != nil || ctx.Err() != nil:
+				// The client cannot be reached, or the request was
+				// cancelled: nothing more can be sent.
+			case errors.Is(err, errTruncated):
+				s.end(h.href(name, info.IsDir()), stdhttp.StatusInsufficientStorage,
+					"number-of-matches-within-limits",
+					"PROPFIND stopped after "+strconv.Itoa(limit)+" responses")
+			case !s.sent:
+				h.fail(c, err)
+			default:
+				status := errStatus(err)
+				if status >= 500 && h.Logger != nil {
+					h.Logger(c, err)
+				}
+				href := h.href(name, info.IsDir())
+				if errors.As(err, &we) {
+					href = h.href(we.name, we.dir)
+				}
+				s.end(href, status, "", "PROPFIND stopped here: "+stdhttp.StatusText(status))
 			}
-			stats, err := h.propstats(ctx, now, rn, fi, pf)
+		}
+		var pump func()
+		resume := func(err error) {
 			if err != nil {
-				if os.IsNotExist(err) && rn != name {
-					// Gone since it was listed.
-					return nil
+				s.err = err
+				end(err)
+				return
+			}
+			h.runOr(c, pump, func(err error) {
+				// Offload cannot go on with the walk: the body ends where
+				// it is, saying so, and the collections are closed on a
+				// goroutine of their own, as they may wait on the disk.
+				if h.Logger != nil {
+					h.Logger(c, err)
 				}
-				return &walkError{name: rn, dir: fi.IsDir(), err: err}
-			}
-			n++
-			return s.response(h.href(rn, fi.IsDir()), stats)
-		})
-		var we *walkError
-		switch {
-		case err == nil:
-			s.close()
-		case s.err != nil || ctx.Err() != nil:
-			// The client cannot be reached, or the request was cancelled:
-			// nothing more can be sent.
-		case errors.Is(err, errTruncated):
-			s.end(h.href(name, info.IsDir()), stdhttp.StatusInsufficientStorage,
-				"number-of-matches-within-limits",
-				"PROPFIND stopped after "+strconv.Itoa(limit)+" responses")
-		case !s.sent:
-			h.fail(c, err)
-		default:
-			status := errStatus(err)
-			if status >= 500 && h.Logger != nil {
-				h.Logger(c, err)
-			}
-			href := h.href(name, info.IsDir())
-			if errors.As(err, &we) {
-				href = h.href(we.name, we.dir)
-			}
-			s.end(href, status, "", "PROPFIND stopped here: "+stdhttp.StatusText(status))
+				s.end(h.href(name, info.IsDir()), stdhttp.StatusServiceUnavailable, "",
+					"PROPFIND stopped here: "+stdhttp.StatusText(stdhttp.StatusServiceUnavailable))
+				go w.close()
+				c.Release()
+			})
 		}
-	})
-}
-
-// walk calls fn for name and the members below it, to depth, depth first. A
-// collection's members are read readdirBatch at a time and given in the
-// order the FileSystem lists them (MemFS sorts them by name; Dir lists them
-// as the OS does). Each collection being walked stays open while its
-// members are, so a walk holds one open File per level it is down. A member
-// that is a symbolic link is reported as what it links to, but not descended
-// into, so that a link cycle cannot make the walk endless.
-func (h *Handler) walk(ctx context.Context, name string, info os.FileInfo, depth int, fn func(string, os.FileInfo) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := fn(name, info); err != nil {
-		return err
-	}
-	if !info.IsDir() || depth == 0 {
-		return nil
-	}
-	f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDONLY, 0)
-	if err != nil {
-		return &walkError{name: name, dir: true, err: err}
-	}
-	defer f.Close()
-	next := depth
-	if depth == 1 {
-		next = 0
-	}
-	for {
-		infos, err := f.Readdir(readdirBatch)
-		for _, ci := range infos {
-			if isTempMember(ci.Name()) {
-				continue // a temporary file of a PUT, COPY or MOVE (atomic.go)
-			}
-			child := path.Join(name, ci.Name())
-			if ci.Mode()&os.ModeSymlink != 0 {
-				st, err := h.FileSystem.Stat(ctx, child)
+		pump = func() {
+			for {
+				rn, fi, ok, err := w.next(ctx)
+				if err != nil || !ok {
+					end(err)
+					return
+				}
+				if limit > 0 && n >= limit {
+					end(errTruncated)
+					return
+				}
+				stats, err := h.propstats(ctx, now, rn, fi, pf)
 				if err != nil {
-					continue
+					if os.IsNotExist(err) && rn != name {
+						// Gone since it was listed.
+						continue
+					}
+					end(&walkError{name: rn, dir: fi.IsDir(), err: err})
+					return
 				}
-				if err := h.walk(ctx, child, st, 0, fn); err != nil {
-					return err
+				n++
+				above, err := s.response(h.href(rn, fi.IsDir()), stats)
+				if err != nil {
+					end(err)
+					return
 				}
-				continue
-			}
-			if err := h.walk(ctx, child, ci, next, fn); err != nil {
-				return err
+				if above && c.OnWritable(resume) {
+					return
+				}
 			}
 		}
-		switch {
-		case err == io.EOF:
-			return nil
-		case err != nil:
-			return &walkError{name: name, dir: true, err: err}
-		case len(infos) == 0:
-			return nil
-		}
-	}
+		pump()
+	})
 }
 
 func (h *Handler) proppatch(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {

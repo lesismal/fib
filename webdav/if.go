@@ -5,6 +5,8 @@ package webdav
 import (
 	"errors"
 	"strings"
+
+	fibhttp "github.com/lesismal/fib/http"
 )
 
 // ifList is one parenthesised list of an If header (RFC 4918, 10.4), with
@@ -111,4 +113,10 @@ func parseIfList(s string) (ifList, string, error) {
 			return list, "", errBadIf
 		}
 	}
+}
+
+// ifTestsETag reports whether the request's If header may test an entity
+// tag, which evaluating it looks up on the FileSystem: one with a [.
+func ifTestsETag(c *fibhttp.Context) bool {
+	return strings.Contains(c.Request.Header.Get("If"), "[")
 }

@@ -26,8 +26,14 @@ const testTimeout = 10 * time.Second
 
 // serve serves handler with config until the test ends, and returns its
 // base URL.
+//
+// In the run of the tests with offloading (see TestMain), a *Handler with no
+// Offload is given a pool of its own.
 func serve(t testing.TB, handler fibhttp.Handler, config fibhttp.Config) string {
 	t.Helper()
+	if h, ok := handler.(*Handler); ok && testOffload && h.Offload == nil {
+		h.Offload = newTestPool(t, 4).offload
+	}
 	engine, err := fib.New(fib.DefaultConfig(), fib.Binding{Addr: "127.0.0.1:0", Handler: fibhttp.NewHandlerWithConfig(config, handler)})
 	if err != nil {
 		t.Fatal(err)

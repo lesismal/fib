@@ -16,8 +16,9 @@ const streamFlushAt = 32 << 10
 // msStream writes a 207 Multi-Status body to the client as it is produced.
 // Nothing goes out until streamFlushAt bytes are gathered, so a small body is
 // answered whole, with a Content-Length, exactly as one built in memory; a
-// larger one streams, paced by the client (Context.Write waits while 64KB
-// are queued for it).
+// larger one streams, paced by the client: it is written with WriteNoWait,
+// which reports when more than the response's limit is queued, and the
+// PROPFIND then waits for OnWritable with no goroutine held.
 //
 // Once the header is out the status cannot change: an error after that is
 // reported inside the body, by end, and a failed write ends the stream.
@@ -34,32 +35,29 @@ func (h *Handler) newMSStream(c *fibhttp.Context) *msStream {
 }
 
 // response adds a response, and writes what is gathered once it is large
-// enough. It reports a failed write.
-func (s *msStream) response(href string, stats []propstat) error {
+// enough. It reports whether the client is behind, and a failed write.
+func (s *msStream) response(href string, stats []propstat) (above bool, err error) {
 	s.ms.response(href, stats)
 	if s.ms.b.Len() < streamFlushAt {
-		return nil
+		return false, nil
 	}
 	return s.flush()
 }
 
 // flush sends the header, if it has not gone, and what is gathered.
-func (s *msStream) flush() error {
+func (s *msStream) flush() (above bool, err error) {
 	if s.err != nil {
-		return s.err
+		return false, s.err
 	}
 	if !s.sent {
 		s.c.Header().Set("Content-Type", "application/xml; charset=utf-8")
 		s.c.WriteHeader(stdhttp.StatusMultiStatus)
 		s.sent = true
 	}
-	_, err := s.c.Write(s.ms.b.Bytes())
-	if err == nil {
-		err = s.c.FlushError()
-	}
+	above, err = s.c.WriteNoWait(s.ms.b.Bytes())
 	s.ms.b.Reset()
 	s.err = err
-	return err
+	return above, err
 }
 
 // close ends the body. One that never grew past streamFlushAt is answered
@@ -73,9 +71,7 @@ func (s *msStream) close() {
 		s.h.respondXML(s.c, stdhttp.StatusMultiStatus, nil, body)
 		return
 	}
-	if _, err := s.c.Write(body); err == nil {
-		_ = s.c.FlushError()
-	}
+	_, _ = s.c.WriteNoWait(body)
 }
 
 // end closes the body with a last response for href that is a status alone,

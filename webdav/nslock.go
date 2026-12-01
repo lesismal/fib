@@ -206,25 +206,33 @@ func (n *nsLock) unlock(holds []nsHold) {
 	}
 }
 
-// withNamespace runs fn once the request holds holds, at once when it can
-// take them and otherwise on a goroutine of its own once it has, the request
-// retained meanwhile. fn is given the func that gives them back, which it
-// calls, once, when the request has answered; one whose request has gone by
-// the time its holds are taken is not run, and gives them back at once.
-func (h *Handler) withNamespace(c *fibhttp.Context, holds []nsHold, fn func(release func())) {
+// withNamespace runs fn once the request holds holds: through run (on
+// Offload, when the Handler has one) when it can take them at once, or once
+// it has taken them, the request retained while it waits. onWork says the
+// caller already runs where FileSystem work runs, so fn runs on its
+// goroutine when the holds are free. fn is given the func that gives them
+// back, which it calls, once, when the request has answered; one whose
+// request has gone by the time its holds are taken is not run, and gives
+// them back at once, as does one that Offload refuses.
+func (h *Handler) withNamespace(c *fibhttp.Context, holds []nsHold, onWork bool, fn func(release func())) {
 	ns := &h.ns
 	var once sync.Once
 	release := func() { once.Do(func() { ns.unlock(holds) }) }
-	if ns.lock(holds, func() func() {
-		return c.Async(func() {
-			if c.Err() != nil {
-				release()
-				return
-			}
-			fn(release)
-		})
-	}) {
+	granted := func() {
+		if c.Err() != nil {
+			release()
+			return
+		}
 		fn(release)
+	}
+	if ns.lock(holds, func() func() {
+		return c.Async(func() { h.run(c, granted, release) })
+	}) {
+		if onWork {
+			fn(release)
+			return
+		}
+		h.run(c, func() { fn(release) }, release)
 	}
 }
 

@@ -18,6 +18,10 @@ var (
 	ErrLocked = errors.New("webdav: locked")
 	// ErrNoSuchLock is a lock token that names no live lock.
 	ErrNoSuchLock = errors.New("webdav: no such lock")
+	// ErrTooManyLocks is a lock that cannot be granted because the
+	// LockSystem holds as many as it may; the Handler answers it with 503
+	// Service Unavailable.
+	ErrTooManyLocks = errors.New("webdav: too many locks")
 )
 
 // LockDetails describes a write lock.
@@ -81,6 +85,11 @@ type LockSystem interface {
 // however many other locks there are; and expired locks leave through a heap
 // ordered by expiry, so expiring costs only the locks that expire.
 type MemLS struct {
+	// MaxLocks bounds the live locks the MemLS holds: past it Create
+	// answers ErrTooManyLocks. Zero is no limit. It is set before the
+	// MemLS is first used, and not changed after.
+	MaxLocks int
+
 	mu      sync.Mutex
 	byToken map[string]*memLock
 	root    lockNode
@@ -247,6 +256,9 @@ func (m *MemLS) Create(now time.Time, details LockDetails) (string, error) {
 		if !l.Shared || !details.Shared {
 			return "", ErrLocked
 		}
+	}
+	if m.MaxLocks > 0 && len(m.byToken) >= m.MaxLocks {
+		return "", ErrTooManyLocks
 	}
 	token, err := newToken()
 	if err != nil {

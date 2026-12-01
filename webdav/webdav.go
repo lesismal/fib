@@ -50,6 +50,9 @@ const (
 	// DefaultMaxPropfindResponses bounds the responses of one PROPFIND
 	// when Handler.MaxPropfindResponses is zero.
 	DefaultMaxPropfindResponses = 100000
+	// DefaultMaxLocks bounds the locks of the MemLS a Handler makes for
+	// itself when Handler.MaxLocks is zero.
+	DefaultMaxLocks = 10000
 
 	infiniteDepth = -1
 )
@@ -63,8 +66,15 @@ type Handler struct {
 	Prefix string
 	// FileSystem is the tree served.
 	FileSystem FileSystem
-	// LockSystem keeps the locks; a MemLS when nil.
+	// LockSystem keeps the locks; a MemLS when nil, holding at most
+	// MaxLocks.
 	LockSystem LockSystem
+	// MaxLocks bounds the locks of the MemLS the Handler makes when
+	// LockSystem is nil: DefaultMaxLocks when zero, and no limit when
+	// negative. A LOCK past it is answered 503 Service Unavailable. A
+	// LockSystem of your own keeps its own bound, answering
+	// ErrTooManyLocks.
+	MaxLocks int
 	// MaxLockTimeout is the longest a lock is granted for, whatever its
 	// Timeout header asks: DefaultMaxLockTimeout when zero, and no limit,
 	// Infinite included, when negative.
@@ -95,6 +105,31 @@ type Handler struct {
 	// the token were missing, and an UNLOCK or a refresh of the lock answers
 	// 403. Unset, any request that submits a token may use it.
 	Principal func(c *fibhttp.Context) string
+	// Offload, when set, runs the Handler's FileSystem work off the
+	// goroutine that serves the request, which on fib's server is a worker
+	// that must not block. Offload calls work once: with nil on a goroutine
+	// that may block on the disk, such as one of a bounded pool's, never the
+	// caller's; or with an error, from anywhere, the caller's goroutine
+	// included, when it cannot run it (the pool is full, or the work waited
+	// past a timeout), and the request is then answered 503 Service
+	// Unavailable, the error given to Logger. Offload itself must not block.
+	// The request is retained until work has run.
+	//
+	// With Offload set, every FileSystem call a request makes runs in
+	// work: PUT writes its streamed body a piece at a time, holding the body
+	// (Context.HoldBody) while more than 1 MiB waits to be written, so a disk
+	// slower than the client paces the client; PROPFIND writes
+	// its Multi-Status with WriteNoWait and, while the client is behind,
+	// gives work back and goes on, in new work, once OnWritable reports
+	// room; GET sends a file with Context.SendFile when it is an *os.File
+	// or wraps one (as Dir's do), and otherwise a piece at a time paced by
+	// the client, the same way. Only UNLOCK, which touches the LockSystem
+	// alone, and requests refused before anything is looked up stay on the
+	// serving goroutine.
+	//
+	// Unset, the work runs on the serving goroutine, as it did before
+	// Offload was added.
+	Offload func(work func(err error))
 
 	once sync.Once
 	ls   LockSystem
@@ -107,7 +142,14 @@ func (h *Handler) locks() LockSystem {
 	h.once.Do(func() {
 		h.ls = h.LockSystem
 		if h.ls == nil {
-			h.ls = NewMemLS()
+			ls := NewMemLS()
+			switch {
+			case h.MaxLocks == 0:
+				ls.MaxLocks = DefaultMaxLocks
+			case h.MaxLocks > 0:
+				ls.MaxLocks = h.MaxLocks
+			}
+			h.ls = ls
 		}
 	})
 	return h.ls
@@ -184,7 +226,7 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 		// A change evaluates If, confirms the locks and makes the change
 		// holding the names it touches, so that no LOCK is granted and no
 		// other change made on them in between.
-		h.withNamespace(c, holds, func(release func()) {
+		h.withNamespace(c, holds, false, func(release func()) {
 			if !untilAnswered(c, release) {
 				defer release()
 			}
@@ -212,29 +254,41 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 		})
 		return
 	}
-	now := time.Now()
-	submitted, status := h.checkIf(c, name, now)
-	if status != 0 {
-		h.status(c, status)
-		return
-	}
 	switch c.Request.Method {
-	case stdhttp.MethodOptions:
-		h.options(c, name)
-	case stdhttp.MethodGet, stdhttp.MethodHead:
-		h.get(c, name)
-	case "PROPFIND":
-		h.propfind(c, name, now)
-	case "LOCK":
-		h.lock(c, name, now, submitted)
-	case "UNLOCK":
-		h.unlock(c, name, now)
+	case stdhttp.MethodOptions, stdhttp.MethodGet, stdhttp.MethodHead, "PROPFIND", "LOCK", "UNLOCK":
 	default:
 		_ = c.WriteResponse(fibhttp.Response{
 			StatusCode: stdhttp.StatusMethodNotAllowed,
 			Header:     stdhttp.Header{"Allow": {allowed(true, true)}},
 		})
+		return
 	}
+	serve := func() {
+		now := time.Now()
+		// An If header that tests an entity tag looks the resource up.
+		submitted, status := h.checkIf(c, name, now)
+		if status != 0 {
+			h.status(c, status)
+			return
+		}
+		switch c.Request.Method {
+		case stdhttp.MethodOptions:
+			h.options(c, name)
+		case stdhttp.MethodGet, stdhttp.MethodHead:
+			h.get(c, name)
+		case "PROPFIND":
+			h.propfind(c, name, now)
+		case "LOCK":
+			h.lock(c, name, now, submitted)
+		case "UNLOCK":
+			h.unlock(c, name, now)
+		}
+	}
+	if c.Request.Method == "UNLOCK" && !ifTestsETag(c) {
+		serve()
+		return
+	}
+	h.run(c, serve, nil)
 }
 
 // changes returns the namespace holds of a method that changes the tree,
@@ -543,6 +597,10 @@ func (h *Handler) get(c *fibhttp.Context, name string) {
 		h.fail(c, err)
 		return
 	}
+	if h.Offload != nil && !info.IsDir() {
+		h.sendFile(c, name, info, f)
+		return
+	}
 	defer f.Close()
 	if info.IsDir() {
 		h.listing(c, name, f)
@@ -599,7 +657,8 @@ func hasBody(c *fibhttp.Context) bool {
 var errTooLarge = errors.New("webdav: request body too large")
 
 // readBody hands fn the whole request body: at once when it arrived before
-// the handler ran, and once it has when it streams. A body over max is
+// the handler ran, and once it has when it streams, then through run, so
+// that fn runs where FileSystem work runs either way. A body over max is
 // errTooLarge.
 func (h *Handler) readBody(c *fibhttp.Context, fn func(body []byte, err error)) {
 	limit := h.MaxXMLBytes
@@ -630,7 +689,7 @@ func (h *Handler) readBody(c *fibhttp.Context, fn func(body []byte, err error)) 
 		}
 		buf = append(buf, data...)
 		if fin {
-			fn(buf, nil)
+			h.run(c, func() { fn(buf, nil) }, nil)
 		}
 	})
 }
@@ -710,19 +769,24 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		finish(err)
 		return
 	}
-	var werr error
-	c.OnBody(func(data []byte, fin bool, err error) {
-		if err != nil {
-			abort()
-			return
-		}
-		if werr == nil && len(data) > 0 {
-			_, werr = f.Write(data)
-		}
-		if fin {
-			finish(werr)
-		}
-	})
+	if h.Offload == nil {
+		var werr error
+		c.OnBody(func(data []byte, fin bool, err error) {
+			if err != nil {
+				abort()
+				return
+			}
+			if werr == nil && len(data) > 0 {
+				_, werr = f.Write(data)
+			}
+			if fin {
+				finish(werr)
+			}
+		})
+		return
+	}
+	w := &putWriter{h: h, c: c, f: f, abort: abort, finish: finish}
+	c.OnBody(w.body)
 }
 
 func (h *Handler) delete(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {
@@ -1047,7 +1111,7 @@ func (h *Handler) lock(c *fibhttp.Context, name string, now time.Time, submitted
 		if name != "/" {
 			holds = append(holds, nsHold{name: parentName(name)})
 		}
-		h.withNamespace(c, holds, func(release func()) {
+		h.withNamespace(c, holds, true, func(release func()) {
 			defer release()
 			h.createLock(c, name, time.Now(), duration, d, info)
 		})
@@ -1070,6 +1134,10 @@ func (h *Handler) createLock(c *fibhttp.Context, name string, now time.Time, dur
 	token, err := ls.Create(now, details)
 	if errors.Is(err, ErrLocked) {
 		h.status(c, stdhttp.StatusLocked)
+		return
+	}
+	if errors.Is(err, ErrTooManyLocks) {
+		h.respond(c, stdhttp.StatusServiceUnavailable, stdhttp.Header{"Retry-After": {"60"}}, nil)
 		return
 	}
 	if err != nil {
