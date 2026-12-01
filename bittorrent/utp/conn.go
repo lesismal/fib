@@ -76,6 +76,9 @@ type Stats struct {
 	// again on duplicate, selective or late acknowledgements, Probes the
 	// tail loss probes, Timeouts the retransmission timeouts.
 	Retransmits, FastRetransmits, Probes, Timeouts int
+	// RACKLost counts the packets in flight declared lost because a
+	// packet sent a round trip after them was acknowledged.
+	RACKLost int
 	// CongestionWindow is LEDBAT's window, in bytes.
 	CongestionWindow int
 }
@@ -611,9 +614,13 @@ func (c *Conn) takeAcks(h header, sack []byte, now int64) {
 			c.noRTTSample = true
 		}
 	}
+	// delivered is when the newest packet this acknowledgement delivers
+	// was sent, for RACK (rackLost).
+	delivered := int64(0)
 	for i := range acks {
 		if p, ok := c.out.get(oldest + uint16(i)); ok && p.transmissions > 0 {
 			ackedBytes += len(p.payload)
+			delivered = max(delivered, p.sentAt)
 			if !c.noRTTSample {
 				minRTT = min(minRTT, rttOf(p, now))
 			}
@@ -621,7 +628,7 @@ func (c *Conn) takeAcks(h header, sack []byte, now int64) {
 	}
 	sacked := 0
 	if sack != nil {
-		sacked = c.sackBytes(h.ack+2, sack, &minRTT, now)
+		sacked = c.sackBytes(h.ack+2, sack, &minRTT, &delivered, now)
 		ackedBytes += sacked
 	}
 
@@ -698,6 +705,13 @@ func (c *Conn) takeAcks(h header, sack []byte, now int64) {
 	if sack != nil {
 		c.selectiveAck(h.ack+2, sack, now)
 	}
+	// What the acknowledgement can tell of: the packets up to the end of
+	// its SACK, or of the 32 one would reach past the next packet.
+	reach := uint16(33)
+	if sack != nil {
+		reach = uint16(1 + 8*min(len(sack), 128))
+	}
+	c.rackLost(delivered, h.ack+1+reach, now)
 	c.noRTTSample = false
 	if acks > 0 {
 		notify(c.writable)
@@ -806,7 +820,7 @@ func (c *Conn) ackPacket(seq uint16, now int64) int {
 
 // sackBytes counts the bytes a selective acknowledgement acknowledges
 // that are still in flight, as libutp's selective_ack_bytes.
-func (c *Conn) sackBytes(base uint16, mask []byte, minRTT *int64, now int64) int {
+func (c *Conn) sackBytes(base uint16, mask []byte, minRTT, delivered *int64, now int64) int {
 	if c.inflightPkts == 0 {
 		return 0
 	}
@@ -823,6 +837,7 @@ func (c *Conn) sackBytes(base uint16, mask []byte, minRTT *int64, now int64) int
 		}
 		if mask[bit>>3]&(1<<(bit&7)) != 0 {
 			n += len(p.payload)
+			*delivered = max(*delivered, p.sentAt)
 			if !c.noRTTSample && p.transmissions == 1 && !p.needResend {
 				*minRTT = min(*minRTT, rttOf(p, now))
 			}
@@ -899,6 +914,53 @@ func (c *Conn) selectiveAck(base uint16, mask []byte, now int64) {
 		c.maybeDecayWin(now)
 	}
 	c.dupAcks = count
+}
+
+// rackLost declares lost, as RACK does (RFC 8985), each packet in flight
+// before end sent more than a RACK window before delivered, when the
+// newest packet an acknowledgement just delivered was sent: an
+// acknowledgement for it would have come by now. They go again at once,
+// as those a SACK finds lost do, whatever the windows: the packets past
+// them that arrived, which no SACK reaches, still count in flight, and
+// would hold them back until the timeout. Packets from end on are past
+// what the acknowledgement's SACK says of, and may have arrived: the
+// acknowledgements of those sent again take the recovery on to them, a
+// SACK's reach each round trip, so that what goes at once stays bounded.
+//
+// A burst lost whole is what this is for: a loss longer than the 32
+// packets a SACK reaches leaves every acknowledgement's mask empty, so no
+// SACK counts three packets past a hole, and the tail loss probe recovered
+// one packet each: the probe's packet fills the hole, its acknowledgement
+// moves the cumulative one on by a packet, which arms the probe again, and
+// puts off the timeout, which would have sent them all. A hundred packets
+// lost to Windows' loopback, as a peer whose download limit was lifted
+// asked for 64 blocks at once, took 2×RTT each, a block every couple of
+// seconds (TestTorrentRateUnderClient).
+func (c *Conn) rackLost(delivered int64, end uint16, now int64) {
+	if delivered == 0 || !c.rttSampled || c.inflightPkts == 0 {
+		return
+	}
+	cut := delivered - c.rackWindow()
+	lost := 0
+	for i := c.inflightPkts; i > 0 && seqLess(c.seqNr-uint16(i), end); i-- {
+		p, ok := c.out.get(c.seqNr - uint16(i))
+		if !ok || p.transmissions == 0 || p.needResend || p.queued {
+			continue
+		}
+		if p.sentAt >= cut {
+			if p.transmissions == 1 {
+				// Packets sent once go in order: the rest are newer.
+				break
+			}
+			continue
+		}
+		c.queueResend(p)
+		lost++
+	}
+	if lost > 0 {
+		c.stats.RACKLost += lost
+		c.maybeDecayWin(now)
+	}
 }
 
 // fastResendOldest sends the oldest packet again on three duplicate

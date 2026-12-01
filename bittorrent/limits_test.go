@@ -1,10 +1,12 @@
 package bittorrent
 
 import (
+	"os"
 	"testing"
 	"time"
 
 	"github.com/lesismal/fib/bittorrent/metainfo"
+	"github.com/lesismal/fib/internal/debughook"
 )
 
 // The bounds below are loose on purpose: a limited transfer may burst a
@@ -31,12 +33,41 @@ func limitSwarm(t *testing.T, size int) (string, *metainfo.MetaInfo) {
 
 func memStorage(c *Config) { c.Storage = NewMemoryStorage() }
 
+// liftedTimeout bounds a transfer once its limits are lifted: loopback
+// moves the few MiB left in well under a second, and a slow CI machine in
+// a few; a transfer still limited, or stalled, runs far over it.
+const liftedTimeout = 20 * time.Second
+
+// waitLifted waits for lt's download once its limits are lifted, and
+// failing reports both sides: lt's peers and requests and those of st, the
+// seeder's torrent, down to their connections. BTDEBUG=trace records the
+// fib connections' last I/O steps too.
+func waitLifted(t *testing.T, lt, st *Torrent) {
+	t.Helper()
+	select {
+	case <-lt.Done():
+	case <-time.After(liftedTimeout):
+		t.Fatalf("download not done %v after the limits were lifted: %+v\nleecher: %s\nseeder: %+v\n%s",
+			liftedTimeout, lt.Stats(), lt.debugState(), st.Stats(), st.debugState())
+	}
+}
+
+// traceIfAsked turns on the fib connections' I/O trace for t under
+// BTDEBUG=trace.
+func traceIfAsked(t *testing.T) {
+	if os.Getenv("BTDEBUG") == "trace" {
+		debughook.SetTrace(true)
+		t.Cleanup(func() { debughook.SetTrace(false) })
+	}
+}
+
 func TestSetLimitsRates(t *testing.T) {
 	const limit = 128 << 10
 	sdir, mi := limitSwarm(t, 6<<20)
 
 	t.Run("download", func(t *testing.T) {
-		seeder, _ := seed(t, sdir, mi)
+		traceIfAsked(t)
+		seeder, st := seed(t, sdir, mi)
 		leecher := newTestClient(t, "", memStorage, func(c *Config) { c.DownloadRate = limit })
 		lt, err := leecher.AddTorrent(mi, &AddOptions{Peers: []string{addrOf(seeder)}})
 		if err != nil {
@@ -50,11 +81,12 @@ func TestSetLimitsRates(t *testing.T) {
 			t.Fatalf("limits %+v", l)
 		}
 		leecher.SetLimits(Limits{})
-		waitDone(t, lt)
+		waitLifted(t, lt, st)
 	})
 
 	t.Run("upload", func(t *testing.T) {
-		seeder, _ := seed(t, sdir, mi, func(c *Config) { c.UploadRate = limit })
+		traceIfAsked(t)
+		seeder, st := seed(t, sdir, mi, func(c *Config) { c.UploadRate = limit })
 		leecher := newTestClient(t, "", memStorage)
 		lt, err := leecher.AddTorrent(mi, &AddOptions{Peers: []string{addrOf(seeder)}})
 		if err != nil {
@@ -65,14 +97,15 @@ func TestSetLimitsRates(t *testing.T) {
 			t.Fatalf("%d bytes in 2s under %d B/s", got, limit)
 		}
 		seeder.SetLimits(Limits{})
-		waitDone(t, lt)
+		waitLifted(t, lt, st)
 	})
 }
 
 func TestTorrentRateUnderClient(t *testing.T) {
 	const limit = 128 << 10
+	traceIfAsked(t)
 	sdir, mi := limitSwarm(t, 6<<20)
-	seeder, _ := seed(t, sdir, mi)
+	seeder, st := seed(t, sdir, mi)
 	leecher := newTestClient(t, "", memStorage)
 	lt, err := leecher.AddTorrent(mi, &AddOptions{
 		Peers:  []string{addrOf(seeder)},
@@ -96,7 +129,7 @@ func TestTorrentRateUnderClient(t *testing.T) {
 		t.Fatalf("torrent limits %+v", l)
 	}
 	leecher.SetLimits(Limits{})
-	waitDone(t, lt)
+	waitLifted(t, lt, st)
 }
 
 func TestSetLimitsConnsAndSlots(t *testing.T) {

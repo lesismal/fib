@@ -84,6 +84,13 @@ func TestBurstLossKeepsRTT(t *testing.T) {
 	if took > 20*time.Second {
 		t.Fatalf("took %v", took)
 	}
+	// The 120 lost in a row are more than a SACK reaches: RACK finds them
+	// lost from the acknowledgements of those sent again, a SACK's reach
+	// at a time, rather than the tail loss probe one each (about 90
+	// probes before).
+	if st := ca.Stats(); st.Probes > 20 || st.RACKLost < 60 {
+		t.Fatalf("a burst loss recovered by probes: %+v", st)
+	}
 }
 
 // TestLostSACKsKeepRTT loses a packet again and again while the
