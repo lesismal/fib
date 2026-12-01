@@ -685,6 +685,19 @@ alternative.
   armed (RFC 8985), so that a lost oldest packet with fewer than three packets arriving past it is
   sent again within two round trips, rather than when the timeout, which each such
   acknowledgement puts off, finally fires.
+- **RACK on every acknowledgement, up to its SACK's reach**: a packet in flight sent a RACK window
+  (a round trip and a quarter) before the newest packet an acknowledgement delivers, cumulatively
+  or selectively, is lost and goes again at once, whatever the windows, but only up to the end of
+  what that acknowledgement's SACK covers (32 packets past the hole without one). A burst lost
+  whole, longer than a SACK reaches, otherwise left every mask empty: the tail loss probe
+  recovered it a packet each two round trips, as each probe's acknowledgement moved the
+  cumulative one on by a packet, armed the probe again and put the timeout off (on Windows CI a
+  hundred packets lost to the loopback when a lifted download limit let 64 blocks go at once
+  took seconds a block; `TestTorrentRateUnderClient`, `TestBurstLossKeepsRTT`). Packets past the
+  reach may have arrived, unacknowledged: the acknowledgements of the packets sent again take the
+  recovery on to them, a reach each round trip, so nothing is sent again on a guess.
+  Alternatives: RFC 6675's pipe estimate, or a timeout's go-back-N, which sends again what
+  arrived past the reach.
 - **Karn for a whole acknowledgement, and for a recovery**: one whose cumulative advance covers a
   packet sent again gives no round-trip sample, from the packets it acknowledges cumulatively or
   those it newly acknowledges selectively, and neither does any while the oldest packet in flight
