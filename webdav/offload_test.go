@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -378,14 +379,23 @@ func TestOffloadRefused(t *testing.T) {
 // answer until the returned func is called, which reads all of it.
 func stalledRequest(t *testing.T, base, request string) func() []byte {
 	t.Helper()
-	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	// The receive buffer is small, so that the server's output backs up
+	// soon, and set before the connection is made, so that the window TCP
+	// offers fits it. Shrunk afterwards, on Linux, it drops what the peer
+	// has already been allowed to send, which then comes again only as
+	// retransmission backs off, seconds apart.
+	d := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
+		var serr error
+		if err := rc.Control(func(fd uintptr) { serr = setRecvBuffer(fd, 4<<10) }); err != nil {
+			return err
+		}
+		return serr
+	}}
+	conn, err := d.Dial("tcp", strings.TrimPrefix(base, "http://"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	if tc, ok := conn.(*net.TCPConn); ok {
-		_ = tc.SetReadBuffer(4 << 10)
-	}
 	if _, err := io.WriteString(conn, request); err != nil {
 		t.Fatal(err)
 	}
