@@ -1392,13 +1392,13 @@ func (e *Engine) completeConnect(c *Connection, err error) {
 }
 
 // fileSegment is the part of a file SendFile has yet to send, read through
-// the connection's own duplicate of the caller's handle. TransmitFile sends it
+// the connection's own handle of the file, opened again from the caller's. TransmitFile sends it
 // from the file, a call at a time, each posted once the socket has taken what
 // is ahead of it. A file that is sealed on its way, as TLS seals it, or one
 // TransmitFile refuses, as it does for a Unix socket, is read a chunk at a
 // time instead, each chunk once the socket has taken the one before.
 type fileSegment struct {
-	// file owns the duplicate handle. A connection that closes while an
+	// file owns the segment's handle. A connection that closes while an
 	// overlapped send still holds a chunk closes it at once, and leaves only
 	// the chunk to the garbage collector; see markClosedLocked.
 	file      *os.File
@@ -1418,6 +1418,23 @@ type fileSegment struct {
 	// sealed into sealed; see stageSealedLocked.
 	sealer FileSealer
 	sealed []byte
+}
+
+// procReOpenFile is kernel32's ReOpenFile, which package syscall lacks.
+var procReOpenFile = syscall.NewLazyDLL("kernel32.dll").NewProc("ReOpenFile")
+
+// reopenFile opens the file h is open on again, to read, sharing it with
+// every other open of it: a handle with a file position of its own.
+func reopenFile(h syscall.Handle) (syscall.Handle, error) {
+	if err := procReOpenFile.Find(); err != nil {
+		return syscall.InvalidHandle, err
+	}
+	const share = syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE | syscall.FILE_SHARE_DELETE
+	r, _, err := procReOpenFile.Call(uintptr(h), syscall.GENERIC_READ, share, 0)
+	if syscall.Handle(r) == syscall.InvalidHandle {
+		return syscall.InvalidHandle, err
+	}
+	return syscall.Handle(r), nil
 }
 
 // readAt reads the file at off.
@@ -1458,6 +1475,12 @@ func (c *Connection) transmitFileLocked(item *sendItem) error {
 		// did have. Reading the file instead finds the end, and the short
 		// range is reported once what the file holds has gone, as the
 		// platforms whose sendfile stops there report it.
+		s.noTransmit = true
+		return c.awaitWritableLocked()
+	}
+	// TransmitFile reads a handle opened for synchronous I/O, as os.Open
+	// opens a file, from its position rather than the OVERLAPPED's offset.
+	if _, err := syscall.Seek(syscall.Handle(s.file.Fd()), s.offset, io.SeekStart); err != nil {
 		s.noTransmit = true
 		return c.awaitWritableLocked()
 	}
@@ -1504,6 +1527,18 @@ func newFileSegment(f File, offset, count int64) (*fileSegment, error) {
 	var dup syscall.Handle
 	var dupErr error
 	err = rc.Control(func(fd uintptr) {
+		// A handle of the segment's own, with a file position of its own:
+		// TransmitFile on a handle opened without FILE_FLAG_OVERLAPPED
+		// reads from the handle's position, and a duplicate shares the
+		// caller's, which the caller may move, or close, before the
+		// segment is sent, as http's ReadFrom seeks past what it handed
+		// over. ReOpenFile makes a new open of the file; a handle it
+		// refuses is duplicated, and transmitFileLocked still sets the
+		// position before each call.
+		if h, err := reopenFile(syscall.Handle(fd)); err == nil {
+			dup = h
+			return
+		}
 		process, _ := syscall.GetCurrentProcess()
 		dupErr = syscall.DuplicateHandle(process, syscall.Handle(fd), process, &dup, 0, false, syscall.DUPLICATE_SAME_ACCESS)
 	})
