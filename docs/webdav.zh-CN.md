@@ -167,6 +167,9 @@ infinity 的锁来说，其上级）正在修改时，不会有锁被授予，�
   请求它们返回 403。属性随 MOVE 移动、随 COPY 复制、随 DELETE 删除；PUT 覆盖文件时保留属性，新建的资源不会
   继承之前同名资源的属性。设置 `Win32LastModifiedTime`（命名空间 `urn:schemas-microsoft-com:`，Windows 的
   Mini-Redirector 上传后会连同 `Win32CreationTime`、`Win32FileAttributes` 一起设置）时也会设置文件的修改时间。
+  `Dir.Sub(name)` 把 `Dir` 下的一个目录当作另一个 `FileSystem` 的根，用于给每个用户一个家目录的服务器：它与
+  `Dir` 共用 `os.Root` 和旁路属性，不打开任何东西，也不做 I/O，所以目录须先建好；它的根既不能删除也不能移动，
+  `Sub` 的 `Close` 什么也不做。
 - **`MemFS`** 是内存中的目录树，支持死属性，用于测试和临时用途。
 - 自己实现：实现 `FileSystem` 与 `File`（`*os.File` 就是一个 `File`）；同时实现 `DeadPropsHolder` 的 `File`
   即可保存死属性。传给 `FileSystem` 的名字总是绝对、规整的路径。
@@ -267,3 +270,6 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
   而 PUT 写入的新文件又可能用上被替换文件释放的 inode，没有这一步，短时间内两次同样大小的写入可能得到相同的 ETag，指向前
   一个 ETag 的 `If` 或 `If-Match` 仍然成立。时间精度粗于一微秒的文件系统（FAT、HFS+）上仍可能如此。因此新内容不会把被替换
   文件的 `Win32LastModifiedTime` 当作修改时间，但该属性会保留；COPY 两者都保留。
+- **`Dir.Sub` 是视图，不是用 `os.Root.OpenRoot` 打开的独立 `Dir`**：它不占文件描述符，每个用户一个家目录的服务器
+  因此不会每个用户占一个；它与 `Dir` 共用属性锁和写入时间戳，`Dir` 和它的各个 `Sub` 可以同时服务同一批文件。它不负责
+  建目录，那是 I/O，由调用方放到可以阻塞的地方去做。

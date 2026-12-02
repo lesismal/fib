@@ -79,11 +79,17 @@ type Dir struct {
 	root *os.Root
 	// path is the directory's absolute path, for what os.Root cannot do.
 	path string
-	// mu serialises changes to the sidecar property files.
-	mu sync.Mutex
+	// base is the os.Root path of the directory served, "." for the root's
+	// own and the path of a directory below it for a Sub.
+	base string
+	// sub is set for a Sub, which does not own root.
+	sub bool
+	// mu serialises changes to the sidecar property files. A Sub shares
+	// its parent's, as it shares the files.
+	mu *sync.Mutex
 	// lastWrite is the modification time, in microseconds, Dir gave the
-	// file it last closed after writing (see stampWrite).
-	lastWrite atomic.Int64
+	// file it last closed after writing (see stampWrite), shared with Subs.
+	lastWrite *atomic.Int64
 }
 
 // NewDir opens dir as the root of a FileSystem. Close releases it.
@@ -96,14 +102,41 @@ func NewDir(dir string) (*Dir, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Dir{root: root, path: abs}, nil
+	return &Dir{root: root, path: abs, base: ".", mu: new(sync.Mutex), lastWrite: new(atomic.Int64)}, nil
 }
 
-// Close closes the root directory.
-func (d *Dir) Close() error { return d.root.Close() }
+// Sub returns a Dir that serves the directory name of d as its root: a
+// name of the Sub is one of d with name in front of it. A Sub shares d's
+// os.Root, so it is confined to d's directory as d is, by ".." and by
+// symbolic links, and opens nothing of its own: making it does no I/O, and
+// the directory must exist when the Sub is used, its root then answering as
+// a missing one would. The Sub shares d's sidecar properties too, so d and
+// its Subs may serve the same files at once. Close of a Sub does nothing;
+// it is used no more once d is closed.
+//
+// Sub serves a directory of each user from one Dir, as a WebDAV server
+// that gives every user a home of their own does with a Handler for each.
+func (d *Dir) Sub(name string) (*Dir, error) {
+	p, err := d.rel(name)
+	if err != nil {
+		return nil, err
+	}
+	if p == d.base {
+		return d, nil
+	}
+	return &Dir{root: d.root, path: filepath.Join(d.root.Name(), p), base: p, sub: true, mu: d.mu, lastWrite: d.lastWrite}, nil
+}
 
-// rel turns a FileSystem name into the relative OS path os.Root takes, "."
-// for the root.
+// Close closes the root directory; for a Sub, it does nothing.
+func (d *Dir) Close() error {
+	if d.sub {
+		return nil
+	}
+	return d.root.Close()
+}
+
+// rel turns a FileSystem name into the relative OS path os.Root takes,
+// d.base for the root.
 func (d *Dir) rel(name string) (string, error) {
 	if strings.IndexByte(name, 0) >= 0 {
 		return "", errInvalidName
@@ -113,12 +146,15 @@ func (d *Dir) rel(name string) (string, error) {
 	}
 	name = path.Clean("/" + name)
 	if name == "/" {
-		return ".", nil
+		return d.base, nil
 	}
 	for _, part := range strings.Split(name[1:], "/") {
 		if isPropsElem(part) {
 			return "", errInvalidName
 		}
+	}
+	if d.base != "." {
+		return filepath.Join(d.base, filepath.FromSlash(name[1:])), nil
 	}
 	return filepath.FromSlash(name[1:]), nil
 }
@@ -183,7 +219,7 @@ func (d *Dir) RemoveAll(_ context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if p == "." {
+	if p == d.base {
 		return errInvalidName
 	}
 	if err := d.root.RemoveAll(p); err != nil {
@@ -202,7 +238,7 @@ func (d *Dir) Rename(_ context.Context, oldName, newName string) error {
 	if err != nil {
 		return err
 	}
-	if op == "." || np == "." {
+	if op == d.base || np == d.base {
 		return errInvalidName
 	}
 	_, err = d.root.Lstat(np)

@@ -207,6 +207,10 @@ from anyone who submits it.
   before it. Setting `Win32LastModifiedTime` (namespace `urn:schemas-microsoft-com:`, which the
   Windows Mini-Redirector sets after an upload, with `Win32CreationTime` and
   `Win32FileAttributes`) also sets the file's modification time.
+  `Dir.Sub(name)` serves a directory of a `Dir` as the root of a `FileSystem` of its own, for a
+  server that gives every user a home: it shares the `Dir`'s `os.Root` and sidecar properties,
+  opens nothing and does no I/O, so the directory must be made first; its root can be neither
+  deleted nor moved, and `Close` of a `Sub` does nothing.
 - **`MemFS`** is a tree in memory with dead properties, for tests and throwaway trees.
 - Your own: implement `FileSystem` and `File` (`*os.File` is one); a `File` that also implements
   `DeadPropsHolder` keeps dead properties. Names given to a `FileSystem` are always absolute and
@@ -350,3 +354,7 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
   naming the first would still hold. On a file system that keeps times coarser than a microsecond
   (FAT, HFS+) they still can. New content therefore never keeps the `Win32LastModifiedTime` of
   what it replaced as its modification time, though the property is kept; a COPY keeps both.
+- **`Dir.Sub` is a view, not a `Dir` of its own on `os.Root.OpenRoot`**: it holds no descriptor,
+  so a server with a home per user does not hold one per user, and it shares the `Dir`'s property
+  lock and write stamps, so the `Dir` and its `Sub`s may serve the same files at once. It does not
+  make its directory, which is I/O its caller runs where it may block.
