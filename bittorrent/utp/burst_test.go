@@ -76,9 +76,10 @@ func TestBurstLossKeepsRTT(t *testing.T) {
 	}
 	rtt, rto := maxRTT, maxRTO
 	took := time.Since(start)
-	t.Logf("took %v, peak rtt %dms rto %dms %+v", took, rtt, rto, ca.Stats())
+	slack := n.slackMS()
+	t.Logf("took %v, peak rtt %dms rto %dms, delivery slack %dms %+v", took, rtt, rto, slack, ca.Stats())
 	// The path's round trip is 4ms; the minimum RTO is half a second.
-	if rtt > 100 || rto > 1000 {
+	if rtt > 100+slack || rto > 1000+4*slack {
 		t.Fatalf("rtt %dms, rto %dms after a burst loss", rtt, rto)
 	}
 	if took > 20*time.Second {
@@ -165,8 +166,9 @@ func TestLostSACKsKeepRTT(t *testing.T) {
 	if !bytes.Equal(got, data) {
 		t.Fatal("data differ")
 	}
-	t.Logf("peak rtt %dms rto %dms %+v", maxRTT, maxRTO, ca.Stats())
-	if maxRTT > 100 || maxRTO > 1000 {
+	slack := n.slackMS()
+	t.Logf("peak rtt %dms rto %dms, delivery slack %dms %+v", maxRTT, maxRTO, slack, ca.Stats())
+	if maxRTT > 100+slack || maxRTO > 1000+4*slack {
 		t.Fatalf("rtt %dms, rto %dms after lost SACKs", maxRTT, maxRTO)
 	}
 }

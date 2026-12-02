@@ -228,9 +228,18 @@ func overlap(a []NodeInfo, b []ID) int {
 
 const simSize = 300
 
+// lossless is the Config of a network that loses nothing, whose queries
+// time out only when the machine running the test stalls. The 300ms the
+// others use is too little for that: under a loaded -race run of the whole
+// repository, a quarter of TestSimLookupConverges's queries timed out, some
+// nodes could not bootstrap, and lookups missed the closest nodes. Lookups
+// move past a slow node after a quarter of the timeout, and every node
+// answers here, so a longer one costs nothing.
+var lossless = Config{QueryTimeout: time.Second}
+
 func TestSimLookupConverges(t *testing.T) {
 	s := newSimNet(t, 1)
-	nodes := s.build(t, simSize, Config{})
+	nodes := s.build(t, simSize, lossless)
 	tableSizes := 0
 	for _, n := range nodes {
 		tableSizes += n.Stats().Nodes
@@ -275,7 +284,7 @@ func TestSimLookupConverges(t *testing.T) {
 
 func TestSimAnnounceGetPeers(t *testing.T) {
 	s := newSimNet(t, 2)
-	nodes := s.build(t, simSize, Config{})
+	nodes := s.build(t, simSize, lossless)
 	ctx := context.Background()
 	ih := metainfo.InfoHash(RandomID())
 	if n, err := nodes[10].Announce(ctx, ih, 7777, false, nil); err != nil || n < K/2 {
