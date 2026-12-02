@@ -267,7 +267,11 @@ func TestOffloadPutBackpressure(t *testing.T) {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
 			c, fs, _, _ := newPoolServer(t, 2, config, h2)
 			fs.gate, fs.writing = make(chan struct{}), make(chan struct{})
-			const total = 256 << 20
+			// Far past the socket buffers, the stream window and
+			// putHoldAt, yet sent whole within the client's testTimeout
+			// once the disk lets it on, under the race detector on a
+			// loaded runner: 256 MiB was not (CI, ubuntu, h2).
+			const total = 64 << 20
 			var sent countingWriter
 			pr, pw := io.Pipe()
 			t.Cleanup(func() { _ = pw.CloseWithError(io.ErrUnexpectedEOF) })
