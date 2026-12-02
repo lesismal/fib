@@ -36,6 +36,10 @@ with; a request outside it gets 404.
 | `Logger` | none | told of each request answered with a 5xx, and why |
 | `Principal` | none | names who sends a request; a lock token then counts only from the principal that took the lock |
 | `Offload` | none | runs the `FileSystem` work off the goroutine serving the request (see below); unset, it runs there |
+| `ReadOnly` | false | serves OPTIONS, GET, HEAD and PROPFIND only; every other method, LOCK included, gets 405, and OPTIONS reports `DAV: 1` |
+| `Hide` | none | says which member names are hidden: a path through one gets 404, a COPY or MOVE to one 403, and PROPFIND and listings leave them out |
+| `MaxPutBytes` | none | bounds a PUT body: a larger Content-Length gets 413 at once, and a streamed body past it is given up and answered 413 at once |
+| `NoListing` | false | answers GET and HEAD of a collection 403 rather than with an HTML listing |
 
 PUT bodies come through fib's request body handling: a body up to `Config.MaxBodyBytes` (16 MiB by
 default) arrives whole and is written at once; with `Config.StreamRequestBody` a larger one is
@@ -251,6 +255,17 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
 - **`MaxLocks` defaults to 10000** for the `MemLS` a `Handler` makes, a change for those who
   relied on no limit (negative restores it); a `MemLS` made with `NewMemLS` has none unless its
   `MaxLocks` is set. A LOCK past it answers 503 with `Retry-After: 60`.
+
+- **A read-only `Handler` reports `DAV: 1`**, not `1, 2`, since it refuses LOCK: macOS Finder and
+  Windows then mount it read-only rather than failing their first LOCK.
+- **`Hide` hides from view, not from the tree.** Hidden members still belong to their
+  collection, so a DELETE, COPY or MOVE of the collection takes them along, as a DELETE of a
+  directory with dotfiles in it does on a local disk.
+- **`NoListing` answers 403**, as nginx's `autoindex off` does, rather than 405: the method is
+  allowed on the collection's files, and a 405 would have to carry an Allow header that lists
+  GET for them.
+- **A streamed PUT past `MaxPutBytes` is answered 413 at once**, before the client has sent the
+  rest, and the rest is discarded as fib discards an unread body.
 
 - **`Dir` keeps dead properties in `.davprops` sidecar files, not extended attributes.** Sidecar
   files work the same on every OS (Windows included) and every file system, stay inside `os.Root`,

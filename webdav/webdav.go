@@ -131,6 +131,30 @@ type Handler struct {
 	// Offload was added.
 	Offload func(work func(err error))
 
+	// ReadOnly serves the tree without changing it: OPTIONS, GET, HEAD and
+	// PROPFIND are served, and every other method, LOCK and UNLOCK too, is
+	// answered 405 Method Not Allowed. OPTIONS then reports class 1 alone
+	// in its DAV header, with which macOS and Windows mount the tree
+	// read-only.
+	ReadOnly bool
+	// Hide, when set, says which member names are hidden, given one path
+	// segment at a time, such as ".git": a request whose path has a hidden
+	// segment is answered 404 Not Found, as for a resource not there, a
+	// COPY or MOVE to one 403 Forbidden, and PROPFIND and listings leave
+	// hidden members out. Hidden members still belong to their collection:
+	// a DELETE, COPY or MOVE of it takes them along.
+	Hide func(name string) bool
+	// MaxPutBytes, when positive, bounds a PUT's body: one whose
+	// Content-Length is larger is answered 413 Content Too Large before
+	// anything is looked up, and one streamed past it is given up, its
+	// temporary file removed and the target left as it was, and answered
+	// 413 at once.
+	MaxPutBytes int64
+	// NoListing answers GET and HEAD of a collection 403 Forbidden, as
+	// nginx's autoindex off does, rather than with an HTML list of its
+	// members.
+	NoListing bool
+
 	once sync.Once
 	ls   LockSystem
 	// ns makes each change's lock check and the change itself one step;
@@ -220,6 +244,25 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 	}
 	if isReserved(name) {
 		h.status(c, stdhttp.StatusForbidden)
+		return
+	}
+	if h.hidden(name) {
+		h.status(c, stdhttp.StatusNotFound)
+		return
+	}
+	if h.ReadOnly {
+		switch c.Request.Method {
+		case stdhttp.MethodOptions, stdhttp.MethodGet, stdhttp.MethodHead, "PROPFIND":
+		default:
+			_ = c.WriteResponse(fibhttp.Response{
+				StatusCode: stdhttp.StatusMethodNotAllowed,
+				Header:     stdhttp.Header{"Allow": {readOnlyAllowed}},
+			})
+			return
+		}
+	}
+	if c.Request.Method == stdhttp.MethodPut && h.MaxPutBytes > 0 && c.Request.ContentLength > h.MaxPutBytes {
+		h.status(c, stdhttp.StatusRequestEntityTooLarge)
 		return
 	}
 	if holds := h.changes(c, name); holds != nil {
@@ -545,8 +588,45 @@ func allowed(exists, dir bool) string {
 	return "OPTIONS, LOCK, GET, HEAD, PUT, DELETE, PROPPATCH, COPY, MOVE, UNLOCK, PROPFIND"
 }
 
+// readOnlyAllowed is the Allow header of a ReadOnly Handler's resource.
+const readOnlyAllowed = "OPTIONS, GET, HEAD, PROPFIND"
+
+// hidden reports whether a segment of name is hidden by Hide.
+func (h *Handler) hidden(name string) bool {
+	if h.Hide == nil {
+		return false
+	}
+	for name != "" {
+		seg := name
+		if i := strings.IndexByte(name, '/'); i >= 0 {
+			seg, name = name[:i], name[i+1:]
+		} else {
+			name = ""
+		}
+		if seg != "" && h.Hide(seg) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) options(c *fibhttp.Context, name string) {
 	info, err := h.FileSystem.Stat(c.Context(), name)
+	if h.ReadOnly {
+		allow := "OPTIONS"
+		if err == nil {
+			allow = readOnlyAllowed
+		}
+		_ = c.WriteResponse(fibhttp.Response{
+			StatusCode: stdhttp.StatusOK,
+			Header: stdhttp.Header{
+				"Allow":         {allow},
+				"Dav":           {"1"},
+				"Ms-Author-Via": {"DAV"},
+			},
+		})
+		return
+	}
 	_ = c.WriteResponse(fibhttp.Response{
 		StatusCode: stdhttp.StatusOK,
 		Header: stdhttp.Header{
@@ -593,6 +673,10 @@ func (h *Handler) get(c *fibhttp.Context, name string) {
 		h.fail(c, err)
 		return
 	}
+	if info.IsDir() && h.NoListing {
+		h.status(c, stdhttp.StatusForbidden)
+		return
+	}
 	f, err := h.FileSystem.OpenFile(ctx, name, os.O_RDONLY, 0)
 	if err != nil {
 		h.fail(c, err)
@@ -616,6 +700,9 @@ func (h *Handler) get(c *fibhttp.Context, name string) {
 func (h *Handler) listing(c *fibhttp.Context, name string, f File) {
 	var infos []os.FileInfo
 	if err := readdirAll(f, func(info os.FileInfo) error {
+		if h.Hide != nil && h.Hide(info.Name()) {
+			return nil
+		}
 		infos = append(infos, info)
 		return nil
 	}); err != nil {
@@ -766,15 +853,33 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		h.respond(c, status, header, nil)
 	}
 	if c.RequestBody() == nil {
+		if h.MaxPutBytes > 0 && int64(len(c.Body())) > h.MaxPutBytes {
+			abort()
+			h.status(c, stdhttp.StatusRequestEntityTooLarge)
+			return
+		}
 		_, err := f.Write(c.Body())
 		finish(err)
 		return
 	}
 	if h.Offload == nil {
-		var werr error
+		var (
+			werr     error
+			received int64
+			over     bool
+		)
 		c.OnBody(func(data []byte, fin bool, err error) {
+			if over {
+				return
+			}
 			if err != nil {
 				abort()
+				return
+			}
+			if received += int64(len(data)); h.MaxPutBytes > 0 && received > h.MaxPutBytes {
+				over = true
+				abort()
+				h.status(c, stdhttp.StatusRequestEntityTooLarge)
 				return
 			}
 			if werr == nil && len(data) > 0 {
@@ -849,7 +954,7 @@ func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submi
 		h.status(c, stdhttp.StatusBadGateway)
 		return
 	}
-	if dst == name || isBelow(dst, name) || name == "/" || isReserved(dst) {
+	if dst == name || isBelow(dst, name) || name == "/" || isReserved(dst) || h.hidden(dst) {
 		h.status(c, stdhttp.StatusForbidden)
 		return
 	}

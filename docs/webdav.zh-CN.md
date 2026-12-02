@@ -33,6 +33,10 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 | `Logger` | 无 | 每个返回 5xx 的请求及原因都会告诉它 |
 | `Principal` | 无 | 给出请求的发送者；设置后锁令牌只对加锁的那个主体有效 |
 | `Offload` | 无 | 把 `FileSystem` 的工作移出处理请求的 goroutine（见下文）；不设则在原处执行 |
+| `ReadOnly` | false | 只服务 OPTIONS、GET、HEAD、PROPFIND；其他方法（含 LOCK）答 405，OPTIONS 报 `DAV: 1` |
+| `Hide` | 无 | 指出哪些成员名隐藏：路径经过它答 404，COPY/MOVE 到它答 403，PROPFIND 和列表不列出 |
+| `MaxPutBytes` | 无 | PUT 正文上限：Content-Length 超出立即 413，流式正文超出立即放弃并答 413 |
+| `NoListing` | false | GET/HEAD 集合答 403，而不是 HTML 列表 |
 
 PUT 的请求体走 fib 的请求体处理：不超过 `Config.MaxBodyBytes`（默认 16 MiB）的整块到达，一次写入；
 开启 `Config.StreamRequestBody` 后，更大的请求体通过 `Context.OnBody` 边到边写入文件，不会整个放在内存里。
@@ -190,6 +194,10 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
 
 ## 待审的决定
 
+- **只读 `Handler` 报 `DAV: 1`** 而不是 `1, 2`：它拒绝 LOCK，macOS Finder 和 Windows 据此以只读方式挂载，而不是在第一次 LOCK 时出错。
+- **`Hide` 只是不可见，不是不在树里**：隐藏成员仍属于所在集合，DELETE、COPY、MOVE 集合时一并处理，就像本地删除含点文件的目录一样。
+- **`NoListing` 答 403**（同 nginx 的 `autoindex off`），不用 405：集合里的文件仍允许 GET，405 必须带一个列出 GET 的 Allow。
+- **流式 PUT 超过 `MaxPutBytes` 立即答 413**，不等客户端发完，剩余部分按 fib 丢弃未读正文的方式丢弃。
 - **`Offload` 是一个函数 `func(work func(error))`**，不是池类型或 `Executor` 接口：调用方自己的池
   （有界、超时、503）一行即可适配，nil 保持原行为。请求的 retain 由 `Handler` 负责，池无需了解 fib 的 `Context`。
 - **设置 `Offload` 时，多范围请求得到整个文件**（200），使每个文件都经 `SendFile` 或有节奏的泵发出，
