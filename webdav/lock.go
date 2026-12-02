@@ -87,7 +87,7 @@ type LockSystem interface {
 type MemLS struct {
 	// MaxLocks bounds the live locks the MemLS holds: past it Create
 	// answers ErrTooManyLocks. Zero is no limit. It is set before the
-	// MemLS is first used, and not changed after.
+	// MemLS is first used, and changed after only with SetMaxLocks.
 	MaxLocks int
 
 	mu      sync.Mutex
@@ -246,6 +246,22 @@ func (m *MemLS) expire(now time.Time) {
 	for len(m.expiry) > 0 && !now.Before(m.expiry[0].Expires) {
 		m.remove(m.expiry[0])
 	}
+}
+
+// SetMaxLocks changes MaxLocks of a MemLS in use. Locks already held past a
+// lower bound stay; only new ones are refused until they go.
+func (m *MemLS) SetMaxLocks(n int) {
+	m.mu.Lock()
+	m.MaxLocks = n
+	m.mu.Unlock()
+}
+
+// Len returns how many live locks the MemLS holds.
+func (m *MemLS) Len(now time.Time) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.expire(now)
+	return len(m.byToken)
 }
 
 func (m *MemLS) Create(now time.Time, details LockDetails) (string, error) {

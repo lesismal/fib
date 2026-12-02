@@ -40,6 +40,7 @@ with; a request outside it gets 404.
 | `Hide` | none | says which member names are hidden: a path through one gets 404, a COPY or MOVE to one 403, and PROPFIND and listings leave them out |
 | `MaxPutBytes` | none | bounds a PUT body: a larger Content-Length gets 413 at once, and a streamed body past it is given up and answered 413 at once |
 | `NoListing` | false | answers GET and HEAD of a collection 403 rather than with an HTML listing |
+| `OnPut` | nil | called once when each PUT that reached its temporary file ends: the name, the body bytes taken, and nil or the error it ended with (the disk's, or the upload given up: its body failed, it passed `MaxPutBytes`, or `Offload` refused it); for metrics |
 
 PUT bodies come through fib's request body handling: a body up to `Config.MaxBodyBytes` (16 MiB by
 default) arrives whole and is written at once; with `Config.StreamRequestBody` a larger one is
@@ -219,7 +220,9 @@ from anyone who submits it.
   indexes locks by the path of their roots, so a lookup costs the depth of the name (and, deep, the
   locked part of the subtree below it) rather than the number of locks, and it expires them through
   a heap ordered by expiry, so expiring costs only the locks that expire. A `LockSystem` keeps
-  `LockDetails.Principal` as given and finds a lock by its token with `Get`.
+  `LockDetails.Principal` as given and finds a lock by its token with `Get`. `MemLS.SetMaxLocks` changes
+  its bound while it is in use (a server that keeps its locks across config reloads), and `Len` counts
+  its live locks.
 
 ## Conformance
 
@@ -358,3 +361,6 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
   so a server with a home per user does not hold one per user, and it shares the `Dir`'s property
   lock and write stamps, so the `Dir` and its `Sub`s may serve the same files at once. It does not
   make its directory, which is I/O its caller runs where it may block.
+
+- **`OnPut` takes the name, not the `Context`**: it may be called after the request is over, when
+  the upload is given up because its client went, and the `Context` is then another request's.

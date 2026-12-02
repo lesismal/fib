@@ -154,6 +154,14 @@ type Handler struct {
 	// nginx's autoindex off does, rather than with an HTML list of its
 	// members.
 	NoListing bool
+	// OnPut, when set, is called once for each PUT that got as far as its
+	// temporary file, when it ends: with the target's name, how many bytes
+	// of the body it took, and nil when the body replaced the target, or
+	// the error it ended with: the disk's, or one saying the upload was
+	// given up, its body failing (the client went), passing MaxPutBytes or
+	// refused by Offload. It is called where the PUT's FileSystem work runs,
+	// or on the serving goroutine, and must not block.
+	OnPut func(name string, n int64, err error)
 
 	once sync.Once
 	ls   LockSystem
@@ -782,6 +790,10 @@ func (h *Handler) readBody(c *fibhttp.Context, fn func(body []byte, err error)) 
 	})
 }
 
+// errPutGivenUp is what OnPut is told of an upload given up before its body
+// was whole.
+var errPutGivenUp = errors.New("webdav: PUT given up: its body failed, passed MaxPutBytes or was refused")
+
 func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted map[string]bool) {
 	ctx := c.Context()
 	if c.Request.Header.Get("Content-Range") != "" {
@@ -823,9 +835,20 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		h.fail(c, err)
 		return
 	}
+	// got is how many bytes of the body the PUT took, for OnPut.
+	var (
+		got func() int64
+		w   *putWriter
+	)
+	report := func(err error) {
+		if h.OnPut != nil {
+			h.OnPut(name, got(), err)
+		}
+	}
 	abort := func() {
 		_ = f.Close()
 		_ = h.FileSystem.RemoveAll(cleanupContext(ctx), tmp)
+		report(errPutGivenUp)
 	}
 	finish := func(werr error) {
 		if werr == nil && exists {
@@ -839,9 +862,11 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		}
 		if werr != nil {
 			_ = h.FileSystem.RemoveAll(cleanupContext(ctx), tmp)
+			report(werr)
 			h.fail(c, werr)
 			return
 		}
+		report(nil)
 		header := stdhttp.Header{}
 		if info, err := h.FileSystem.Stat(ctx, name); err == nil {
 			header.Set("Etag", etagOf(info))
@@ -853,6 +878,8 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		h.respond(c, status, header, nil)
 	}
 	if c.RequestBody() == nil {
+		n := int64(len(c.Body()))
+		got = func() int64 { return n }
 		if h.MaxPutBytes > 0 && int64(len(c.Body())) > h.MaxPutBytes {
 			abort()
 			h.status(c, stdhttp.StatusRequestEntityTooLarge)
@@ -868,6 +895,7 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 			received int64
 			over     bool
 		)
+		got = func() int64 { return received }
 		c.OnBody(func(data []byte, fin bool, err error) {
 			if over {
 				return
@@ -891,7 +919,12 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		})
 		return
 	}
-	w := &putWriter{h: h, c: c, f: f, abort: abort, finish: finish}
+	w = &putWriter{h: h, c: c, f: f, abort: abort, finish: finish}
+	got = func() int64 {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.received
+	}
 	c.OnBody(w.body)
 }
 

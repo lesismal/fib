@@ -37,6 +37,7 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 | `Hide` | 无 | 指出哪些成员名隐藏：路径经过它答 404，COPY/MOVE 到它答 403，PROPFIND 和列表不列出 |
 | `MaxPutBytes` | 无 | PUT 正文上限：Content-Length 超出立即 413，流式正文超出立即放弃并答 413 |
 | `NoListing` | false | GET/HEAD 集合答 403，而不是 HTML 列表 |
+| `OnPut` | nil | 每个已建立临时文件的 PUT 结束时调用一次：名字、已接收的正文字节数，成功为 nil，否则为结束的原因（磁盘错误，或上传被放弃：正文出错、超过 `MaxPutBytes`、被 `Offload` 拒绝）；用于指标 |
 
 PUT 的请求体走 fib 的请求体处理：不超过 `Config.MaxBodyBytes`（默认 16 MiB）的整块到达，一次写入；
 开启 `Config.StreamRequestBody` 后，更大的请求体通过 `Context.OnBody` 边到边写入文件，不会整个放在内存里。
@@ -175,7 +176,8 @@ infinity 的锁来说，其上级）正在修改时，不会有锁被授予，�
   即可保存死属性。传给 `FileSystem` 的名字总是绝对、规整的路径。
 - **`MemLS`** 在内存中保存锁；要在多台服务器间共享锁就自己实现 `LockSystem`。它按锁根的路径建立索引，
   一次查找的开销取决于名字的深度（深查找再加上其下被锁住的那部分子树），而不是锁的总数；过期通过按到期时间
-  排序的堆完成，只处理到期的锁。`LockSystem` 原样保存 `LockDetails.Principal`，并用 `Get` 按令牌查找锁。
+  排序的堆完成，只处理到期的锁。`LockSystem` 原样保存 `LockDetails.Principal`，并用 `Get` 按令牌查找锁。`MemLS.SetMaxLocks` 可在使用中修改上限（跨配置重载保留锁的服务器），
+  `Len` 统计活着的锁。
 
 ## 一致性测试
 
@@ -273,3 +275,5 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
 - **`Dir.Sub` 是视图，不是用 `os.Root.OpenRoot` 打开的独立 `Dir`**：它不占文件描述符，每个用户一个家目录的服务器
   因此不会每个用户占一个；它与 `Dir` 共用属性锁和写入时间戳，`Dir` 和它的各个 `Sub` 可以同时服务同一批文件。它不负责
   建目录，那是 I/O，由调用方放到可以阻塞的地方去做。
+
+- **`OnPut` 传名字而不传 `Context`**：上传因客户端离开而放弃时，它可能在请求结束后才被调用，那时 `Context` 已属于另一个请求。
