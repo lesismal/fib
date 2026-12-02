@@ -224,6 +224,17 @@ type dirFile struct {
 	*os.File
 	d   *Dir
 	rel string
+	// written is set for a file opened to write, whose Close gives it a
+	// modification time of its own (see Dir.stampWrite).
+	written bool
+}
+
+func (f *dirFile) Close() error {
+	err := f.File.Close()
+	if err == nil && f.written {
+		f.d.stampWrite(f.rel)
+	}
+	return err
 }
 
 func (f *dirFile) child(name string) string {

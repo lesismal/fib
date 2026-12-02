@@ -201,6 +201,17 @@ func TestDirWin32Props(t *testing.T) {
 	if v, ok := c.propValue("/w.txt", "DAV:", "getlastmodified"); !ok || v != mtime.Format(stdhttp.TimeFormat) {
 		t.Fatalf("getlastmodified %q", v)
 	}
+	// A copy keeps the time, as it keeps the property.
+	c.expect(201, "COPY", "/w.txt", map[string]string{"Destination": "/c.txt"}, "")
+	if info, err := os.Stat(filepath.Join(root, "c.txt")); err != nil || !info.ModTime().Equal(mtime) {
+		t.Fatalf("copy: mtime %v %v, want %v", info.ModTime(), err, mtime)
+	}
+	// New content written over the file gets a time of its own, though the
+	// property is kept.
+	c.expect(204, "PUT", "/w.txt", nil, "x")
+	if info, err := os.Stat(filepath.Join(root, "w.txt")); err != nil || info.ModTime().Before(time.Now().Add(-time.Minute)) {
+		t.Fatalf("PUT over: mtime %v %v", info.ModTime(), err)
+	}
 }
 
 func TestCreationDate(t *testing.T) {

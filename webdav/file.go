@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // FileSystem is the tree a Handler serves. Every name it is given is
@@ -79,6 +81,9 @@ type Dir struct {
 	path string
 	// mu serialises changes to the sidecar property files.
 	mu sync.Mutex
+	// lastWrite is the modification time, in microseconds, Dir gave the
+	// file it last closed after writing (see stampWrite).
+	lastWrite atomic.Int64
 }
 
 // NewDir opens dir as the root of a FileSystem. Close releases it.
@@ -149,7 +154,28 @@ func (d *Dir) OpenFile(_ context.Context, name string, flag int, perm os.FileMod
 	if created {
 		d.dropProps(p)
 	}
-	return &dirFile{File: f, d: d, rel: p}, nil
+	written := flag&(os.O_WRONLY|os.O_RDWR|os.O_APPEND|os.O_TRUNC) != 0
+	return &dirFile{File: f, d: d, rel: p, written: written}, nil
+}
+
+// stampWrite gives the file at rel, which was just written, a modification
+// time of its own: now, to the microsecond, or a microsecond after the one
+// the last write got, whichever is later. The time the file system gives a
+// write is too coarse to tell writes apart (a jiffy on Linux, more on
+// Windows), and a PUT's new file can take the inode its last one freed, so
+// without this two writes of one size in quick succession could share an
+// ETag. A microsecond is kept by every file system Dir is meant for, NTFS's
+// 100 nanoseconds included.
+func (d *Dir) stampWrite(rel string) {
+	now := time.Now().UnixMicro()
+	for {
+		last := d.lastWrite.Load()
+		t := max(now, last+1)
+		if d.lastWrite.CompareAndSwap(last, t) {
+			_ = d.root.Chtimes(rel, time.Time{}, time.UnixMicro(t))
+			return
+		}
+	}
 }
 
 func (d *Dir) RemoveAll(_ context.Context, name string) error {

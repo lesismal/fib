@@ -327,6 +327,11 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
   needs the whole collection in memory; `MemFS` sorts its own listings.
 - **ETags tell every write apart where the backend can**: an `os.FileInfo` that implements `ETager`
   gives its own (`MemFS`'s carries a version that every change takes); otherwise the ETag is the
-  modification time and size, with the inode on Unix, which a `Dir` PUT changes since it writes a
-  new file. On Windows a `Dir` has no inode to add, so two writes of one size within the clock's
-  granularity can share an ETag there, and an `If` or `If-Match` naming the first still holds.
+  modification time and size, with the inode on Unix. A `Dir` gives every file it writes a
+  modification time of its own when it closes it: now, to the microsecond, or a microsecond after
+  the last one it gave, whichever is later. The file system's own time is too coarse for that (a
+  jiffy on Linux), and a PUT's new file can take the inode the file it replaced freed, so without
+  it two writes of one size in quick succession could share an ETag, and an `If` or `If-Match`
+  naming the first would still hold. On a file system that keeps times coarser than a microsecond
+  (FAT, HFS+) they still can. New content therefore never keeps the `Win32LastModifiedTime` of
+  what it replaced as its modification time, though the property is kept; a COPY keeps both.
