@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -640,7 +641,19 @@ func TestServerEarlyAnswerLingers(t *testing.T) {
 						if declared {
 							req.ContentLength = 1 << 40
 						}
+						start := time.Now()
 						resp, err := client.do(req)
+						if err != nil && connectionCut(err) && time.Since(start) > lingerTimeout {
+							// The lingering close lasts lingerTimeout: a
+							// client that took longer than that, on a
+							// loaded machine, may find the connection
+							// reset before it read the answer, as it
+							// would from net/http's server. A reset
+							// sooner is what the linger prevents.
+							t.Logf("run %d: %v after %v, past the linger", i, err, time.Since(start))
+							body.waitClosed(t)
+							continue
+						}
 						if err != nil {
 							t.Fatalf("run %d: %v", i, err)
 						}
@@ -673,4 +686,16 @@ func TestClientRejectedRequestClosesBody(t *testing.T) {
 		}
 		body.waitClosed(t)
 	}
+}
+
+// connectionCut reports whether err is the connection reset or aborted under
+// a request, as the peer's close of a connection with unread input cuts it.
+func connectionCut(err error) bool {
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	msg := err.Error()
+	// Windows: WSAECONNRESET and WSAECONNABORTED.
+	return strings.Contains(msg, "forcibly closed") || strings.Contains(msg, "connection was aborted") ||
+		strings.Contains(msg, "connection reset")
 }
