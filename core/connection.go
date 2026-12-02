@@ -2105,7 +2105,9 @@ func (c *Connection) readLoop() error {
 	total := 0
 	defer func() {
 		bufferpool.Put(buf)
-		if !c.readGrown {
+		if !c.readGrown || total == 0 {
+			// A round that read nothing, woken with no input yet, as
+			// kqueue may wake one, says nothing of the peer's writes.
 			return
 		}
 		if total >= start {
