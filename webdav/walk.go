@@ -80,6 +80,9 @@ func (w *walker) next(ctx context.Context) (name string, info os.FileInfo, ok bo
 			if isTempMember(ci.Name()) {
 				continue // a temporary file of a PUT, COPY or MOVE (atomic.go)
 			}
+			if w.h.Hide != nil && w.h.Hide(ci.Name()) {
+				continue
+			}
 			child := path.Join(top.name, ci.Name())
 			if ci.Mode()&os.ModeSymlink != 0 {
 				st, err := w.h.FileSystem.Stat(ctx, child)

@@ -3,6 +3,7 @@
 package webdav
 
 import (
+	stdhttp "net/http"
 	"sync"
 
 	fibhttp "github.com/lesismal/fib/http"
@@ -38,6 +39,8 @@ type putWriter struct {
 	fin     bool   // the body has ended
 	failed  bool   // the body failed: abort once no work writes
 	werr    error  // a write failed: the rest is dropped, and finish told
+	// received counts the body's bytes, for Handler.MaxPutBytes.
+	received int64
 }
 
 // body is the OnBody callback.
@@ -56,6 +59,20 @@ func (w *putWriter) body(data []byte, fin bool, err error) {
 		if start {
 			w.h.run(w.c, w.abort, w.abort)
 		}
+		return
+	}
+	if w.received += int64(len(data)); w.h.MaxPutBytes > 0 && w.received > w.h.MaxPutBytes {
+		// Given up at once: the work writing, if any, aborts once it
+		// sees failed, and otherwise new work does.
+		w.failed = true
+		w.pending, w.spare = nil, nil
+		start := !w.busy
+		w.busy = true
+		w.mu.Unlock()
+		if start {
+			w.h.runOr(w.c, w.abort, func(error) { go w.abort() })
+		}
+		w.h.status(w.c, stdhttp.StatusRequestEntityTooLarge)
 		return
 	}
 	if w.werr == nil {

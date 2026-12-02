@@ -380,10 +380,10 @@ func TestOffloadRefused(t *testing.T) {
 func stalledRequest(t *testing.T, base, request string) func() []byte {
 	t.Helper()
 	// The receive buffer is small, so that the server's output backs up
-	// soon, and set before the connection is made, so that the window TCP
-	// offers fits it. Shrunk afterwards, on Linux, it drops what the peer
-	// has already been allowed to send, which then comes again only as
-	// retransmission backs off, seconds apart.
+	// soon and often, and set before the connection is made, so that the
+	// window TCP offers fits it. Shrunk on a connection already open, on
+	// Linux, the rest of a large response then came only seconds apart,
+	// past the test's deadline.
 	d := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
 		var serr error
 		if err := rc.Control(func(fd uintptr) { serr = setRecvBuffer(fd, 4<<10) }); err != nil {
@@ -403,7 +403,7 @@ func stalledRequest(t *testing.T, base, request string) func() []byte {
 		_ = conn.SetReadDeadline(time.Now().Add(testTimeout))
 		data, err := io.ReadAll(conn)
 		if err != nil {
-			t.Fatalf("reading the stalled response: %v", err)
+			t.Fatalf("reading the stalled response: %v after %d bytes; head %q", err, len(data), data[:min(len(data), 300)])
 		}
 		return data
 	}

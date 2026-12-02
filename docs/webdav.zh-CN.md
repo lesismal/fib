@@ -33,6 +33,11 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 | `Logger` | 无 | 每个返回 5xx 的请求及原因都会告诉它 |
 | `Principal` | 无 | 给出请求的发送者；设置后锁令牌只对加锁的那个主体有效 |
 | `Offload` | 无 | 把 `FileSystem` 的工作移出处理请求的 goroutine（见下文）；不设则在原处执行 |
+| `ReadOnly` | false | 只服务 OPTIONS、GET、HEAD、PROPFIND；其他方法（含 LOCK）答 405，OPTIONS 报 `DAV: 1` |
+| `Hide` | 无 | 指出哪些成员名隐藏：路径经过它答 404，COPY/MOVE 到它答 403，PROPFIND 和列表不列出 |
+| `MaxPutBytes` | 无 | PUT 正文上限：Content-Length 超出立即 413，流式正文超出立即放弃并答 413 |
+| `NoListing` | false | GET/HEAD 集合答 403，而不是 HTML 列表 |
+| `OnPut` | nil | 每个已建立临时文件的 PUT 结束时调用一次：名字、已接收的正文字节数，成功为 nil，否则为结束的原因（磁盘错误，或上传被放弃：正文出错、超过 `MaxPutBytes`、被 `Offload` 拒绝）；用于指标 |
 
 PUT 的请求体走 fib 的请求体处理：不超过 `Config.MaxBodyBytes`（默认 16 MiB）的整块到达，一次写入；
 开启 `Config.StreamRequestBody` 后，更大的请求体通过 `Context.OnBody` 边到边写入文件，不会整个放在内存里。
@@ -163,12 +168,16 @@ infinity 的锁来说，其上级）正在修改时，不会有锁被授予，�
   请求它们返回 403。属性随 MOVE 移动、随 COPY 复制、随 DELETE 删除；PUT 覆盖文件时保留属性，新建的资源不会
   继承之前同名资源的属性。设置 `Win32LastModifiedTime`（命名空间 `urn:schemas-microsoft-com:`，Windows 的
   Mini-Redirector 上传后会连同 `Win32CreationTime`、`Win32FileAttributes` 一起设置）时也会设置文件的修改时间。
+  `Dir.Sub(name)` 把 `Dir` 下的一个目录当作另一个 `FileSystem` 的根，用于给每个用户一个家目录的服务器：它与
+  `Dir` 共用 `os.Root` 和旁路属性，不打开任何东西，也不做 I/O，所以目录须先建好；它的根既不能删除也不能移动，
+  `Sub` 的 `Close` 什么也不做。
 - **`MemFS`** 是内存中的目录树，支持死属性，用于测试和临时用途。
 - 自己实现：实现 `FileSystem` 与 `File`（`*os.File` 就是一个 `File`）；同时实现 `DeadPropsHolder` 的 `File`
   即可保存死属性。传给 `FileSystem` 的名字总是绝对、规整的路径。
 - **`MemLS`** 在内存中保存锁；要在多台服务器间共享锁就自己实现 `LockSystem`。它按锁根的路径建立索引，
   一次查找的开销取决于名字的深度（深查找再加上其下被锁住的那部分子树），而不是锁的总数；过期通过按到期时间
-  排序的堆完成，只处理到期的锁。`LockSystem` 原样保存 `LockDetails.Principal`，并用 `Get` 按令牌查找锁。
+  排序的堆完成，只处理到期的锁。`LockSystem` 原样保存 `LockDetails.Principal`，并用 `Get` 按令牌查找锁。`MemLS.SetMaxLocks` 可在使用中修改上限（跨配置重载保留锁的服务器），
+  `Len` 统计活着的锁。
 
 ## 一致性测试
 
@@ -190,6 +199,10 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
 
 ## 待审的决定
 
+- **只读 `Handler` 报 `DAV: 1`** 而不是 `1, 2`：它拒绝 LOCK，macOS Finder 和 Windows 据此以只读方式挂载，而不是在第一次 LOCK 时出错。
+- **`Hide` 只是不可见，不是不在树里**：隐藏成员仍属于所在集合，DELETE、COPY、MOVE 集合时一并处理，就像本地删除含点文件的目录一样。
+- **`NoListing` 答 403**（同 nginx 的 `autoindex off`），不用 405：集合里的文件仍允许 GET，405 必须带一个列出 GET 的 Allow。
+- **流式 PUT 超过 `MaxPutBytes` 立即答 413**，不等客户端发完，剩余部分按 fib 丢弃未读正文的方式丢弃。
 - **`Offload` 是一个函数 `func(work func(error))`**，不是池类型或 `Executor` 接口：调用方自己的池
   （有界、超时、503）一行即可适配，nil 保持原行为。请求的 retain 由 `Handler` 负责，池无需了解 fib 的 `Context`。
 - **设置 `Offload` 时，多范围请求得到整个文件**（200），使每个文件都经 `SendFile` 或有节奏的泵发出，
@@ -259,3 +272,8 @@ copymove、props、locks、http，共 104 项）。CI 任务 `webdav-litmus` 会
   而 PUT 写入的新文件又可能用上被替换文件释放的 inode，没有这一步，短时间内两次同样大小的写入可能得到相同的 ETag，指向前
   一个 ETag 的 `If` 或 `If-Match` 仍然成立。时间精度粗于一微秒的文件系统（FAT、HFS+）上仍可能如此。因此新内容不会把被替换
   文件的 `Win32LastModifiedTime` 当作修改时间，但该属性会保留；COPY 两者都保留。
+- **`Dir.Sub` 是视图，不是用 `os.Root.OpenRoot` 打开的独立 `Dir`**：它不占文件描述符，每个用户一个家目录的服务器
+  因此不会每个用户占一个；它与 `Dir` 共用属性锁和写入时间戳，`Dir` 和它的各个 `Sub` 可以同时服务同一批文件。它不负责
+  建目录，那是 I/O，由调用方放到可以阻塞的地方去做。
+
+- **`OnPut` 传名字而不传 `Context`**：上传因客户端离开而放弃时，它可能在请求结束后才被调用，那时 `Context` 已属于另一个请求。

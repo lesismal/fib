@@ -36,6 +36,11 @@ with; a request outside it gets 404.
 | `Logger` | none | told of each request answered with a 5xx, and why |
 | `Principal` | none | names who sends a request; a lock token then counts only from the principal that took the lock |
 | `Offload` | none | runs the `FileSystem` work off the goroutine serving the request (see below); unset, it runs there |
+| `ReadOnly` | false | serves OPTIONS, GET, HEAD and PROPFIND only; every other method, LOCK included, gets 405, and OPTIONS reports `DAV: 1` |
+| `Hide` | none | says which member names are hidden: a path through one gets 404, a COPY or MOVE to one 403, and PROPFIND and listings leave them out |
+| `MaxPutBytes` | none | bounds a PUT body: a larger Content-Length gets 413 at once, and a streamed body past it is given up and answered 413 at once |
+| `NoListing` | false | answers GET and HEAD of a collection 403 rather than with an HTML listing |
+| `OnPut` | nil | called once when each PUT that reached its temporary file ends: the name, the body bytes taken, and nil or the error it ended with (the disk's, or the upload given up: its body failed, it passed `MaxPutBytes`, or `Offload` refused it); for metrics |
 
 PUT bodies come through fib's request body handling: a body up to `Config.MaxBodyBytes` (16 MiB by
 default) arrives whole and is written at once; with `Config.StreamRequestBody` a larger one is
@@ -203,6 +208,10 @@ from anyone who submits it.
   before it. Setting `Win32LastModifiedTime` (namespace `urn:schemas-microsoft-com:`, which the
   Windows Mini-Redirector sets after an upload, with `Win32CreationTime` and
   `Win32FileAttributes`) also sets the file's modification time.
+  `Dir.Sub(name)` serves a directory of a `Dir` as the root of a `FileSystem` of its own, for a
+  server that gives every user a home: it shares the `Dir`'s `os.Root` and sidecar properties,
+  opens nothing and does no I/O, so the directory must be made first; its root can be neither
+  deleted nor moved, and `Close` of a `Sub` does nothing.
 - **`MemFS`** is a tree in memory with dead properties, for tests and throwaway trees.
 - Your own: implement `FileSystem` and `File` (`*os.File` is one); a `File` that also implements
   `DeadPropsHolder` keeps dead properties. Names given to a `FileSystem` are always absolute and
@@ -211,7 +220,9 @@ from anyone who submits it.
   indexes locks by the path of their roots, so a lookup costs the depth of the name (and, deep, the
   locked part of the subtree below it) rather than the number of locks, and it expires them through
   a heap ordered by expiry, so expiring costs only the locks that expire. A `LockSystem` keeps
-  `LockDetails.Principal` as given and finds a lock by its token with `Get`.
+  `LockDetails.Principal` as given and finds a lock by its token with `Get`. `MemLS.SetMaxLocks` changes
+  its bound while it is in use (a server that keeps its locks across config reloads), and `Len` counts
+  its live locks.
 
 ## Conformance
 
@@ -251,6 +262,17 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
 - **`MaxLocks` defaults to 10000** for the `MemLS` a `Handler` makes, a change for those who
   relied on no limit (negative restores it); a `MemLS` made with `NewMemLS` has none unless its
   `MaxLocks` is set. A LOCK past it answers 503 with `Retry-After: 60`.
+
+- **A read-only `Handler` reports `DAV: 1`**, not `1, 2`, since it refuses LOCK: macOS Finder and
+  Windows then mount it read-only rather than failing their first LOCK.
+- **`Hide` hides from view, not from the tree.** Hidden members still belong to their
+  collection, so a DELETE, COPY or MOVE of the collection takes them along, as a DELETE of a
+  directory with dotfiles in it does on a local disk.
+- **`NoListing` answers 403**, as nginx's `autoindex off` does, rather than 405: the method is
+  allowed on the collection's files, and a 405 would have to carry an Allow header that lists
+  GET for them.
+- **A streamed PUT past `MaxPutBytes` is answered 413 at once**, before the client has sent the
+  rest, and the rest is discarded as fib discards an unread body.
 
 - **`Dir` keeps dead properties in `.davprops` sidecar files, not extended attributes.** Sidecar
   files work the same on every OS (Windows included) and every file system, stay inside `os.Root`,
@@ -335,3 +357,10 @@ AppleDouble files) and deletion all work; it sends no PROPPATCH. Windows Explore
   naming the first would still hold. On a file system that keeps times coarser than a microsecond
   (FAT, HFS+) they still can. New content therefore never keeps the `Win32LastModifiedTime` of
   what it replaced as its modification time, though the property is kept; a COPY keeps both.
+- **`Dir.Sub` is a view, not a `Dir` of its own on `os.Root.OpenRoot`**: it holds no descriptor,
+  so a server with a home per user does not hold one per user, and it shares the `Dir`'s property
+  lock and write stamps, so the `Dir` and its `Sub`s may serve the same files at once. It does not
+  make its directory, which is I/O its caller runs where it may block.
+
+- **`OnPut` takes the name, not the `Context`**: it may be called after the request is over, when
+  the upload is given up because its client went, and the `Context` is then another request's.
