@@ -77,8 +77,9 @@ the request is then answered 503 Service Unavailable with `Retry-After`, the err
 `Logger`. `Offload` itself must not block. The request is retained until `work` has run. With it set:
 
 - every `FileSystem` and `File` call runs in `work`: the `If` header's entity-tag lookups, OPTIONS,
-  GET, HEAD, PROPFIND, LOCK and every change; only UNLOCK and requests refused before anything is
-  looked up (a bad prefix, a reserved name, an unknown method) are answered where they arrive;
+  GET, HEAD, PROPFIND, LOCK and every change, and every `LockSystem` call when `LockSystem` is set;
+  only requests refused before anything is looked up (a bad prefix, a reserved name, an unknown
+  method), and UNLOCK with the `Handler`'s own `MemLS`, are answered where they arrive;
 - a change that waits for another's namespace hold goes on through `Offload` once its holds are
   free, and gives them back if it is refused;
 - a streamed PUT body is copied as it arrives and written by one piece of `work` at a time; while
@@ -186,7 +187,16 @@ name overlap:
   mutex guarding them is never held across `FileSystem` calls.
 
 The holds belong to one `Handler`: two `Handler`s serving the same tree, or servers sharing a
-`LockSystem`, do not see each other's.
+`LockSystem`, do not see each other's. A `LOCK` granted on one server is checked by a change on
+another only when that change looks the locks up, so one already past its check finishes, as it would
+had it ended just before the lock.
+
+A `LockSystem` kept on other servers can fail. It implements `LookupErrer`, whose `LookupErr` the
+`Handler` calls in `Lookup`'s place, and wraps `ErrLockSystemUnavailable` in the errors its other
+methods return when it cannot be reached. The `Handler` then answers 503 with `Retry-After` rather
+than serve a change as if nothing were locked: every change, LOCK, a refresh and UNLOCK. GET and
+PROPFIND are still served, `lockdiscovery` showing no locks; the locks of a resource deleted or
+moved while it fails are left to expire, which is told to `Logger`.
 
 With `Principal` set, each lock records the principal that took it, and its token counts as
 submitted only in that principal's requests (RFC 4918, 6.4): from anyone else a change to the

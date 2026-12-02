@@ -68,7 +68,8 @@ h := &webdav.Handler{Prefix: "/dav", FileSystem: dir, Offload: func(work func(er
 `Logger`。`Offload` 自身不得阻塞。`work` 运行前请求一直被 retain。设置后：
 
 - 所有 `FileSystem` 与 `File` 调用都在 `work` 里：`If` 头的实体标签查找、OPTIONS、GET、HEAD、PROPFIND、
-  LOCK 以及所有修改；只有 UNLOCK 和在查找任何东西之前就被拒绝的请求（前缀不符、保留名、未知方法）在原处应答；
+  LOCK 以及所有修改，设置了 `LockSystem` 时还有对它的每个调用；只有在查找任何东西之前就被拒绝的请求（前缀不符、
+  保留名、未知方法），以及使用 `Handler` 自己的 `MemLS` 时的 UNLOCK，在原处应答；
 - 等待其他请求命名空间持有的修改，在持有空出后经 `Offload` 继续；被拒绝时归还持有；
 - 流式 PUT 的请求体到达时复制，每次由一个 `work` 写盘；等待写盘的数据超过 1 MiB 时暂停读取请求体
   （`Context.HoldBody`），磁盘比客户端慢时由磁盘给客户端限速，一次上传最多占约 2 MiB；中途被拒绝则答 503
@@ -153,6 +154,12 @@ infinity 的锁来说，其上级）正在修改时，不会有锁被授予，�
 - 持有按名字建立索引，开销取决于名字的深度而与其他持有无关，保护它的互斥锁从不跨 `FileSystem` 调用持有。
 
 持有属于单个 `Handler`：两个 `Handler` 服务同一棵树，或多台服务器共享一个 `LockSystem` 时，彼此看不到对方的持有。
+一台服务器上授予的 LOCK，只有另一台上的修改查找锁时才会被检查到，因此已经通过检查的修改会完成，如同它恰在加锁前结束。
+
+保存在其他服务器上的 `LockSystem` 可能失败。它实现 `LookupErrer`，`Handler` 用其 `LookupErr` 代替 `Lookup`；
+无法访问时，其他方法返回的错误包裹 `ErrLockSystemUnavailable`。`Handler` 此时应答 503 并带 `Retry-After`，
+而不是当作没有锁来执行修改：所有修改、LOCK、刷新与 UNLOCK 都如此。GET 与 PROPFIND 照常服务，`lockdiscovery`
+不显示锁；失败期间被删除或移走的资源上的锁留待过期，并告知 `Logger`。
 
 设置 `Principal` 后，每个锁记录加锁的主体，它的令牌只在该主体的请求中算作已提交（RFC 4918 6.4）：其他人修改
 被锁资源时返回 423，与没提交令牌一样；其他人 UNLOCK 或刷新这个锁返回 403。`If` 头本身照旧求值，不论是谁发送。

@@ -562,7 +562,6 @@ func TestLocking(t *testing.T) {
 
 func TestCollectionLocks(t *testing.T) {
 	c, _ := setup(t)
-	const exclusive = `<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>`
 	c.expect(201, "MKCOL", "/deep", nil, "")
 	c.expect(201, "MKCOL", "/deep/sub", nil, "")
 	c.expect(201, "PUT", "/deep/sub/f", nil, "x")

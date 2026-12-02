@@ -67,7 +67,11 @@ type Handler struct {
 	// FileSystem is the tree served.
 	FileSystem FileSystem
 	// LockSystem keeps the locks; a MemLS when nil, holding at most
-	// MaxLocks.
+	// MaxLocks. One kept on other servers implements LookupErrer and
+	// wraps ErrLockSystemUnavailable in its errors when it cannot be
+	// reached, which the Handler answers 503 Service Unavailable; with
+	// Offload set, every call to a LockSystem given here is made in work,
+	// UNLOCK's included.
 	LockSystem LockSystem
 	// MaxLocks bounds the locks of the MemLS the Handler makes when
 	// LockSystem is nil: DefaultMaxLocks when zero, and no limit when
@@ -123,9 +127,9 @@ type Handler struct {
 	// gives work back and goes on, in new work, once OnWritable reports
 	// room; GET sends a file with Context.SendFile when it is an *os.File
 	// or wraps one (as Dir's do), and otherwise a piece at a time paced by
-	// the client, the same way. Only UNLOCK, which touches the LockSystem
-	// alone, and requests refused before anything is looked up stay on the
-	// serving goroutine.
+	// the client, the same way. Only requests refused before anything is
+	// looked up, and UNLOCK when LockSystem is nil, as it then touches the
+	// Handler's MemLS alone, stay on the serving goroutine.
 	//
 	// Unset, the work runs on the serving goroutine, as it did before
 	// Offload was added.
@@ -287,7 +291,11 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 				h.status(c, status)
 				return
 			}
-			submitted = h.owned(c, now, submitted)
+			submitted, err := h.owned(c, now, submitted)
+			if err != nil {
+				h.fail(c, err)
+				return
+			}
 			switch c.Request.Method {
 			case stdhttp.MethodPut:
 				h.put(c, name, now, submitted)
@@ -335,7 +343,7 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 			h.unlock(c, name, now)
 		}
 	}
-	if c.Request.Method == "UNLOCK" && !ifTestsETag(c) {
+	if c.Request.Method == "UNLOCK" && !ifTestsETag(c) && h.LockSystem == nil {
 		serve()
 		return
 	}
@@ -379,19 +387,42 @@ func (h *Handler) changes(c *fibhttp.Context, name string) []nsHold {
 
 // owned drops from submitted, when the Handler has a Principal, the tokens
 // of locks another principal took, which this request does not hold.
-func (h *Handler) owned(c *fibhttp.Context, now time.Time, submitted map[string]bool) map[string]bool {
+func (h *Handler) owned(c *fibhttp.Context, now time.Time, submitted map[string]bool) (map[string]bool, error) {
 	if h.Principal == nil || len(submitted) == 0 {
-		return submitted
+		return submitted, nil
 	}
 	who := h.Principal(c)
 	ls := h.locks()
 	for token := range submitted {
-		if l, err := ls.Get(now, token); err != nil || l.Principal != who {
+		l, err := ls.Get(now, token)
+		if errors.Is(err, ErrLockSystemUnavailable) {
+			return nil, err
+		}
+		if err != nil || l.Principal != who {
 			delete(submitted, token)
 		}
 	}
-	return submitted
+	return submitted, nil
 }
+
+// lookup returns the locks that cover name, as LockSystem.Lookup does, and
+// an error wrapping ErrLockSystemUnavailable when a LookupErrer fails.
+func (h *Handler) lookup(now time.Time, name string, deep bool) ([]Lock, error) {
+	ls := h.locks()
+	le, ok := ls.(LookupErrer)
+	if !ok {
+		return ls.Lookup(now, name, deep), nil
+	}
+	locks, err := le.LookupErr(now, name, deep)
+	if err != nil && !errors.Is(err, ErrLockSystemUnavailable) {
+		err = fmt.Errorf("%w: %w", ErrLockSystemUnavailable, err)
+	}
+	return locks, err
+}
+
+// unavailable is what confirmLocks returns when the LockSystem could not be
+// asked, which locked answers 503.
+var unavailable = &Lock{}
 
 // principal is who sends the request, "" when the Handler has no Principal.
 func (h *Handler) principal(c *fibhttp.Context) string {
@@ -407,6 +438,12 @@ func (h *Handler) status(c *fibhttp.Context, status int) {
 }
 
 func (h *Handler) respond(c *fibhttp.Context, status int, header stdhttp.Header, body []byte) {
+	if status == stdhttp.StatusServiceUnavailable && header.Get("Retry-After") == "" {
+		if header == nil {
+			header = stdhttp.Header{}
+		}
+		header.Set("Retry-After", "5")
+	}
 	if body == nil && status >= 400 {
 		body = []byte(stdhttp.StatusText(status) + "\n")
 		if header == nil {
@@ -446,6 +483,8 @@ func errStatus(err error) int {
 		return stdhttp.StatusRequestEntityTooLarge
 	case errors.Is(err, errBadXML):
 		return stdhttp.StatusBadRequest
+	case errors.Is(err, ErrLockSystemUnavailable):
+		return stdhttp.StatusServiceUnavailable
 	}
 	return stdhttp.StatusInternalServerError
 }
@@ -482,6 +521,7 @@ func (h *Handler) checkIf(c *fibhttp.Context, name string, now time.Time) (map[s
 	ctx := c.Context()
 	submitted := map[string]bool{}
 	holds := false
+	var lerr error
 	for _, list := range lists {
 		for _, cond := range list.conditions {
 			if cond.token != "" && !cond.not {
@@ -499,7 +539,13 @@ func (h *Handler) checkIf(c *fibhttp.Context, name string, now time.Time) (map[s
 			}
 			target = n
 		}
-		holds = h.listHolds(ctx, now, target, list)
+		holds, lerr = h.listHolds(ctx, now, target, list)
+		if lerr != nil {
+			if h.Logger != nil {
+				h.Logger(c, lerr)
+			}
+			return nil, stdhttp.StatusServiceUnavailable
+		}
 	}
 	if !holds {
 		return nil, stdhttp.StatusPreconditionFailed
@@ -507,7 +553,7 @@ func (h *Handler) checkIf(c *fibhttp.Context, name string, now time.Time) (map[s
 	return submitted, 0
 }
 
-func (h *Handler) listHolds(ctx context.Context, now time.Time, name string, list ifList) bool {
+func (h *Handler) listHolds(ctx context.Context, now time.Time, name string, list ifList) (bool, error) {
 	var locks []Lock
 	looked := false
 	etag, tagged := "", false
@@ -515,7 +561,11 @@ func (h *Handler) listHolds(ctx context.Context, now time.Time, name string, lis
 		var ok bool
 		if cond.token != "" {
 			if !looked {
-				locks, looked = h.locks().Lookup(now, name, false), true
+				var err error
+				if locks, err = h.lookup(now, name, false); err != nil {
+					return false, err
+				}
+				looked = true
 			}
 			for _, l := range locks {
 				if l.Token == cond.token {
@@ -533,10 +583,10 @@ func (h *Handler) listHolds(ctx context.Context, now time.Time, name string, lis
 			ok = etag != "" && strings.TrimPrefix(cond.etag, "W/") == etag
 		}
 		if ok == cond.not {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // lockCheck is a resource a request changes: deep for a whole subtree, and
@@ -551,11 +601,15 @@ type lockCheck struct {
 // confirmLocks returns the first lock the request must hold the token of
 // but did not submit, or nil when it may go ahead.
 func (h *Handler) confirmLocks(now time.Time, submitted map[string]bool, checks ...lockCheck) *Lock {
-	ls := h.locks()
 	for _, check := range checks {
-		locks := ls.Lookup(now, check.name, check.deep)
-		if check.member && check.name != "/" {
-			locks = append(locks, ls.Lookup(now, parentName(check.name), false)...)
+		locks, err := h.lookup(now, check.name, check.deep)
+		if err == nil && check.member && check.name != "/" {
+			var more []Lock
+			more, err = h.lookup(now, parentName(check.name), false)
+			locks = append(locks, more...)
+		}
+		if err != nil {
+			return unavailable
 		}
 		for i := range locks {
 			if !submitted[locks[i].Token] {
@@ -566,8 +620,13 @@ func (h *Handler) confirmLocks(now time.Time, submitted map[string]bool, checks 
 	return nil
 }
 
-// locked answers 423 Locked for a lock whose token was not submitted.
+// locked answers 423 Locked for a lock whose token was not submitted, and
+// 503 when the LockSystem could not be asked.
 func (h *Handler) locked(c *fibhttp.Context, l *Lock) {
+	if l == unavailable {
+		h.fail(c, ErrLockSystemUnavailable)
+		return
+	}
 	var b bytes.Buffer
 	b.WriteString(xmlHead + `<D:error xmlns:D="DAV:"><D:lock-token-submitted><D:href>`)
 	escapeAttr(&b, h.href(l.Root, false))
@@ -577,12 +636,19 @@ func (h *Handler) locked(c *fibhttp.Context, l *Lock) {
 
 // dropLocks removes the locks rooted at name or below it, which a resource
 // deleted or moved away takes with it.
-func (h *Handler) dropLocks(now time.Time, name string) {
-	ls := h.locks()
-	for _, l := range ls.Lookup(now, name, true) {
+// A LockSystem that cannot be asked keeps them until they expire, which is
+// told to Logger.
+func (h *Handler) dropLocks(c *fibhttp.Context, now time.Time, name string) {
+	locks, err := h.lookup(now, name, true)
+	for _, l := range locks {
 		if l.Root == name || isBelow(l.Root, name) {
-			_ = ls.Unlock(now, l.Token)
+			if uerr := h.locks().Unlock(now, l.Token); err == nil && errors.Is(uerr, ErrLockSystemUnavailable) {
+				err = uerr
+			}
 		}
+	}
+	if err != nil && h.Logger != nil {
+		h.Logger(c, fmt.Errorf("webdav: locks under %s left to expire: %w", name, err))
 	}
 }
 
@@ -946,7 +1012,7 @@ func (h *Handler) delete(c *fibhttp.Context, name string, now time.Time, submitt
 		h.fail(c, err)
 		return
 	}
-	h.dropLocks(now, name)
+	h.dropLocks(c, now, name)
 	h.status(c, stdhttp.StatusNoContent)
 }
 
@@ -1037,7 +1103,7 @@ func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submi
 	if move {
 		err = h.replace(ctx, name, dst, dstInfo)
 		if err == nil {
-			h.dropLocks(now, name)
+			h.dropLocks(c, now, name)
 		}
 	} else {
 		tmp := tempName(parentName(dst))
@@ -1054,7 +1120,7 @@ func (h *Handler) copyMove(c *fibhttp.Context, name string, now time.Time, submi
 		return
 	}
 	if exists {
-		h.dropLocks(now, dst)
+		h.dropLocks(c, now, dst)
 	}
 	if exists {
 		h.status(c, stdhttp.StatusNoContent)
@@ -1159,13 +1225,21 @@ func (h *Handler) unlock(c *fibhttp.Context, name string, now time.Time) {
 	}
 	token := v[1 : len(v)-1]
 	ls := h.locks()
-	for _, l := range ls.Lookup(now, name, false) {
+	locks, err := h.lookup(now, name, false)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	for _, l := range locks {
 		if l.Token == token {
 			if h.Principal != nil && l.Principal != h.Principal(c) {
 				h.status(c, stdhttp.StatusForbidden)
 				return
 			}
-			if err := ls.Unlock(now, token); err != nil {
+			if err := ls.Unlock(now, token); errors.Is(err, ErrLockSystemUnavailable) {
+				h.fail(c, err)
+				return
+			} else if err != nil {
 				break
 			}
 			h.status(c, stdhttp.StatusNoContent)
@@ -1223,14 +1297,22 @@ func (h *Handler) lock(c *fibhttp.Context, name string, now time.Time, submitted
 		ls := h.locks()
 		if len(bytes.TrimSpace(body)) == 0 {
 			// A refresh, of the lock whose token the If header submits.
-			for _, l := range ls.Lookup(now, name, false) {
+			locks, err := h.lookup(now, name, false)
+			if err != nil {
+				h.fail(c, err)
+				return
+			}
+			for _, l := range locks {
 				if submitted[l.Token] {
 					if h.Principal != nil && l.Principal != h.Principal(c) {
 						h.status(c, stdhttp.StatusForbidden)
 						return
 					}
 					refreshed, err := ls.Refresh(now, l.Token, duration)
-					if err != nil {
+					if errors.Is(err, ErrLockSystemUnavailable) {
+						h.fail(c, err)
+						return
+					} else if err != nil {
 						break
 					}
 					h.respondXML(c, stdhttp.StatusOK, nil, h.lockBody(now, refreshed))

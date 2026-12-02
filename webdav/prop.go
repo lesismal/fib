@@ -106,7 +106,9 @@ func (h *Handler) liveProp(now time.Time, name string, info os.FileInfo, local s
 	case "supportedlock":
 		b.WriteString(supportedLock)
 	case "lockdiscovery":
-		locks := h.locks().Lookup(now, name, false)
+		// A LockSystem that cannot be asked shows no locks here; a change
+		// it guards is answered 503.
+		locks, _ := h.lookup(now, name, false)
 		sort.Slice(locks, func(i, j int) bool { return locks[i].Token < locks[j].Token })
 		for _, l := range locks {
 			h.activeLock(&b, now, l)

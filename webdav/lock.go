@@ -22,6 +22,11 @@ var (
 	// LockSystem holds as many as it may; the Handler answers it with 503
 	// Service Unavailable.
 	ErrTooManyLocks = errors.New("webdav: too many locks")
+	// ErrLockSystemUnavailable is a LockSystem that cannot answer now, one
+	// kept on another server that cannot be reached; the Handler answers
+	// it with 503 Service Unavailable. A LockSystem wraps it in the errors
+	// it returns for that.
+	ErrLockSystemUnavailable = errors.New("webdav: lock system unavailable")
 )
 
 // LockDetails describes a write lock.
@@ -77,6 +82,15 @@ type LockSystem interface {
 	Lookup(now time.Time, name string, deep bool) []Lock
 	// Get returns the live lock whose token is token, or ErrNoSuchLock.
 	Get(now time.Time, token string) (Lock, error)
+}
+
+// LookupErrer is implemented by a LockSystem whose lookups can fail, as one
+// kept on other servers does. The Handler calls LookupErr in Lookup's
+// place, and answers a request whose lookup failed 503 Service Unavailable
+// rather than take it for one under no lock. An error it returns counts as
+// ErrLockSystemUnavailable.
+type LookupErrer interface {
+	LookupErr(now time.Time, name string, deep bool) ([]Lock, error)
 }
 
 // MemLS is a LockSystem held in memory. Its locks are indexed by the path of
