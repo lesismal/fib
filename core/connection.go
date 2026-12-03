@@ -737,28 +737,88 @@ func (c *Connection) consumeLocked(n int) {
 // leaves a single item for the socket and allocates nothing once that buffer
 // has grown. Callers hold c.mu.
 func (c *Connection) queueLocked(first, second []byte) {
-	if n := len(c.sends); n > 0 {
-		tail := &c.sends[n-1]
-		// Merging is only safe while the socket has taken nothing from the
-		// item: appending may move the array, and re-pointing an item a write
-		// has already consumed part of would disturb that write. It also has
-		// to fit: growing past the buffer's capacity would move the round's
-		// replies up a size class each time a message is added to them, so
-		// each round would leave behind a chain of ever larger buffers nothing
-		// that round asks for again. Starting a new item instead keeps every
-		// buffer at the size a round is served from, and writev still hands
-		// the whole round to the socket in one call.
-		if tail.pooled && tail.offset == 0 &&
-			len(tail.data)+len(first)+len(second) <= cap(tail.data) {
-			tail.data = append(append(tail.data, first...), second...)
-			return
-		}
+	if c.mergeLocked(first, second) {
+		return
 	}
 	// A chunk larger than the pooled size grows through the pool as well, so
 	// that even an outsized message comes from a class rather than from a
 	// fresh allocation append would have had to make.
 	data := bufferpool.Join(c.engine.acquireSendBuffer(), first, second)
 	c.pushLocked(sendItem{data: data, pooled: true})
+}
+
+// mergeLocked appends the parts to the trailing item's buffer, and reports
+// whether it could. Callers hold c.mu.
+func (c *Connection) mergeLocked(first, second []byte) bool {
+	n := len(c.sends)
+	if n == 0 {
+		return false
+	}
+	tail := &c.sends[n-1]
+	// Merging is only safe while the socket has taken nothing from the item:
+	// appending may move the array, and re-pointing an item a write has
+	// already consumed part of would disturb that write. It also has to fit:
+	// growing past the buffer's capacity would move the round's replies up a
+	// size class each time a message is added to them, so each round would
+	// leave behind a chain of ever larger buffers nothing that round asks for
+	// again. Starting a new item instead keeps every buffer at the size a
+	// round is served from, and writev still hands the whole round to the
+	// socket in one call.
+	if tail.pooled && tail.offset == 0 &&
+		len(tail.data)+len(first)+len(second) <= cap(tail.data) {
+		tail.data = append(append(tail.data, first...), second...)
+		return true
+	}
+	return false
+}
+
+// queueHeadLocked copies first, the head of a parts send whose other part
+// is queued right behind it as an item of its own, into the send queue. It
+// merges into the trailing item's buffer as any send does; otherwise it gets
+// a buffer of its own size rather than a round's, since with the other part
+// behind it nothing can merge into that buffer any more. A frame header
+// before an HTTP/2 body above the copy threshold took a round's buffer of
+// its own for its few bytes, so that a connection whose socket fell behind
+// held one for each such response. Callers hold c.mu.
+func (c *Connection) queueHeadLocked(first []byte) {
+	if c.mergeLocked(first, nil) {
+		return
+	}
+	data := append(bufferpool.Get(len(first))[:0], first...)
+	c.pushLocked(sendItem{data: data, pooled: true})
+}
+
+// compactSendsLocked moves what is left to send of each pooled item nothing
+// can merge into any more, when that fills less than half of the item's
+// buffer, into a buffer its own size, and gives the larger one back. It runs
+// when the socket stops taking the queue: each read round that answers while
+// the socket is behind starts an item of its own, since the trailing one has
+// been partly written or ended with a part the caller shares, so that a
+// connection whose peer reads slowly held a round's buffer for every round's
+// few replies, several times what it had to send. The trailing item stays
+// as it is while a later round may still merge into it, and nothing moves
+// while a write is in flight, which may still be reading the buffers. The
+// copy is made only on that path, at most once for each item unless the
+// socket takes part of it, and only of what it saves at least as much as.
+// Callers hold c.mu.
+func (c *Connection) compactSendsLocked() {
+	if c.writeBusyLocked() {
+		return
+	}
+	last := len(c.sends) - 1
+	for i := c.sendHead; i <= last; i++ {
+		item := &c.sends[i]
+		if !item.pooled || item.record != 0 || item.file != nil || i == last && item.offset == 0 {
+			continue
+		}
+		left := item.data[item.offset:]
+		if len(left) == 0 || bufferpool.Align(len(left)) >= cap(item.data) {
+			continue
+		}
+		data := append(bufferpool.Get(len(left))[:0], left...)
+		c.engine.releaseSendBuffer(item.data)
+		item.data, item.offset = data, 0
+	}
 }
 
 // queueCorkedLocked is how a corked connection takes a send, which is how a
@@ -795,12 +855,16 @@ func (c *Connection) queueCorkedSharedLocked(first, second []byte) {
 // connection does not own it and nothing here writes into it. Callers hold
 // c.mu.
 func (c *Connection) queueSharedPartsLocked(first, second []byte) {
+	if len(second) == 0 {
+		if len(first) > 0 {
+			c.queueLocked(first, nil)
+		}
+		return
+	}
 	if len(first) > 0 {
-		c.queueLocked(first, nil)
+		c.queueHeadLocked(first)
 	}
-	if len(second) > 0 {
-		c.queueOwnedLocked(second)
-	}
+	c.queueOwnedLocked(second)
 }
 
 // queueOwnedPartsLocked queues what a parts send that hands second over did
@@ -808,14 +872,17 @@ func (c *Connection) queueSharedPartsLocked(first, second []byte) {
 // second, from offset on, as an item that keeps the whole buffer, so that
 // it goes back to the pool as it was taken from it. Callers hold c.mu.
 func (c *Connection) queueOwnedPartsLocked(first, second []byte, offset int) {
-	if len(first) > 0 {
-		c.queueLocked(first, nil)
-	}
-	if offset < len(second) {
-		c.pushLocked(sendItem{data: second, offset: offset, owned: true})
-	} else {
+	if offset >= len(second) {
+		if len(first) > 0 {
+			c.queueLocked(first, nil)
+		}
 		bufferpool.Put(second)
+		return
 	}
+	if len(first) > 0 {
+		c.queueHeadLocked(first)
+	}
+	c.pushLocked(sendItem{data: second, offset: offset, owned: true})
 }
 
 // foldCorkedLocked counts in pendingBytes what queueCorkedLocked queued
@@ -2362,9 +2429,11 @@ func (c *Connection) flushLocked() error {
 			if n < attempted {
 				// A short write means the socket send buffer is full, so
 				// retrying now would only earn an EAGAIN. Wait for the socket
-				// to become writable again.
+				// to become writable again; what is left waits, in buffers
+				// its own size.
 				c.flushing = false
 				c.chargeLocked()
+				c.compactSendsLocked()
 				armErr := c.awaitWritableLocked()
 				refresh := c.settlePauseLocked(false)
 				if traceOn.Load() {
@@ -2394,6 +2463,7 @@ func (c *Connection) flushLocked() error {
 		c.flushing = false
 		if sys.IsWouldBlock(err) {
 			c.chargeLocked()
+			c.compactSendsLocked()
 			armErr := c.awaitWritableLocked()
 			refresh := c.settlePauseLocked(false)
 			c.traceLocked("flush wouldblock armErr=%v", armErr)

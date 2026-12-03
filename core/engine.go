@@ -272,6 +272,16 @@ func (e *Engine) noteUnixPath(network, path string, binding int) {
 // because each class retains idle buffers of its own. Resident peak did not
 // move for any of them, so the bound that matters is the backlog the watermark
 // and MaxPendingBytes admit, not the shape of the buffers underneath it.
+//
+// What a buffer is taken at is still a round's; what changes shape is what
+// waits once nothing can merge into it. The head of a parts send with its
+// other part behind it gets a buffer its own size (queueHeadLocked), and when
+// the socket stops taking the queue, the items behind the trailing one move
+// into buffers their own size (compactSendsLocked). Under HTTP/2 with many
+// streams to a peer that reads slowly, each connection held a round's buffer
+// for every read round's few replies, and one for each frame header before a
+// shared body: at 4096 connections of h2load -m 32 with JSON bodies of 0.3 to
+// 15KB, 700MB of buffers held about a sixth of that in bytes to send.
 func (e *Engine) acquireSendBuffer() []byte {
 	return bufferpool.Get(e.sendBufferSize)[:0]
 }
