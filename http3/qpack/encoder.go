@@ -172,6 +172,13 @@ func (e *Encoder) mayBlock(streamID uint64) bool {
 	return blocking < e.peerBlocked
 }
 
+// NoTable reports whether the section's encoder has no dynamic table, so
+// that Append encodes every field as AppendField does, and a field line
+// AppendField encoded once may be appended in its place.
+func (s *Section) NoTable() bool {
+	return s.e == nil || s.e.t.capacity == 0
+}
+
 // Append appends one field line, as AppendField does, referring to the
 // table where it can.
 func (s *Section) Append(dst []byte, name, value string, neverIndex bool) []byte {

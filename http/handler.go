@@ -1968,6 +1968,7 @@ func (h *ServerHandler) idleForShutdown(parser *Parser) bool {
 func (c *Context) sendResponse(response Response, contentType string, closeConnection bool, copied []byte) error {
 	framing, body, trailer := responseFraming(c.Request, response, closeConnection)
 	framing.contentType = contentType
+	framing.noDate = c.noDefaultDate()
 	// A body that is a buffer of this call's from the pool, copied for a
 	// *Copy call or handed over by WriteResponseOwned, and larger than a
 	// small reply, goes to the connection with SendPartsOwned, which sends it

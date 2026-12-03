@@ -51,6 +51,7 @@
 | uTP | `bittorrent/utp` | 否 | 否 | 对比 libutp 的吞吐和每包分配 |
 | SOCKS 中继 | `socks` | 否 | 否 | 中继吞吐和每连接分配 |
 | 发送队列缓冲按待发数据定大小（`queueHeadLocked`、`compactSendsLocked`） | `core` | 否 | 否 | 多流 HTTP/2（HttpArena json-h2c、static-h2）和 HTTP/1 pipelining 的吞吐，对比只用轮次大小的缓冲，以及每次写不动时那次复制的开销；4096 连接下的 RSS，对比 fit 在 json-h2c 上的 6.3G（2026-12-03）；归还的轮次缓冲有多少留在池的储备里 |
+| HTTP/2、HTTP/3 默认 `Date`（`internal/httpdate`、`Config.DisableDefaultDate`、`http3.Config.DisableDefaultDate`） | `http`、`http3`、`internal/httpdate` | 否 | 否 | HttpArena baseline-h3 及 HTTP/2 各项，默认带 `date` 对比 `DisableDefaultDate`（2026-12-04 之前 fib 在 HTTP/2、HTTP/3 上不发；与 akio 同轮 A/B，在客户端受限的 h2load 下该字段约占 baseline-h3 的 3%）；每秒一次的 QPACK 字段行缓存对比每个响应编码一次；HPACK 每秒把新 date 插入已满动态表的开销 |
 | 读缓冲起始大小（`Config.ReadBufferStartSize`、`readShrinkRounds`） | `core` | 否 | 否 | 增长与收缩统计的每轮开销（2026-12-02 起，什么也没读到的一轮不再计为小轮），以及高并发下每个空闲连接的内存，对比固定的 `ReadBufferSize` |
 | 转发节流（`Relay`、`HoldReadsFor`） | `core` | 部分（2026-11-29，在基准测试主机上通过 fit 的 L4 和 WebSocket 代理测量，见 fit 的 `bench/results/relay-2026-11-29.md`） | 否 | fib 自己的基准：目标低于和超过水位时每次读的 `Forward` 开销，对比手写的配对；splice 转发（`RelayConfig.Splice`）对比用户态转发 |
 | 文件监视 | `filewatch` | 是（`BenchmarkWatchWatched`） | 是（047fd40） | — |

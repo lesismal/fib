@@ -44,10 +44,14 @@ func (rs *requestStream) BeginResponse(req *stdhttp.Request, status int, header 
 	if err != nil {
 		return err
 	}
+	date := rs.defaultDate(header)
 	if max, limited := rs.fieldLimit(); limited {
 		size := uint64(statusSize) + weight
 		if n := declaredLength(header); n >= 0 && status != stdhttp.StatusNoContent && status != stdhttp.StatusNotModified {
 			size += lengthSize(n)
+		}
+		if date {
+			size += dateSize
 		}
 		if size > max {
 			return errFieldSectionTooLarge
@@ -70,6 +74,9 @@ func (rs *requestStream) BeginResponse(req *stdhttp.Request, status int, header 
 	block = sec.Append(block, ":status", string(strconv.AppendInt(digits[:0], int64(status), 10)), false)
 	if n := declaredLength(header); n >= 0 && status != stdhttp.StatusNoContent && status != stdhttp.StatusNotModified {
 		block = sec.Append(block, "content-length", string(strconv.AppendInt(digits[:0], n, 10)), false)
+	}
+	if date {
+		block = appendDate(&sec, block)
 	}
 	block = appendHeaderList(&sec, block, header, isContentLength, &list)
 	block = sec.End(block)

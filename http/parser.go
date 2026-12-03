@@ -232,6 +232,21 @@ type Config struct {
 	// chose "h2" is treated this way in any case. It has no effect when
 	// DisableHTTP2 is set.
 	HTTP2Only bool
+	// DisableDefaultDate stops the server adding a Date field to responses
+	// whose handler set none, on HTTP/1 and HTTP/2 alike; package http3's
+	// Config has the same option for HTTP/3. By default every final
+	// response carries one, as RFC 9110 section 6.6.1 asks of an origin
+	// server with a clock, and as net/http, fasthttp and hyper send: the
+	// value is formatted once a second, not once a response, and costs a
+	// response 37 bytes on HTTP/1, and on HTTP/2 an index of a byte or two
+	// once HPACK has it in its table, from the second response of each
+	// second on (24 bytes for the first). A Date the handler sets is sent in
+	// any case, and never doubled. Turn it off, as fasthttp's
+	// Server.NoDefaultDate and hyper's auto_date_header(false) do, behind a
+	// proxy or cache that adds its own, or where those bytes matter more
+	// than the field. Interim (1xx) responses and the 200 that opens a
+	// tunnel carry none either way.
+	DisableDefaultDate bool
 	// MaxConcurrentStreams is how many requests an HTTP/2 client may have
 	// open on one connection. Zero means DefaultMaxConcurrentStreams.
 	MaxConcurrentStreams uint32

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/lesismal/fib/bufferpool"
+	"github.com/lesismal/fib/internal/httpdate"
 )
 
 // A response written through Context's ResponseWriter methods streams on
@@ -64,6 +65,7 @@ func (st *h2ServerStream) beginResponse(req *stdhttp.Request, status int, header
 		return err
 	}
 	sc := st.sc
+	date := sc.defaultDate(header)
 	sc.lock()
 	defer sc.unlock()
 	if sc.closed || st.reset {
@@ -74,6 +76,9 @@ func (st *h2ServerStream) beginResponse(req *stdhttp.Request, status int, header
 	}
 	if sc.limitsHeaderListLocked() {
 		size := h2FieldSize(":status", "200") + h2HeaderSize(header)
+		if date {
+			size += h2DateSize
+		}
 		if n := declaredLength(header); n >= 0 && statusHasBody(status) {
 			size += h2FieldSize("content-length", sc.lengthLocked(n))
 		}
@@ -88,6 +93,9 @@ func (st *h2ServerStream) beginResponse(req *stdhttp.Request, status int, header
 	block = sc.enc.AppendField(block, ":status", h2Status(status), false)
 	if n := declaredLength(header); n >= 0 && statusHasBody(status) {
 		block = sc.enc.AppendField(block, "content-length", sc.lengthLocked(n), false)
+	}
+	if date {
+		block = sc.enc.AppendField(block, "date", httpdate.Now(), false)
 	}
 	block = sc.appendHeaderLocked(block, header)
 	out := bufferpool.Get(len(block) + h2FrameHeaderLen*(1+len(block)/sc.peerMaxFrame))[:0]

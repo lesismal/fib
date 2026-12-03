@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	fib "github.com/lesismal/fib"
 	"github.com/lesismal/fib/bufferpool"
+	"github.com/lesismal/fib/internal/httpdate"
 	"github.com/lesismal/fib/internal/outputwait"
 )
 
@@ -915,7 +915,7 @@ func (c *Context) commit(final bool) error {
 	}
 	w := c.w
 	req := c.Request
-	head := responseHead{status: w.status, header: w.sent, contentLength: -1}
+	head := responseHead{status: w.status, header: w.sent, contentLength: -1, noDate: c.noDefaultDate()}
 	head.close = c.Request.Close || headerHasToken(w.sent, "Connection", "close") || c.draining() || c.bodyFailed() ||
 		final && c.bodyCutShort()
 	http11 := req.ProtoAtLeast(1, 1)
@@ -1293,11 +1293,14 @@ type responseHead struct {
 	// contentType, when it is not empty, is a Content-Type field header
 	// does not hold.
 	contentType string
+	// noDate leaves out the Date the head otherwise gets when the header
+	// has none: Config.DisableDefaultDate.
+	noDate bool
 }
 
 // appendResponseHead appends the status line and header of an HTTP/1
 // response to req. The framing fields it sets itself replace any the header
-// holds, and a Date is added unless the header has one.
+// holds, and a Date is added unless the header has one or head.noDate is set.
 func appendResponseHead(out []byte, req *stdhttp.Request, head responseHead) ([]byte, error) {
 	if head.status < 100 || head.status > 999 {
 		return nil, fmt.Errorf("http: invalid status code %d", head.status)
@@ -1323,7 +1326,7 @@ func appendResponseHead(out []byte, req *stdhttp.Request, head responseHead) ([]
 	out = append(out, ' ')
 	out = append(out, statusText...)
 	out = append(out, crlf...)
-	if _, ok := head.header["Date"]; !ok && !blockHasField(head.block, "Date") {
+	if !head.noDate && !hasDate(head.header) && !blockHasField(head.block, "Date") {
 		out = appendDate(out)
 	}
 	if head.contentLength >= 0 {
@@ -1397,79 +1400,26 @@ func blockHasField(block []byte, name string) bool {
 	return false
 }
 
-// cachedDate is the Date header value for one second, formatted once.
-type cachedDate struct{ value []byte }
-
-func newCachedDate(now time.Time) *cachedDate {
-	return &cachedDate{value: now.UTC().AppendFormat(nil, stdhttp.TimeFormat)}
-}
-
-// The Date every response carries comes from a clock of its own: a timer
-// that fires at each second boundary and formats the new second into
-// dateClock, so that a response reads the value rather than the time. Reading
-// the time for every response cost more than the rest of its head together.
-// Nothing waits on the clock between ticks: each tick arms the next.
-//
-// The clock runs only while responses are being written. dateUsed records
-// that one was written since the clock last ticked, and a clock that ticks
-// twice without one, which dateIdle counts, stops, clearing dateClock; the
-// next response starts it again, and until it has, formats the time it reads
-// itself.
-var (
-	dateClock   atomic.Pointer[cachedDate]
-	dateRunning atomic.Bool
-	dateUsed    atomic.Bool
-	dateIdle    atomic.Int32
-)
-
 // appendDate appends a Date header for now, which RFC 9110 section 6.6.1 asks
-// an origin server with a clock to send.
+// an origin server with a clock to send, from the value package httpdate
+// formats once a second.
 func appendDate(out []byte) []byte {
-	date := dateClock.Load()
-	if date == nil {
-		date = startDateClock()
-	}
-	// A store only when the flag changes, since every response on every
-	// core passes here and the line it sits on is shared.
-	if !dateUsed.Load() {
-		dateUsed.Store(true)
-	}
 	out = append(out, "Date: "...)
-	out = append(out, date.value...)
+	out = append(out, httpdate.Now()...)
 	return append(out, crlf...)
 }
 
-// startDateClock starts the clock if it is not running, and returns the date
-// for now.
-func startDateClock() *cachedDate {
-	now := time.Now()
-	date := newCachedDate(now)
-	if dateRunning.CompareAndSwap(false, true) {
-		dateIdle.Store(0)
-		dateClock.Store(date)
-		time.AfterFunc(untilNextSecond(now), tickDateClock)
-	}
-	return date
+// noDefaultDate reports whether the server this HTTP/1 request arrived on
+// was told not to add a Date: Config.DisableDefaultDate.
+func (c *Context) noDefaultDate() bool {
+	return c.server != nil && c.server.config.DisableDefaultDate
 }
 
-// tickDateClock moves the clock on to the second that has just begun, and
-// arms the next tick, or stops the clock once it has gone unused.
-func tickDateClock() {
-	if dateUsed.Swap(false) {
-		dateIdle.Store(0)
-	} else if dateIdle.Add(1) >= 2 {
-		dateClock.Store(nil)
-		dateRunning.Store(false)
-		return
-	}
-	now := time.Now()
-	dateClock.Store(newCachedDate(now))
-	time.AfterFunc(untilNextSecond(now), tickDateClock)
-}
-
-// untilNextSecond is how long after now the next second begins.
-func untilNextSecond(now time.Time) time.Duration {
-	return time.Second - time.Duration(now.Nanosecond())
+// hasDate reports whether header holds a Date of the handler's, which a
+// response then carries in place of the server's.
+func hasDate(header stdhttp.Header) bool {
+	_, ok := header["Date"]
+	return ok
 }
 
 var (

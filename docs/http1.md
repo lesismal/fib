@@ -24,7 +24,7 @@ usage, see the [HTTP section of the Go guide](guide.zh-CN.md#http-子-package)
 | Bodiless responses | HEAD (length of the GET kept), 204 and 1xx without `Content-Length`, 304 only with the handler's own `Content-Length` | HEAD, 204, 304 read no body |
 | Validation | 400 for a missing or repeated `Host` in HTTP/1.1, for `Transfer-Encoding` in HTTP/1.0 and for malformed messages; 501 for a transfer coding it does not decode (`compress`, `br`, or more than one besides chunked); 417 for unknown expectations; 413/431 for limits | Malformed responses, transfer codings the client does not decode and short bodies fail the request |
 | Framing conflicts | `Content-Length` together with chunked: read as chunked, connection closed after the response | — |
-| Headers | `Date` added unless the handler set one; the framing headers the server writes replace the handler's | — |
+| Headers | `Date` added unless the handler set one, as on HTTP/2 and HTTP/3 (`Config.DisableDefaultDate` turns it off); the framing headers the server writes replace the handler's | — |
 
 ### TLS 0-RTT
 

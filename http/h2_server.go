@@ -23,6 +23,7 @@ import (
 	fib "github.com/lesismal/fib"
 	"github.com/lesismal/fib/bufferpool"
 	"github.com/lesismal/fib/hpack"
+	"github.com/lesismal/fib/internal/httpdate"
 	"github.com/lesismal/fib/internal/outputwait"
 	"github.com/lesismal/fib/sidepool"
 	"github.com/lesismal/fib/taskpool"
@@ -1993,8 +1994,10 @@ func (st *h2ServerStream) respond(req *stdhttp.Request, response Response, owned
 		bufferpool.Put(owned)
 		return err
 	}
+	sc := st.sc
 	r := h2Answer{st: st, status: status, header: response.Header, body: response.Body, owned: owned, close: response.Close}
 	r.bodyAllowed = status != stdhttp.StatusNoContent && status != stdhttp.StatusNotModified
+	r.date = sc.defaultDate(response.Header)
 	if r.bodyAllowed {
 		r.length = responseLength(req, response)
 	}
@@ -2004,7 +2007,6 @@ func (st *h2ServerStream) respond(req *stdhttp.Request, response Response, owned
 		r.trailer = h2Trailer(response.Trailer)
 		r.within = st.block.BodyWithin(r.body)
 	}
-	sc := st.sc
 	if !sc.mu.TryLock() {
 		if r.fits(sc.peerMaxHeaderList.Load()) {
 			sc.postAnswer(&r)
@@ -2024,7 +2026,8 @@ func (st *h2ServerStream) respond(req *stdhttp.Request, response Response, owned
 // pooled, while it waits in the connection's answers; see postAnswer. header
 // is the caller's header, or nil once fields holds what is sent of it, by
 // name and value in turn. within says body is the request's own; see
-// StreamRequest.BodyWithin.
+// StreamRequest.BodyWithin. date says the server adds a Date; see
+// defaultDate.
 type h2Answer struct {
 	st          *h2ServerStream
 	next        *h2Answer
@@ -2032,6 +2035,7 @@ type h2Answer struct {
 	bodyAllowed bool
 	close       bool
 	within      bool
+	date        bool
 	length      int64
 	header      stdhttp.Header
 	fields      []string
@@ -2167,6 +2171,9 @@ func (sc *h2ServerConn) answerLocked(r *h2Answer) error {
 	if r.bodyAllowed {
 		block = sc.enc.AppendField(block, "content-length", sc.lengthLocked(r.length), false)
 	}
+	if r.date {
+		block = sc.enc.AppendField(block, "date", httpdate.Now(), false)
+	}
 	if r.header != nil {
 		block = sc.appendHeaderLocked(block, r.header)
 	} else {
@@ -2258,6 +2265,19 @@ func (sc *h2ServerConn) keepHeaderBlockLocked(block []byte) {
 		sc.headerBlock = nil
 	}
 }
+
+// defaultDate reports whether a response with header gets a Date of the
+// server's: unless the handler set one, or Config.DisableDefaultDate is set.
+// The value is package httpdate's, formatted once a second; HPACK indexes it,
+// so that the responses after the first of each second carry it as an index
+// of a byte or two.
+func (sc *h2ServerConn) defaultDate(header stdhttp.Header) bool {
+	return !sc.handler.config.DisableDefaultDate && !hasDate(header)
+}
+
+// h2DateSize is the size of the date field as SETTINGS_MAX_HEADER_LIST_SIZE
+// measures it.
+const h2DateSize = int64(len("date")+httpdate.Len) + 32
 
 // lengthLocked is n as the content-length value the encoder is given, the
 // same string as last time when the length is too.
@@ -2364,6 +2384,9 @@ func (r *h2Answer) fits(limit int64) bool {
 	if r.bodyAllowed {
 		var digits [20]byte
 		size += int64(len("content-length")+len(strconv.AppendInt(digits[:0], r.length, 10))) + 32
+	}
+	if r.date {
+		size += h2DateSize
 	}
 	return size <= limit && h2HeaderSize(r.trailer) <= limit
 }

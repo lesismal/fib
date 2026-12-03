@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/lesismal/fib/bufferpool"
 	fibhttp "github.com/lesismal/fib/http"
 	"github.com/lesismal/fib/http3/qpack"
+	"github.com/lesismal/fib/internal/httpdate"
 	"github.com/lesismal/fib/internal/strtab"
 )
 
@@ -237,6 +239,49 @@ func appendHeader(sec *qpack.Section, block []byte, header stdhttp.Header, skip 
 		}
 	}
 	return block
+}
+
+// dateField is the date field of one second as a QPACK field line: a literal
+// with a reference to the static table's name (index 6) and the value in
+// Huffman code, as qpack.AppendField encodes it.
+type dateField struct {
+	value string
+	line  []byte
+}
+
+// dateLine is the date field line of the second the last response was sent
+// in, encoded once a second rather than once a response.
+var dateLine atomic.Pointer[dateField]
+
+// dateSize is the weight of a date field.
+const dateSize = uint64(len("date")+httpdate.Len) + 32
+
+// defaultDate reports whether a response with header gets a date field of
+// the server's: unless the handler set a Date, or Config.DisableDefaultDate
+// is set.
+func (rs *requestStream) defaultDate(header stdhttp.Header) bool {
+	if rs.sc != nil && rs.sc.h.config.DisableDefaultDate {
+		return false
+	}
+	_, ok := header["Date"]
+	return !ok
+}
+
+// appendDate appends the date field for now, from the value package httpdate
+// formats once a second. A section without a dynamic table, the default,
+// takes the field line encoded for that second; one with a table encodes it,
+// so that the table may take it.
+func appendDate(sec *qpack.Section, block []byte) []byte {
+	value := httpdate.Now()
+	if !sec.NoTable() {
+		return sec.Append(block, "date", value, false)
+	}
+	field := dateLine.Load()
+	if field == nil || field.value != value {
+		field = &dateField{value: value, line: qpack.AppendField(nil, "date", value, false)}
+		dateLine.Store(field)
+	}
+	return append(block, field.line...)
 }
 
 // beginFields starts the field section of streamID in a buffer from the

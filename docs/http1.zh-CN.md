@@ -23,7 +23,7 @@ HTTP/2、HTTP/3 各有单独的文档：[`http2.zh-CN.md`](http2.zh-CN.md)、
 | 无 body 的响应 | HEAD（保留 GET 的长度）；204、1xx 不带 `Content-Length`；304 只带 handler 自己给的 `Content-Length` | HEAD、204、304 不读 body |
 | 校验 | HTTP/1.1 缺少或重复 `Host`、HTTP/1.0 带 `Transfer-Encoding`、报文格式错误时返回 400；不支持的 transfer coding（`compress`、`br`，或 chunked 之外的多个 coding）返回 501；无法满足的 `Expect` 返回 417；超限返回 413/431 | 格式错误的响应、客户端不支持的 transfer coding、body 不完整都会让请求失败 |
 | 帧格式冲突 | 同时有 `Content-Length` 和 chunked：按 chunked 读取，回复后关闭连接 | — |
-| 头部 | handler 未设置时自动添加 `Date`；服务端写的帧格式相关头会替换 handler 设置的同名头 | — |
+| 头部 | handler 未设置时自动添加 `Date`，HTTP/2、HTTP/3 同样如此（`Config.DisableDefaultDate` 关闭）；服务端写的帧格式相关头会替换 handler 设置的同名头 | — |
 
 ### TLS 0-RTT
 

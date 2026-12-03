@@ -250,6 +250,15 @@ type Config struct {
 	// streams to its handler, and an extended CONNECT's, are left to the
 	// collector either way.
 	DisableReuse bool
+	// DisableDefaultDate stops the server adding a date field to responses
+	// whose handler set no Date, as http.Config.DisableDefaultDate does for
+	// HTTP/1 and HTTP/2. By default every final response carries one (RFC
+	// 9110 section 6.6.1), formatted once a second and, without a QPACK
+	// dynamic table, sent as a literal with the static table's name, encoded
+	// once a second too: 24 bytes of field section. A Date the handler sets
+	// is sent in any case, and never doubled. Interim (1xx) responses and
+	// the 200 that opens a tunnel carry none either way.
+	DisableDefaultDate bool
 }
 
 // The handshakes a server has under way at once by default, past which
@@ -2267,10 +2276,14 @@ func (rs *requestStream) sendResponse(req *stdhttp.Request, response fibhttp.Res
 	if err != nil {
 		return false, err
 	}
+	date := rs.defaultDate(response.Header)
 	if max, limited := rs.fieldLimit(); limited {
 		size := uint64(statusSize) + weight
 		if status != stdhttp.StatusNoContent && status != stdhttp.StatusNotModified {
 			size += lengthSize(responseLength(req, response))
+		}
+		if date {
+			size += dateSize
 		}
 		if size > max || bodyAllowed(req, status) && trailerSize(response.Trailer) > max {
 			return false, errFieldSectionTooLarge
@@ -2308,6 +2321,9 @@ func (rs *requestStream) sendResponse(req *stdhttp.Request, response fibhttp.Res
 	statusBody := status != stdhttp.StatusNoContent && status != stdhttp.StatusNotModified
 	if statusBody {
 		block = sec.Append(block, "content-length", string(strconv.AppendInt(digits[:0], responseLength(req, response), 10)), false)
+	}
+	if date {
+		block = appendDate(&sec, block)
 	}
 	block = appendHeaderList(&sec, block, response.Header, isContentLength, &list)
 	block = sec.End(block)

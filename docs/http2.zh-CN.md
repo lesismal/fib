@@ -13,7 +13,7 @@
 
 | 方向 | 内容 |
 | --- | --- |
-| 服务端 | TLS + ALPN（h2）、明文 prior knowledge（h2c）、HTTP/1.1 `Upgrade: h2c`；多路复用、双向流控、HPACK（含 Huffman、动态表）、CONTINUATION、trailer、server push、1xx 中间响应、自动 100 Continue、`Response.Close` 优雅 GOAWAY、`Request.TLS`、Extended CONNECT（RFC 8441）经 `Context.Upgrade` 切换为隧道，`websocket.ServerHandler.Upgrade` 即借此提供 WebSocket over HTTP/2；响应调度支持 RFC 9218 紧急度权重 |
+| 服务端 | TLS + ALPN（h2）、明文 prior knowledge（h2c）、HTTP/1.1 `Upgrade: h2c`；多路复用、双向流控、HPACK（含 Huffman、动态表）、CONTINUATION、trailer、server push、1xx 中间响应、自动 100 Continue、`Response.Close` 优雅 GOAWAY、handler 未设置时每个最终响应自动带 `date` 字段（每秒格式化一次，由 HPACK 索引；`Config.DisableDefaultDate` 关闭）、`Request.TLS`、Extended CONNECT（RFC 8441）经 `Context.Upgrade` 切换为隧道，`websocket.ServerHandler.Upgrade` 即借此提供 WebSocket over HTTP/2；响应调度支持 RFC 9218 紧急度权重 |
 | 客户端 | https 经 ALPN 协商 h2、`UnencryptedHTTP2` 明文 prior knowledge；单连接多路复用、遵守服务端 `MAX_CONCURRENT_STREAMS`、取消只重置单个 stream、GOAWAY / REFUSED_STREAM 自动重发；新 stream 交给负载最低的连接；`Expect: 100-continue` 等待 100；可选的 PING 健康检查与 SETTINGS 确认超时 |
 | 一致性 | h2spec：145 项全部通过，h2c 与 TLS 两种方式 |
 | 互通验证 | Go `net/http` 客户端与服务端（TLS 与 h2c）、curl（nghttp2）的 h2 / h2c / Upgrade |
