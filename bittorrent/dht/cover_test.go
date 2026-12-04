@@ -913,6 +913,18 @@ func TestTransport(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if err := c.Send([]byte("x")); errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.EPIPE) {
+		// fib's loop drops the closed connection a moment after Close:
+		// until then OpenUDPPeer still returns it, and open would keep it.
+		for {
+			nc, err := e.OpenUDPPeer(i, to)
+			if err == nil && nc != c {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("fib still hands out the closed connection: %v", err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		tr.mu.Lock()
 		tr.conns[to] = c
 		tr.mu.Unlock()
