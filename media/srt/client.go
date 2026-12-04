@@ -179,7 +179,7 @@ func (h clientHandler) OnOpen(*fib.Connection)                 {}
 func (h clientHandler) OnPriorityData(*fib.Connection, []byte) {}
 
 func (h clientHandler) OnData(c *fib.Connection, b []byte) {
-	if c.RemoteAddrPort() != h.s.remote && c.RemoteAddrPort().Addr().Unmap() != h.s.remote.Addr().Unmap() {
+	if r := c.RemoteAddrPort(); r != h.s.remote && (r.Port() != h.s.remote.Port() || r.Addr().Unmap() != h.s.remote.Addr().Unmap()) {
 		return // not the listener
 	}
 	h.s.lock()

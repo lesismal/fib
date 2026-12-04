@@ -277,7 +277,8 @@ func newClient(config ClientConfig, rawURL string, push bool) (*Client, error) {
 	if push {
 		c.snd = newSender(config.MaxHeldBytes)
 	}
-	c.timer = time.AfterFunc(config.Timeout, func() {
+	// Armed once c.timer is set: finish, which the timer may call, reads it.
+	c.timer = time.AfterFunc(time.Hour, func() {
 		c.mu.Lock()
 		ready := c.ready
 		c.mu.Unlock()
@@ -285,6 +286,7 @@ func newClient(config ClientConfig, rawURL string, push bool) (*Client, error) {
 			c.finish(ErrTimeout)
 		}
 	})
+	c.timer.Reset(config.Timeout)
 	return c, nil
 }
 

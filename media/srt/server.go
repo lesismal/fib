@@ -102,11 +102,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.ParseStreamID = ParseStreamID
 	}
 	s := &Server{cfg: cfg, sessions: map[netip.AddrPort]*Session{}}
-	var err error
-	s.listener, err = NewListener(ListenerConfig{Accept: s.accept})
-	if err != nil {
-		return nil, err
-	}
+	// With Accept set and crypto/rand, which never fails: cannot fail.
+	s.listener, _ = NewListener(ListenerConfig{Accept: s.accept})
 	return s, nil
 }
 

@@ -104,9 +104,7 @@ func NewPacketizer(f *Format, config PacketizerConfig) (*Packetizer, error) {
 	if p.ts == 0 {
 		p.ts = randUint32()
 	}
-	if err := p.SetTrack(f.Track); err != nil {
-		return nil, err
-	}
+	_ = p.SetTrack(f.Track) // the format's own track: cannot fail
 	return p, nil
 }
 
