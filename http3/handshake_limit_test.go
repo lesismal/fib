@@ -80,16 +80,21 @@ func rawUDP(t *testing.T, base string) (*net.UDPConn, *net.UDPAddr) {
 	return conn, server
 }
 
-// answers reads what the server sends conn for wait, and returns it.
+// answers reads what the server sends conn, for wait from the first
+// datagram, and returns it. The first may take up to 5 seconds: a Windows
+// runner once sent none within 300ms of the Initial (CI 47347640642).
 func answers(conn *net.UDPConn, wait time.Duration) [][]byte {
 	var got [][]byte
-	deadline := time.Now().Add(wait)
+	deadline := time.Now().Add(5 * time.Second)
 	buf := make([]byte, 2048)
 	for {
 		_ = conn.SetReadDeadline(deadline)
 		n, _, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			return got
+		}
+		if got == nil {
+			deadline = time.Now().Add(wait)
 		}
 		got = append(got, bytes.Clone(buf[:n]))
 	}
