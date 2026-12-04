@@ -555,8 +555,14 @@ func (a *Association) ackUpTo(cum uint32) int {
 			}
 			acked += a.ackChunk(c)
 		}
-		// A chunk acked or abandoned before is neither in flight nor marked
-		// for retransmission: ackChunk and abandon took it out of both.
+		if c.rtx {
+			c.rtx = false
+			a.rtxCount--
+		}
+		if c.inFlight {
+			c.inFlight = false
+			a.flight -= int(c.n)
+		}
 		m := c.msg
 		*c = outChunk{}
 		m.outstanding--

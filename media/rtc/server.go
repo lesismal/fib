@@ -920,7 +920,10 @@ func planEgress(streams []*av.Track, offer *sdp.SessionDescription, mtu int, dro
 			}
 			continue
 		}
-		f, _ := rtpcodec.NewFormat(t, codec.PayloadType) // a codec sendCodec carries: cannot fail
+		f, err := rtpcodec.NewFormat(t, codec.PayloadType)
+		if err != nil {
+			continue
+		}
 		pk, err := rtpcodec.NewPacketizer(f, rtpcodec.PacketizerConfig{MTU: mtu})
 		if err != nil {
 			continue
