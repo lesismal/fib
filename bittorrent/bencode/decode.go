@@ -174,11 +174,11 @@ func (d *decodeState) value(v reflect.Value) error {
 			v = v.Elem()
 			continue
 		}
+		// Every non-pointer value reached here is addressable (an element,
+		// field or map value made with reflect.New), so a value-receiver
+		// UnmarshalBencode is found through its pointer too.
 		if v.CanAddr() && reflect.PointerTo(t).Implements(unmarshalerType) {
 			return d.unmarshaler(v.Addr().Interface().(Unmarshaler))
-		}
-		if t.Kind() != reflect.Interface && t.Implements(unmarshalerType) {
-			return d.unmarshaler(v.Interface().(Unmarshaler))
 		}
 		if t.Kind() == reflect.Interface && !v.IsNil() {
 			if e := v.Elem(); e.Kind() == reflect.Pointer && !e.IsNil() {
@@ -309,13 +309,7 @@ func (d *decodeState) str(v reflect.Value) error {
 		if v.Type().Elem().Kind() != reflect.Uint8 || v.Len() != len(raw) {
 			return d.mismatch("string of length "+strconv.Itoa(len(raw)), v.Type(), start)
 		}
-		if v.CanAddr() {
-			copy(v.Bytes(), raw)
-		} else {
-			for i, c := range raw {
-				v.Index(i).SetUint(uint64(c))
-			}
-		}
+		copy(v.Bytes(), raw)
 	case reflect.Interface:
 		if !isEmptyInterface(v) {
 			return d.mismatch("string", v.Type(), start)
