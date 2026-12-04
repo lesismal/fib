@@ -212,19 +212,19 @@ func TestClientSetupEdges(t *testing.T) {
 	if !c.done {
 		t.Fatal("set up with an MTU too small")
 	}
-	// A server whose RTP port is the last one has no RTCP port to give:
-	// the client takes the next one, as for a server that gives one port.
+	// A server whose RTP port is the last one has no RTCP port to give, nor
+	// room for the next one: the SETUP fails.
 	c, st = handClient(t, false)
 	c.config.Engine, c.config.Transport = e, TransportUDP
 	c.conn = drainedConn(t, e)
 	st.rtpBind, st.rtcpBind, st.rtpPort, st.rtcpPort = 1000, 1001, 5000, 5001
 	c.lock()
 	c.onSetup(0, &Response{Header: Header{{"Transport", "RTP/AVP;unicast;client_port=5000-5001;server_port=65535"}}})
-	rtp := st.serverRTP.Port()
+	done := c.done
 	c.failLocked(ErrClientClosed)
 	c.unlock()
-	if rtp != 65535 {
-		t.Fatal(rtp)
+	if !done {
+		t.Fatal("set up with no RTCP port")
 	}
 	// A dial that ends after the client did closes its connection.
 	c, _ = handClient(t, false)
@@ -303,10 +303,10 @@ func TestServerStateEdges(t *testing.T) {
 	(&udpHandler{s: srv}).OnData(pc, rtpBytes(t, 1, 1, true, idrNAL))
 
 	// An ANNOUNCE with a Content-Base, and a UDP SETUP whose RTP port is
-	// the last one, which leaves no room for the RTCP port.
+	// the last one, which leaves no room for the RTCP port: refused.
 	r := dialRaw(t, base)
 	expect(t, r.do(MethodAnnounce, base+"rec", "Content-Type: application/sdp", "Content-Base: "+base+"rec/", "Body: "+testSDP), StatusOK)
-	expect(t, r.do(MethodSetup, base+"rec/streamid=0", "Transport: RTP/AVP;unicast;client_port=65535;mode=record"), StatusOK)
+	expect(t, r.do(MethodSetup, base+"rec/streamid=0", "Transport: RTP/AVP;unicast;client_port=65535;mode=record"), StatusUnsupportedTransport)
 	// A stream with a track that is not there describes the others.
 	pub, err := h.Publish("holes", []*av.Track{nil, testTracks(t)[0]}, hub.PublishInfo{})
 	if err != nil {
