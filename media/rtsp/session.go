@@ -109,7 +109,7 @@ func (s *session) pickTransport(transports []Transport) (Transport, bool) {
 		if t.Multicast {
 			continue
 		}
-		if t.TCP || (udp != nil && t.ClientPort[0] >= 0) {
+		if t.TCP || (udp != nil && rtcpPort(t.ClientPort) >= 0) {
 			return t, true
 		}
 	}
@@ -134,16 +134,14 @@ func (s *session) prepare(st *stream, t Transport) (Transport, bool) {
 	}
 	udp := s.sc.s.udpInfo()
 	ip := s.sc.c.RemoteAddrPort().Addr().Unmap()
-	rtcpPort := t.ClientPort[1]
-	if rtcpPort < 0 {
-		rtcpPort = t.ClientPort[0] + 1
-	}
+	// pickTransport took only a client_port with an RTCP port.
+	rtcp := rtcpPort(t.ClientPort)
 	st.clientRTP = netip.AddrPortFrom(ip, uint16(t.ClientPort[0]))
-	st.clientRTCP = netip.AddrPortFrom(ip, uint16(rtcpPort))
+	st.clientRTCP = netip.AddrPortFrom(ip, uint16(rtcp))
 	limit := int(s.sc.s.config.MaxQueuedBytes)
 	st.rtpOut = newUDPSender(udp.engine, udp.rtp, st.clientRTP, limit)
 	st.rtcpOut = newUDPSender(udp.engine, udp.rtcp, st.clientRTCP, 64<<10)
-	reply.ClientPort = [2]int{t.ClientPort[0], rtcpPort}
+	reply.ClientPort = [2]int{t.ClientPort[0], rtcp}
 	reply.ServerPort = [2]int{udp.rtpPort, udp.rtcpPort}
 	return reply, true
 }

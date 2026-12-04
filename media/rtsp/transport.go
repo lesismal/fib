@@ -107,6 +107,21 @@ func parseRange(v string, limit int) [2]int {
 	return [2]int{x, y}
 }
 
+// rtcpPort is the RTCP port of an RTP/RTCP port pair: the second port when
+// given, otherwise the one after the first; -1 when there is none, the first
+// being missing or 65535.
+func rtcpPort(ports [2]int) int {
+	switch {
+	case ports[0] < 0:
+		return -1
+	case ports[1] >= 0:
+		return ports[1]
+	case ports[0] < 65535:
+		return ports[0] + 1
+	}
+	return -1
+}
+
 // String writes the specification as a Transport header carries it.
 func (t Transport) String() string {
 	var b strings.Builder

@@ -602,15 +602,12 @@ func (c *Client) onSetup(i int, resp *Response) {
 	}
 	t := ts[0]
 	if c.config.Transport == TransportUDP {
-		if t.TCP || t.ServerPort[0] < 0 {
+		rtcp := rtcpPort(t.ServerPort)
+		if t.TCP || rtcp < 0 {
 			c.failLocked(ErrUnexpected)
 			return
 		}
 		ip := c.conn.RemoteAddrPort().Addr().Unmap()
-		rtcp := t.ServerPort[1]
-		if rtcp < 0 {
-			rtcp = t.ServerPort[0] + 1
-		}
 		st.serverRTP = netip.AddrPortFrom(ip, uint16(t.ServerPort[0]))
 		st.serverRTCP = netip.AddrPortFrom(ip, uint16(rtcp))
 		st.rtpOut = newUDPSender(c.config.Engine, st.rtpBind, st.serverRTP, int(c.config.MaxQueuedBytes))

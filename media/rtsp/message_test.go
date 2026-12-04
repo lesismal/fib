@@ -161,6 +161,16 @@ func TestTransport(t *testing.T) {
 	if r := parseRange("1-x", 65535); r[0] != -1 {
 		t.Fatal(r)
 	}
+	// A pair with no room for its RTCP port has none, rather than port
+	// 65536, which is 0 as a uint16.
+	for _, c := range []struct {
+		ports [2]int
+		want  int
+	}{{[2]int{-1, -1}, -1}, {[2]int{5000, -1}, 5001}, {[2]int{5000, 6000}, 6000}, {[2]int{65535, -1}, -1}, {[2]int{65534, -1}, 65535}} {
+		if got := rtcpPort(c.ports); got != c.want {
+			t.Errorf("rtcpPort(%v) = %d, want %d", c.ports, got, c.want)
+		}
+	}
 	s := ParseSession("ABC ; timeout = 30")
 	if s.ID != "ABC" || s.Timeout != 30 || s.String() != "ABC;timeout=30" || (Session{ID: "X"}).String() != "X" {
 		t.Fatalf("%+v", s)
