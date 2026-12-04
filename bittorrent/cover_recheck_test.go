@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -165,13 +166,9 @@ func TestRecheckInterrupted(t *testing.T) {
 func TestRecheckDuringFirstCheck(t *testing.T) {
 	sdir, mi := wireTorrent(t, 2)
 	gate := make(chan struct{})
-	defer func() {
-		select {
-		case <-gate:
-		default:
-			close(gate)
-		}
-	}()
+	var opened sync.Once
+	open := func() { opened.Do(func() { close(gate) }) }
+	defer open()
 	files := NewFileStorage(sdir, FileStorageOptions{})
 	c := newTestClient(t, sdir, func(c *Config) {
 		c.Storage = func(info *metainfo.Info) (Storage, error) {
@@ -189,10 +186,22 @@ func TestRecheckDuringFirstCheck(t *testing.T) {
 	if _, err := tor.ResumeData(); err == nil {
 		t.Fatal("resume data during the check: no error")
 	}
-	if err := tor.Remove(false); err != nil {
-		t.Fatal(err)
+	// Remove waits out the storage's reads, and the check may be in one the
+	// gate holds already, as it was on a slow CI runner, which then waited
+	// for the gate as the gate waited for Remove: the gate opens once Remove
+	// has begun.
+	opener := time.AfterFunc(50*time.Millisecond, open)
+	defer opener.Stop()
+	removed := make(chan error, 1)
+	go func() { removed <- tor.Remove(false) }()
+	select {
+	case err := <-removed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Remove did not return")
 	}
-	close(gate)
 }
 
 // TestTrustedPieces drives the check of pieces AddOptions.Seed trusts.
