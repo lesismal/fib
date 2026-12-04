@@ -209,12 +209,24 @@ func TestStreamThresholdBeyondWindow(t *testing.T) {
 }
 
 func TestStreamSlowReaderGetsEveryByte(t *testing.T) {
+	// Credit lost for what was read would stop the body for good. The test
+	// fails once nothing has arrived for stallLimit, not after a total time:
+	// on a loaded Windows runner the whole process is starved for seconds at
+	// a time, and a stall that loses datagrams leaves QUIC's loss recovery
+	// waiting on timers the stall inflated, so a transfer that takes about a
+	// second can pause for longer than a fixed deadline. totalLimit bounds a
+	// body that trickles, and is the request's timeout too, which would
+	// otherwise cut the body off at 30s.
+	const stallLimit, totalLimit = 30 * time.Second, 2 * time.Minute
 	const size = 8 << 20
 	body := pattern(size)
 	url := startServer(t, Config{}, func(c *fibhttp.Context) {
 		_ = c.Respond(stdhttp.StatusOK, "application/octet-stream", body)
 	})
-	client := newClient(t, streaming(0))
+	client := newClient(t, func(config *ClientConfig) {
+		streaming(0)(config)
+		config.Timeout = totalLimit
+	})
 
 	ready := make(chan *fibhttp.ClientResponse, 1)
 	client.Do(mustRequest(t, "GET", url+"/", nil), func(cr *fibhttp.ClientResponse, err error) {
@@ -225,14 +237,29 @@ func TestStreamSlowReaderGetsEveryByte(t *testing.T) {
 		_, _ = cr.Body.Read(nil) // reading, but nothing taken yet
 		ready <- cr
 	})
-	cr := <-ready
+	var cr *fibhttp.ClientResponse
+	select {
+	case cr = <-ready:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no response in 20s")
+	}
 	time.Sleep(300 * time.Millisecond)
 	var data []byte
 	buf := make([]byte, 32<<10)
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	start := time.Now()
+	progress := start
+	var longest time.Duration
+	for {
+		now := time.Now()
+		if now.Sub(progress) > stallLimit || now.Sub(start) > totalLimit {
+			break
+		}
 		n, err := cr.Body.Read(buf)
-		data = append(data, buf[:n]...)
+		if n > 0 {
+			data = append(data, buf[:n]...)
+			longest = max(longest, now.Sub(progress))
+			progress = now
+		}
 		if errors.Is(err, fibhttp.ErrWouldBlock) {
 			time.Sleep(time.Millisecond)
 			continue
@@ -245,7 +272,11 @@ func TestStreamSlowReaderGetsEveryByte(t *testing.T) {
 		}
 	}
 	if !bytes.Equal(data, body) {
-		t.Fatalf("read %d of %d bytes, or they differ", len(data), size)
+		t.Fatalf("read %d of %d bytes, or they differ, in %v; the last byte came %v ago",
+			len(data), size, time.Since(start), time.Since(progress))
+	}
+	if longest > 5*time.Second {
+		t.Logf("the body paused for %v at most", longest)
 	}
 }
 
