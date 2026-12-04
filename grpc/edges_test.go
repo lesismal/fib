@@ -155,12 +155,14 @@ func TestWireServerEmptyHeadersFlood(t *testing.T) {
 }
 
 // Stream errors the client makes are counted as resets, and too many end
-// the connection.
+// the connection. The budget refills streamResetRate a second, so one past
+// the burst was not enough for a server the race detector slowed (CI
+// 47315931073): three bursts would take it over 20 seconds to outlast.
 func TestWireServerStreamErrorFlood(t *testing.T) {
 	_, addr := startServer(t, &echoImpl{})
 	c := dialWire(t, addr, true)
 	var flood bytes.Buffer
-	for range streamResetBurst + 1 {
+	for range 3 * streamResetBurst {
 		flood.Write(rawFrame(frameWindowUpdate, 0, 1, u32(0)))
 	}
 	if code := floodServer(t, c, flood.Bytes()); code != errEnhanceCalm {

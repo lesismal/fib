@@ -287,15 +287,14 @@ jobs:
       # A floor rather than an exact number: a few paths are reached or not
       # by timing, so the total moves by a few hundredths between runs.
       # Raise it as coverage rises; a drop below it means untested code.
-      # The load test tools are out of the scope above. Tests for the
-      # BitTorrent packages, core, http, tls, webdav and kcp put the total at
-      # about 98.6%; the floor is 98, which what is left uncovered there
-      # (other platforms' code, EINTR retries, syscalls and crypto calls that
-      # cannot fail, races) leaves room for.
+      # The load test tools are out of the scope above. The total is about
+      # 99.2%; the floor is 99. What is left uncovered is mostly other
+      # platforms' code, EINTR retries, syscalls and crypto calls that cannot
+      # fail, races, and checks kept on purpose though nothing reaches them.
       - name: Check the floor
         env:
           TOTAL: ${{ steps.cover.outputs.total }}
-          FLOOR: '98.0'
+          FLOOR: '99.0'
         run: |
           if awk -v t="$TOTAL" -v f="$FLOOR" 'BEGIN { exit !(t < f) }'; then
             echo "::error title=coverage::coverage ${TOTAL}% is below the ${FLOOR}% floor"
