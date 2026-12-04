@@ -173,7 +173,8 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, Go ${{ matrix.go }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # Windows runs two test binaries at a time (below), which takes longer.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -191,7 +192,14 @@ jobs:
         shell: bash
         run: |
           set +e
-          go test -race -count=1 -timeout 10m -v ./... > "$RUNNER_TEMP/test.log" 2>&1
+          # On Windows, two test binaries at a time. With go test's default of
+          # one per CPU, whole test processes stalled 2-7.6s while the runner
+          # built and started the race binaries side by side (a watchdog in 32
+          # probe jobs saw it), and a different timing-bound test failed in
+          # most runs; with -p 2, 4 of 4 full runs passed, in 9-12.5 minutes.
+          parallel=
+          if [ "$RUNNER_OS" = Windows ]; then parallel="-p 2"; fi
+          go test -race -count=1 -timeout 10m $parallel -v ./... > "$RUNNER_TEMP/test.log" 2>&1
           status=$?
           grep -v -E '^(=== (RUN|PAUSE|CONT)|\s*--- PASS)' "$RUNNER_TEMP/test.log"
           skipped=$(grep -a -E -A1 -- '--- SKIP' "$RUNNER_TEMP/test.log")
