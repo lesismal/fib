@@ -64,10 +64,12 @@ type Server struct {
 
 // NewServer returns a Server, a fib.Handler for UDP bindings.
 func NewServer(cfg ServerConfig) (*Server, error) {
-	if _, err := newFramer(nil, cfg.DataShards, cfg.ParityShards); err != nil {
+	// What newSession checks, so that start cannot fail.
+	f, err := newFramer(cfg.Crypt, cfg.DataShards, cfg.ParityShards)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := cfg.newKCP(0, 0, nil); err != nil {
+	if _, err := cfg.newKCP(0, f.overhead(), nil); err != nil {
 		return nil, err
 	}
 	if cfg.AcceptBacklog <= 0 {
@@ -223,11 +225,8 @@ func (s *Server) start(c *fib.Connection, remote netip.AddrPort, conv uint32) *S
 		s.mu.Unlock()
 		return nil
 	}
-	sess, err := newSession(s.cfg.Config, conv, remote)
-	if err != nil {
-		s.mu.Unlock()
-		return nil
-	}
+	// NewServer checked the config newSession would refuse.
+	sess, _ := newSession(s.cfg.Config, conv, remote)
 	sess.fc = c
 	sess.local = c.LocalAddr()
 	if s.addr == nil {

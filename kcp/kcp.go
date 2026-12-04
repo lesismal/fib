@@ -440,13 +440,10 @@ func (k *KCP) parseFastack(sn, ts uint32) {
 	}
 }
 
-// parseData puts a received segment in rcvBuf, in order, unless it is
-// outside the window or there already.
+// parseData puts a received segment, which Input found in the window, in
+// rcvBuf, in order, unless it is there already.
 func (k *KCP) parseData(seg segment) {
 	sn := seg.sn
-	if timediff(sn, k.rcvNxt+k.rcvWnd) >= 0 || timediff(sn, k.rcvNxt) < 0 {
-		return
-	}
 	i := len(k.rcvBuf)
 	for i > 0 {
 		prev := k.rcvBuf[i-1].sn
@@ -689,10 +686,6 @@ func (k *KCP) Flush(now uint32) {
 	if lost {
 		k.lostTotal++
 		k.ssthresh = max(cwnd/2, threshMin)
-		k.cwnd = 1
-		k.incr = k.mss
-	}
-	if k.cwnd < 1 {
 		k.cwnd = 1
 		k.incr = k.mss
 	}
