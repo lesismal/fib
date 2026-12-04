@@ -88,8 +88,10 @@ func TestBurstLossKeepsRTT(t *testing.T) {
 	// The 120 lost in a row are more than a SACK reaches: RACK finds them
 	// lost from the acknowledgements of those sent again, a SACK's reach
 	// at a time, rather than the tail loss probe one each (about 90
-	// probes before).
-	if st := ca.Stats(); st.Probes > 20 || st.RACKLost < 60 {
+	// probes before). A runner that delivers late fires a few probes more:
+	// a Windows one with 63ms of slack sent 24 (CI 47299715780), so the
+	// bound is 40, still under half of what the bug sent.
+	if st := ca.Stats(); st.Probes > 40 || st.RACKLost < 60 {
 		t.Fatalf("a burst loss recovered by probes: %+v", st)
 	}
 }

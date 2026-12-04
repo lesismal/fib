@@ -58,6 +58,36 @@ func dialRaw(t *testing.T, c *Client, ih [20]byte, opts ...rawOpt) *rawPeer {
 	return r
 }
 
+// dialRefused connects to c as dialRaw does, for a connection c refuses: it
+// may answer the handshake first or close at once, and only the end of the
+// connection, within wireTimeout, is waited for.
+func dialRefused(t *testing.T, c *Client, ih [20]byte, opts ...rawOpt) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addrOf(c), wireTimeout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	h := peer.Handshake{InfoHash: ih, PeerID: peer.NewPeerID("-TT0001-")}
+	h.Reserved.SetExtended(true)
+	h.Reserved.SetFast(true)
+	for _, o := range opts {
+		o(&h)
+	}
+	conn.SetDeadline(time.Now().Add(wireTimeout))
+	// A write to a connection already closed fails, which is a refusal too.
+	_, _ = conn.Write(peer.AppendHandshake(nil, &h))
+	buf := make([]byte, 4096)
+	for {
+		if _, err := conn.Read(buf); err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				t.Fatal("connection not closed")
+			}
+			return
+		}
+	}
+}
+
 func (r *rawPeer) readLoop() {
 	defer close(r.msgs)
 	var p peer.Parser

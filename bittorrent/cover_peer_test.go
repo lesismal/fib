@@ -184,19 +184,19 @@ func TestWireHandshakeRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Paused.
-	dialRaw(t, c, ih).waitClosed()
+	dialRefused(t, c, ih)
 	tor.Start()
 	waitTorrentState(t, tor, StateDownloading)
 	// Itself.
-	dialRaw(t, c, ih, func(h *peer.Handshake) { h.PeerID = c.peerID }).waitClosed()
+	dialRefused(t, c, ih, func(h *peer.Handshake) { h.PeerID = c.peerID })
 	// Over the torrent's connection limit.
 	r := dialRaw(t, c, ih)
 	peerOf(t, tor, r)
-	dialRaw(t, c, ih).waitClosed()
+	dialRefused(t, c, ih)
 	// Banned: every peer at the address.
 	r.conn.Close()
 	c.Ban(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0))
-	dialRaw(t, c, ih).waitClosed()
+	dialRefused(t, c, ih)
 	if banKey(netip.MustParseAddrPort("127.0.0.1:5"), netip.AddrPort{}).Port() != 5 {
 		t.Fatal("banKey of a loopback peer without a listen address")
 	}
