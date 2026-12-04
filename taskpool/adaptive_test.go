@@ -669,3 +669,50 @@ func adaptiveState(tp *TaskPool) string {
 	}
 	return b.String()
 }
+
+// A submitter that finds the queue turning tasks away while its length shows
+// room, because a worker has taken the task in the cell the tail reached and
+// not yet handed the cell back, gets its task in once the cell is back, even
+// with every worker busy: it waited for the queue to drain to the low-water
+// mark instead, which a worker blocked on that submitter never let it reach
+// (Windows CI, HTTP/2 connections whose read loop submits stream tasks).
+func TestAdaptiveSubmitterWaitsOnlyForTheCellHandedBack(t *testing.T) {
+	tp := NewAdaptive(AdaptiveConfig{MaxWorkers: 1, QueueSize: 4})
+	b := newBlocker()
+	defer tp.Stop()
+	defer b.open()
+	if !tp.Go(b.task()) {
+		t.Fatal("rejected")
+	}
+	waitFor(t, "the worker to be held", func() bool { return b.running.Load() == 1 })
+	p := tp.backend.(*adaptiveBackend).shards[0]
+	for p.ring.len() < int(p.ring.limit) {
+		if !tp.TryGo(func() {}) {
+			t.Fatal("the queue filled early")
+		}
+	}
+	// A worker takes the head task, and is held before it hands the cell back.
+	s := p.ring.head.Load()
+	head := s.head.Load()
+	if !s.head.CompareAndSwap(head, head+1) {
+		t.Fatal("head moved")
+	}
+	cell := &s.cells[head&s.mask]
+	cell.task = nil
+	submitted := make(chan bool, 1)
+	go func() { submitted <- tp.Go(func() {}) }()
+	select {
+	case <-submitted:
+		t.Fatal("submitted while the cell was held")
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.setSeq(cell, head, head+s.mask+1)
+	select {
+	case ok := <-submitted:
+		if !ok {
+			t.Fatal("rejected")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the cell is back but the submitter still waits\n%s", adaptiveState(tp))
+	}
+}

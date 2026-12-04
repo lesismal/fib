@@ -663,7 +663,7 @@ func (p *adaptivePool) lowWater() int { return int(p.ring.limit / 2) }
 // waitForRoom queues task for a submitter that found the queue full, or
 // parks it until it is granted a place, making sure first that a worker is on
 // its way to drain the queue. It reports what queuing the task did, pushFull
-// if it parked instead, and whether the pool is still running.
+// if it did not queue it, and whether the pool is still running.
 //
 // It takes no lock, so that the submitters waiting for room never stand
 // between a worker and the lock, nor wake all together to take it in turn,
@@ -673,29 +673,34 @@ func (p *adaptivePool) lowWater() int { return int(p.ring.limit / 2) }
 // takes a task, hands its cell back and then looks at the count, so the
 // sequentially consistent atomics let one of them see the other.
 //
-// The waiter tries the queue itself rather than read its length: a queue
-// whose length shows room may still turn a task away, while a worker that
-// has taken the task in the cell the tail reached has yet to hand the cell
-// back. Waiters that took such a length for room tried again at once, and
-// spun until the worker did; many of them spinning kept the worker, preempted
-// or just woken, waiting behind them for the CPU, and a pool of 8 workers
-// took over 30 seconds for 40,000 tasks (CI 47335828529). They now park, and
-// the worker grants them places once it has handed the cell back.
+// A waiter parks only while the queue holds as many tasks as its limit. A
+// queue whose length shows room may still turn a task away while a worker
+// that took the task in the cell the tail reached has yet to hand the cell
+// back; the waiter then tries again, yielding first. Without the yield many
+// such waiters spun and kept that worker, preempted or just woken, waiting
+// behind them for the CPU: a pool of 8 workers took over 30 seconds for
+// 40,000 tasks (CI 47335828529). Parking them instead left a waiter for the
+// low-water mark with room in the queue, which workers blocked on that
+// waiter never let the queue reach: HTTP/2 connections whose read loop
+// submits stream tasks stalled on Windows CI.
 func (p *adaptivePool) waitForRoom(task Task) (r pushResult, running bool) {
 	p.kick()
 	p.roomWaiting.Add(1)
 	if !p.stopped.Load() {
-		if r = p.ring.put(task); r == pushFull {
+		if r = p.ring.put(task); r == pushFull && p.ring.len() >= int(p.ring.limit) {
 			<-p.room
 			p.roomGranted.Add(-1)
 			return pushFull, !p.stopped.Load()
 		}
 	}
-	// Queued, or stopped: take the count back, or, if every waiter counted
-	// has been granted a place since, the token on its way for one of them,
-	// giving the place back.
+	// Queued, room, or stopped: take the count back, or, if every waiter
+	// counted has been granted a place since, the token on its way for one
+	// of them, giving the place back.
 	if p.cancelRoomWait() {
 		p.roomGranted.Add(-1)
+	}
+	if r == pushFull {
+		runtime.Gosched()
 	}
 	return r, !p.stopped.Load()
 }
