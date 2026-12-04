@@ -125,9 +125,7 @@ func (t *ticketKeys) current(now time.Time) *ticketKey {
 	defer t.mu.Unlock()
 	if len(t.keys) == 0 || now.Sub(t.keys[0].created) >= ticketKeyLife {
 		secret := make([]byte, 32)
-		if _, err := rand.Read(secret); err != nil {
-			return nil
-		}
+		_, _ = rand.Read(secret) // crypto/rand.Read never fails.
 		k, err := newTicketKey(secret, now)
 		if err != nil {
 			return nil
@@ -184,9 +182,7 @@ func (t *ticketKeys) sealRaw(plain []byte, now time.Time) ([]byte, bool) {
 		return nil, false
 	}
 	nonce := make([]byte, k.aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, false
-	}
+	_, _ = rand.Read(nonce) // crypto/rand.Read never fails.
 	ticket := append(append([]byte(nil), k.name[:]...), nonce...)
 	return k.aead.Seal(ticket, nonce, plain, k.name[:]), true
 }
@@ -375,9 +371,6 @@ func (t *ticketKeys) open(ticket []byte, now time.Time) (ticketState, bool) {
 		return ticketState{}, false
 	}
 	s.psk, plain = plain[:n], plain[n:]
-	if len(plain) < 2 {
-		return ticketState{}, false
-	}
 	m := int(binary.BigEndian.Uint16(plain))
 	if len(plain) < 2+m {
 		return ticketState{}, false

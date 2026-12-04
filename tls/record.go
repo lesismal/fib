@@ -460,10 +460,7 @@ func (k *recordKeys) sealAt(buf []byte, start int, typ byte) ([]byte, error) {
 			}
 			k.enc = enc
 		}
-		iv := buf[start+recordHeaderLen : plainStart]
-		if _, err := rand.Read(iv); err != nil {
-			return buf[:start], err
-		}
+		_, _ = rand.Read(buf[start+recordHeaderLen : plainStart]) // crypto/rand.Read never fails.
 		buf = k.appendMAC(buf, typ, buf[plainStart:], nil)
 		padding := cbcBlockLen - (n+k.macLen)%cbcBlockLen
 		for i := 0; i < padding; i++ {
