@@ -26,7 +26,12 @@ func encodeTimeout(d time.Duration) string {
 		{'S', time.Second}, {'M', time.Minute}, {'H', time.Hour}}
 	const maxValue = 1e8 - 1
 	for _, u := range units {
-		v := (d + u.size - 1) / u.size
+		// Rounded up without adding to d, which a Duration near its
+		// largest would overflow.
+		v := d / u.size
+		if d%u.size != 0 {
+			v++
+		}
 		if v <= maxValue {
 			return strconv.FormatInt(int64(v), 10) + string(u.unit)
 		}

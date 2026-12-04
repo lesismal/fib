@@ -27,3 +27,14 @@ func TestWriterPoolsReuse(t *testing.T) {
 		}
 	}
 }
+
+// An encoder that cannot be made, as at a level the encoding has not, leaves
+// the body as it was.
+func TestWriterPoolsEncoderFails(t *testing.T) {
+	pools := &writerPools{level: 42, newGzip: stdGzip, newDeflate: stdDeflate}
+	for _, encoding := range []string{encodingGzip, encodingDeflate} {
+		if out, ok := pools.compress(encoding, []byte(strings.Repeat("x", 1000))); ok || out != nil {
+			t.Errorf("%s at level 42: %d bytes, %v", encoding, len(out), ok)
+		}
+	}
+}
