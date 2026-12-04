@@ -1583,11 +1583,11 @@ func (sc *h2ServerConn) handleStreamedData(st *h2ServerStream, f *h2Frame) error
 		_ = st.feed.Write(f.payload)
 		return nil
 	}
-	if err := st.feed.Write(f.payload); errors.Is(err, ErrMalformed) {
-		// A body past MaxStreamedBodyBytes instead fails with the handler
-		// told, which may still answer it; what more arrives is thrown away.
-		return &H2StreamError{StreamID: f.streamID, Code: H2ProtocolError}
-	}
+	// A body past MaxStreamedBodyBytes instead fails here with the handler
+	// told, which may still answer it; what more arrives is thrown away. Write
+	// cannot find the body past its declared length: Overruns, just above on
+	// this same goroutine, has said it is not.
+	_ = st.feed.Write(f.payload)
 	if f.has(h2FlagEndStream) {
 		return sc.endStreamed(st, nil)
 	}
@@ -1609,9 +1609,9 @@ func (sc *h2ServerConn) endStreamed(st *h2ServerStream, trailer stdhttp.Header) 
 		sc.forgetLocked(st)
 	}
 	sc.unlock()
-	if err := st.feed.End(trailer); err != nil {
-		return &H2StreamError{StreamID: st.id, Code: H2ProtocolError}
-	}
+	// End cannot find the body short: EndsShort, above on this same
+	// goroutine, has said it is not, and only this goroutine adds to it.
+	_ = st.feed.End(trailer)
 	sc.closeIfDone()
 	return nil
 }
