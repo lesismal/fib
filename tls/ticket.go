@@ -371,6 +371,9 @@ func (t *ticketKeys) open(ticket []byte, now time.Time) (ticketState, bool) {
 		return ticketState{}, false
 	}
 	s.psk, plain = plain[:n], plain[n:]
+	if len(plain) < 2 {
+		return ticketState{}, false
+	}
 	m := int(binary.BigEndian.Uint16(plain))
 	if len(plain) < 2+m {
 		return ticketState{}, false

@@ -201,10 +201,12 @@ func decodeWhole(coding transferCoding, body []byte, limit int64, errTooLarge, m
 	out := bufferpool.Get(min(max(2*len(body), 4096), cappedLimit(limit)))[:0]
 	for {
 		if len(out) == cap(out) {
+			if limit > 0 && int64(len(out)) > limit {
+				bufferpool.Put(out)
+				return nil, errTooLarge
+			}
 			// Never more room than the limit and a byte, which is what
-			// tells a body past it: the switch below refuses a body as soon
-			// as it decodes to more than the limit, so out never holds that
-			// much here.
+			// tells a body past it.
 			grown := bufferpool.Get(min(2*cap(out), cappedLimit(limit)))[:len(out)]
 			copy(grown, out)
 			bufferpool.Put(out)

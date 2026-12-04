@@ -84,6 +84,9 @@ func (h *clientHS) serverHello12(msg []byte, random, sessionID []byte, cipherSui
 		default:
 			return fail(alertUnsupportedExtension, "server sent an unsolicited extension %d", typ)
 		}
+		if !d.ok {
+			return fail(alertDecodeError, "malformed ServerHello extension")
+		}
 	}
 	h.version = stdtls.VersionTLS12
 	copy(h.serverRandom[:], random)
