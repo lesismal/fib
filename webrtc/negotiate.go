@@ -438,9 +438,8 @@ func (pc *PeerConnection) SetLocalDescription(desc SessionDescription) error {
 		if pc.signaling != SignalingStateHaveRemoteOffer {
 			return ErrSignalingState
 		}
-		if err := pc.ensureAgent(false, now); err != nil {
-			return err
-		}
+		// The remote offer made the agent: SetRemoteDescription enters
+		// have-remote-offer only once ensureAgent has.
 		for _, t := range pc.transceivers {
 			if t.mid != "" {
 				pc.resolve(t)
