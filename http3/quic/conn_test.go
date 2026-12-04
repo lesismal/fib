@@ -647,16 +647,67 @@ func TestKeepAlive(t *testing.T) {
 	// for a loaded macOS runner under -race, which has held a timer back
 	// longer than that, so the timeout is a second, and the wait covers
 	// more than two of them.
-	p := newTestPair(t, 0, func(client, _ *Config) {
+	//
+	// It failed twice on macOS runners and once on Windows with the server
+	// idling out, so the test now tells a connection that stopped sending
+	// from a process the runner stopped: it keeps when each datagram went
+	// each way, and a ticker's longest gap, which a process frozen for most
+	// of the idle timeout shows too.
+	var mu sync.Mutex
+	var sent [2][]time.Duration // client to server, server to client
+	start := time.Now()
+	record := func(dir int) func([]byte) bool {
+		return func([]byte) bool {
+			mu.Lock()
+			sent[dir] = append(sent[dir], time.Since(start))
+			mu.Unlock()
+			return false
+		}
+	}
+	p := newTestPairOpts(t, 0, func(client, _ *Config) {
 		client.MaxIdleTimeout = time.Second
 		client.KeepAlivePeriod = 100 * time.Millisecond
-	})
-	select {
-	case err := <-p.serverH.closed:
-		t.Fatalf("server closed: %v", err)
-	case err := <-p.clientH.closed:
-		t.Fatalf("client closed: %v", err)
-	case <-time.After(2500 * time.Millisecond):
+	}, pairOpts{pipes: func(client, server *pipeEnd) {
+		client.drop, server.drop = record(0), record(1)
+	}})
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	var maxTickGap time.Duration
+	last := time.Now()
+	end := time.After(2500 * time.Millisecond)
+	for {
+		var err error
+		var who string
+		select {
+		case now := <-tick.C:
+			maxTickGap = max(maxTickGap, now.Sub(last))
+			last = now
+			continue
+		case <-end:
+			return
+		case err = <-p.serverH.closed:
+			who = "server"
+		case err = <-p.clientH.closed:
+			who = "client"
+		}
+		maxTickGap = max(maxTickGap, time.Since(last))
+		mu.Lock()
+		gaps := [2]time.Duration{}
+		for dir, ts := range sent {
+			for i := 1; i < len(ts); i++ {
+				gaps[dir] = max(gaps[dir], ts[i]-ts[i-1])
+			}
+		}
+		msg := fmt.Sprintf("%s closed after %v: %v; client sent %d datagrams (longest gap %v, last at %v), server %d (longest gap %v); longest ticker gap %v",
+			who, time.Since(start).Round(time.Millisecond), err,
+			len(sent[0]), gaps[0], sent[0][len(sent[0])-1], len(sent[1]), gaps[1], maxTickGap)
+		mu.Unlock()
+		if maxTickGap > 700*time.Millisecond {
+			// The process itself did not run for most of the idle timeout:
+			// no timer could have kept the connection alive.
+			t.Skip("the runner stalled the process: " + msg)
+		}
+		t.Fatal(msg)
 	}
 }
 
