@@ -454,6 +454,8 @@ func cvH2cEngine(t *testing.T, readBuffer int) *fib.Engine {
 func TestCoverH2ClientLargeReads(t *testing.T) {
 	const size = 512 << 10
 	pinged := make(chan bool, 1)
+	wrote := make(chan string, 1)
+	start := time.Now()
 	url := cvH2cServe(t, func(p *cvH2cPeer, _ int) {
 		p.settings()
 		id, _, ok := p.request()
@@ -471,7 +473,8 @@ func TestCoverH2ClientLargeReads(t *testing.T) {
 			out = h2AppendFrameHeader(out, h2FrameData, flags, id, len(chunk))
 			out = append(out, chunk...)
 		}
-		p.write(out)
+		_, err := p.conn.Write(out)
+		wrote <- fmt.Sprintf("the server wrote the response %v after the request began, with %v", time.Since(start), err)
 		p.frame(h2FramePing, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8)
 		for {
 			f, _, ok := p.await(h2FramePing)
@@ -493,13 +496,25 @@ func TestCoverH2ClientLargeReads(t *testing.T) {
 	t.Cleanup(client.Close)
 	resp, err := client.Go(mustRequest(t, "GET", url, nil)).Wait()
 	if err != nil {
-		t.Fatal(err)
+		// A Windows runner once timed the request out (CI 47378559088): say
+		// how far the server got with the response.
+		server := "the server had not written the response"
+		select {
+		case server = <-wrote:
+		case <-time.After(time.Second):
+		}
+		t.Fatalf("%v after %v; %s", err, time.Since(start), server)
 	}
 	if n := len(readBody(t, resp)); n != size {
 		t.Fatalf("body of %d bytes, want %d", n, size)
 	}
-	if !<-pinged {
-		t.Fatal("PING not acknowledged")
+	select {
+	case ok := <-pinged:
+		if !ok {
+			t.Fatal("PING not acknowledged")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the server did not see the PING acknowledged")
 	}
 }
 

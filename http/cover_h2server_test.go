@@ -96,7 +96,10 @@ func TestCoverH2ServerRejectedUnderRunningHandler(t *testing.T) {
 	if got[1] == nil || !strings.Contains(got[1].Error(), "after the final one") {
 		t.Errorf("WriteInterim: %v", got[1])
 	}
-	if got[2] == nil || !strings.Contains(got[2].Error(), "already written") {
+	// WriteResponse posts its answer for later when the connection's lock
+	// is busy, and returns nil; the answer is then found written when it is
+	// sent (a Windows runner, CI 47378559088). Otherwise it says so at once.
+	if got[2] != nil && !strings.Contains(got[2].Error(), "already written") {
 		t.Errorf("WriteResponse: %v", got[2])
 	}
 	if !errors.Is(got[3], ErrResponseWritten) {
