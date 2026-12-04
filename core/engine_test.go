@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1625,52 +1626,139 @@ func TestRemoteAddrPort(t *testing.T) {
 	} {
 		for _, pollers := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/pollers=%v", tc.name, pollers), func(t *testing.T) {
-				got := make(chan [2]string, 1)
-				config := DefaultConfig()
-				config.SplitEventLoops, config.EventLoopCount = pollers, 2
-				server, err := New(config, Binding{Addr: tc.listen, Handler: HandlerFuncs{Data: func(c *Connection, _ []byte) {
-					remote := ""
-					if addr := c.RemoteAddr(); addr != nil {
-						remote = addr.String()
+				// A listener on both stacks holds the wildcard address, and
+				// outside Linux another process may hold 127.0.0.1 on the
+				// same port beside it, which then takes the dial; see
+				// loopbackHeldElsewhere. Such a port is given up for another.
+				for attempt := 1; ; attempt++ {
+					if checkRemoteAddrPort(t, tc.listen, tc.dial, pollers, tc.name == "dualstack") {
+						return
 					}
-					select {
-					case got <- [2]string{c.RemoteAddrPort().String(), remote}:
-					default:
+					if attempt == 5 {
+						t.Fatal("every port the listener was given was held on 127.0.0.1 by another socket")
 					}
-				}}})
-				if err != nil {
-					t.Skipf("listen %s: %v", tc.listen, err)
-				}
-				addr, err := server.LocalAddr()
-				if err != nil {
-					t.Fatal(err)
-				}
-				done := make(chan error, 1)
-				go func() { done <- server.Run() }()
-				t.Cleanup(func() {
-					server.Stop()
-					<-done
-					_ = server.Close()
-				})
-				_, port, _ := net.SplitHostPort(addr.String())
-				conn, err := net.DialTimeout("tcp", net.JoinHostPort(tc.dial, port), 5*time.Second)
-				if err != nil {
-					t.Skipf("dial %s: %v", tc.dial, err)
-				}
-				defer conn.Close()
-				if _, err = conn.Write([]byte("hi")); err != nil {
-					t.Fatal(err)
-				}
-				select {
-				case addrs := <-got:
-					want := conn.LocalAddr().String()
-					if addrs[0] != want || addrs[1] != want {
-						t.Fatalf("RemoteAddrPort %q, RemoteAddr %q; the peer dialed from %q", addrs[0], addrs[1], want)
-					}
-				case <-time.After(5 * time.Second):
-					t.Fatal("no data reached the server")
 				}
 			})
 		}
 	}
+}
+
+// checkRemoteAddrPort runs one TestRemoteAddrPort case on a fresh engine. It
+// reports false, having failed nothing, when the dial went to another socket
+// holding 127.0.0.1 on the port the wildcard listener was given.
+func checkRemoteAddrPort(t *testing.T, listen, dial string, pollers, wildcard bool) bool {
+	t.Helper()
+	got := make(chan [2]string, 1)
+	config := DefaultConfig()
+	config.SplitEventLoops, config.EventLoopCount = pollers, 2
+	server, err := New(config, Binding{Addr: listen, Handler: HandlerFuncs{Data: func(c *Connection, _ []byte) {
+		remote := ""
+		if addr := c.RemoteAddr(); addr != nil {
+			remote = addr.String()
+		}
+		select {
+		case got <- [2]string{c.RemoteAddrPort().String(), remote}:
+		default:
+		}
+	}}})
+	if err != nil {
+		t.Skipf("listen %s: %v", listen, err)
+	}
+	addr, err := server.LocalAddr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Run() }()
+	defer func() {
+		server.Stop()
+		<-done
+		_ = server.Close()
+	}()
+	_, port, _ := net.SplitHostPort(addr.String())
+	if wildcard && loopbackHeldElsewhere(port) {
+		t.Logf("127.0.0.1:%s is held by another socket; trying another port", port)
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(dial, port), 5*time.Second)
+	if err != nil {
+		t.Skipf("dial %s: %v", dial, err)
+	}
+	defer conn.Close()
+	if _, err = conn.Write([]byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case addrs := <-got:
+		want := conn.LocalAddr().String()
+		if addrs[0] != want || addrs[1] != want {
+			t.Fatalf("RemoteAddrPort %q, RemoteAddr %q; the peer dialed from %q", addrs[0], addrs[1], want)
+		}
+		return true
+	case <-time.After(5 * time.Second):
+		if wildcard && loopbackHeldElsewhere(port) {
+			t.Logf("127.0.0.1:%s was taken by another socket during the dial; trying another port", port)
+			return false
+		}
+		t.Fatalf("no data reached the server listening on %v from %v", addr, conn.LocalAddr())
+		return false
+	}
+}
+
+// TestLoopbackHeldElsewhere checks the probe TestRemoteAddrPort relies on:
+// on the systems it probes, it reports a port another socket holds on
+// 127.0.0.1, and not one only a wildcard listener holds.
+func TestLoopbackHeldElsewhere(t *testing.T) {
+	switch runtime.GOOS {
+	case "darwin", "dragonfly", "freebsd", "netbsd", "openbsd":
+	default:
+		t.Skip("the probe applies to macOS and the BSDs")
+	}
+	server, err := New(DefaultConfig(), Binding{Addr: ":0", Handler: HandlerFuncs{}})
+	if err != nil {
+		t.Skipf("listen :0: %v", err)
+	}
+	defer server.Close()
+	addr, err := server.LocalAddr()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, _ := net.SplitHostPort(addr.String())
+	if loopbackHeldElsewhere(port) {
+		t.Fatalf("127.0.0.1:%s reported held beside the wildcard listener alone", port)
+	}
+	other, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		t.Skipf("bind 127.0.0.1:%s beside the wildcard listener: %v", port, err)
+	}
+	defer other.Close()
+	if !loopbackHeldElsewhere(port) {
+		t.Fatalf("127.0.0.1:%s not reported held while another socket listens there", port)
+	}
+}
+
+// loopbackHeldElsewhere reports whether a socket other than a wildcard
+// listener holds 127.0.0.1:port. On macOS and the BSDs a socket with
+// SO_REUSEADDR, which net.Listen sets, may bind a specific address on a port
+// a wildcard socket holds, and the kernel may give a wildcard listener a port
+// such a socket holds already, or give the port to such a socket later. A
+// connection to 127.0.0.1 on that port then goes to the more specific
+// socket, in whatever process holds it: a full race run of the module on
+// macOS lost TestRemoteAddrPort's dualstack dial to an editor's helper
+// listening on 127.0.0.1. A probe bound there likewise succeeds beside the
+// wildcard listener and fails only beside such a socket. Linux refuses the
+// bind beside a wildcard listener, so nothing else can take the dial there,
+// and elsewhere the probe would not tell the two apart; it reports false.
+func loopbackHeldElsewhere(port string) bool {
+	switch runtime.GOOS {
+	case "darwin", "dragonfly", "freebsd", "netbsd", "openbsd":
+	default:
+		return false
+	}
+	ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", port))
+	if err != nil {
+		return errors.Is(err, syscall.EADDRINUSE)
+	}
+	_ = ln.Close()
+	return false
 }
