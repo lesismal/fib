@@ -660,31 +660,44 @@ func (p *adaptivePool) kick() {
 // run once half the queue is free lets them queue a run of tasks.
 func (p *adaptivePool) lowWater() int { return int(p.ring.limit / 2) }
 
-// waitForRoom parks a submitter that found the queue full until it is
-// granted a place, making sure first that a worker is on its way to drain the
-// queue, and reports whether it took a token that it must give back once it
-// has tried the queue again (see pushSlow), and whether the pool is still
-// running.
+// waitForRoom queues task for a submitter that found the queue full, or
+// parks it until it is granted a place, making sure first that a worker is on
+// its way to drain the queue. It reports what queuing the task did, pushFull
+// if it parked instead, and whether the pool is still running.
 //
 // It takes no lock, so that the submitters waiting for room never stand
 // between a worker and the lock, nor wake all together to take it in turn,
 // as they did waiting on a condition variable under it: with many of them,
 // workers left the queue empty waiting for the lock to wake them. A waiter
-// counts itself in roomWaiting and then looks at the queue again, and a
-// worker takes a task and then looks at the count, so the sequentially
-// consistent atomics let one of them see the other.
-func (p *adaptivePool) waitForRoom() (granted, running bool) {
+// counts itself in roomWaiting and then tries the queue again, and a worker
+// takes a task, hands its cell back and then looks at the count, so the
+// sequentially consistent atomics let one of them see the other.
+//
+// The waiter tries the queue itself rather than read its length: a queue
+// whose length shows room may still turn a task away, while a worker that
+// has taken the task in the cell the tail reached has yet to hand the cell
+// back. Waiters that took such a length for room tried again at once, and
+// spun until the worker did; many of them spinning kept the worker, preempted
+// or just woken, waiting behind them for the CPU, and a pool of 8 workers
+// took over 30 seconds for 40,000 tasks (CI 47335828529). They now park, and
+// the worker grants them places once it has handed the cell back.
+func (p *adaptivePool) waitForRoom(task Task) (r pushResult, running bool) {
 	p.kick()
 	p.roomWaiting.Add(1)
-	if p.stopped.Load() || p.ring.len() < int(p.ring.limit) {
-		// Room, or stop, came first: take the count back, or, if every
-		// waiter counted has been granted a place since, the token on its
-		// way for one of them.
-		granted = p.cancelRoomWait()
-		return granted, !p.stopped.Load()
+	if !p.stopped.Load() {
+		if r = p.ring.put(task); r == pushFull {
+			<-p.room
+			p.roomGranted.Add(-1)
+			return pushFull, !p.stopped.Load()
+		}
 	}
-	<-p.room
-	return true, !p.stopped.Load()
+	// Queued, or stopped: take the count back, or, if every waiter counted
+	// has been granted a place since, the token on its way for one of them,
+	// giving the place back.
+	if p.cancelRoomWait() {
+		p.roomGranted.Add(-1)
+	}
+	return r, !p.stopped.Load()
 }
 
 // cancelRoomWait takes a waiter's count back from roomWaiting, or, when
@@ -798,27 +811,26 @@ func (p *adaptivePool) trySubmit(task Task) bool {
 
 // pushSlow queues task once the queue was found full, waiting for room
 // while it stays full, and reports false if the pool stopped first. A
-// submitter granted a place gives it back once it has tried the queue, so
-// that the place counts as free again whether it took it or found it taken
-// by a submission that did not wait.
+// submitter granted a place gives it back once it has had it, so that the
+// place counts as free again whether it takes it or finds it taken by a
+// submission that did not wait.
 func (p *adaptivePool) pushSlow(task Task) bool {
 	for {
 		if p.stopped.Load() {
 			return false
 		}
 		r := p.ring.put(task)
+		if r == pushFull {
+			var running bool
+			if r, running = p.waitForRoom(task); r == pushFull && !running {
+				return false
+			}
+		}
 		if r != pushFull {
 			if r == pushedDeep {
 				p.deep()
 			}
 			return true
-		}
-		granted, running := p.waitForRoom()
-		if granted {
-			p.roomGranted.Add(-1)
-		}
-		if !running {
-			return false
 		}
 	}
 }

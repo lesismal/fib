@@ -1,7 +1,11 @@
 package taskpool
 
 import (
+	"fmt"
 	"math/rand/v2"
+	"runtime"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -515,6 +519,9 @@ func TestAdaptiveManySubmittersWaitingForRoom(t *testing.T) {
 	tp := NewAdaptive(AdaptiveConfig{MaxWorkers: 8, QueueSize: 16})
 	defer tp.Stop()
 	var counts [submitters * perSubmitter]atomic.Int32
+	// The submitters count what was turned away rather than report it, since
+	// after a timeout Stop turns them away once the test has returned.
+	var rejected atomic.Int32
 	var submitted, ran sync.WaitGroup
 	ran.Add(len(counts))
 	for s := 0; s < submitters; s++ {
@@ -524,7 +531,7 @@ func TestAdaptiveManySubmittersWaitingForRoom(t *testing.T) {
 			for i := 0; i < perSubmitter; i++ {
 				index := s*perSubmitter + i
 				if !tp.Go(func() { counts[index].Add(1); ran.Done() }) {
-					t.Errorf("task %d rejected before Stop", index)
+					rejected.Add(1)
 					ran.Done()
 				}
 			}
@@ -535,7 +542,14 @@ func TestAdaptiveManySubmittersWaitingForRoom(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("submitters waiting for room did not all get their tasks in")
+		run := 0
+		for i := range counts {
+			run += int(counts[i].Load())
+		}
+		t.Fatalf("submitters waiting for room did not all get their tasks in: %d of %d ran\n%s", run, len(counts), adaptiveState(tp))
+	}
+	if n := rejected.Load(); n > 0 {
+		t.Fatalf("%d tasks rejected before Stop", n)
 	}
 	for i := range counts {
 		if got := counts[i].Load(); got != 1 {
@@ -594,4 +608,64 @@ func TestAdaptiveStopReleasesSubmittersWaitingForRoom(t *testing.T) {
 	if got := b.peak.Load(); got > 2 {
 		t.Fatalf("%d tasks ran at once in a pool of 2 workers", got)
 	}
+}
+
+// adaptiveState describes an adaptive pool's shards, and where its
+// goroutines wait, for a test that found it stalled.
+func adaptiveState(tp *TaskPool) string {
+	var b strings.Builder
+	backend := tp.backend.(*adaptiveBackend)
+	fmt.Fprintf(&b, "budget extra %d\n", backend.budget.extra.Load())
+	for i, p := range backend.shards {
+		p.mu.Lock()
+		idle := len(p.idle)
+		p.mu.Unlock()
+		fmt.Fprintf(&b, "shard %d: queued %d/%d workers %d idle %d/%d waking %d roomWaiting %d roomGranted %d roomGranting %v tokens %d submitting %d\n",
+			i, p.ring.len(), p.ring.limit, p.workers.Load(), p.idleCount.Load(), idle, p.waking.Load(),
+			p.roomWaiting.Load(), p.roomGranted.Load(), p.roomGranting.Load(), len(p.room), p.submitting.Load())
+	}
+	// Goroutines grouped by the taskpool frames they stand in.
+	buf := make([]byte, 64<<20)
+	buf = buf[:runtime.Stack(buf, true)]
+	where := map[string]int{}
+	for _, g := range strings.Split(string(buf), "\n\n") {
+		lines := strings.Split(g, "\n")
+		if len(lines) == 0 {
+			continue
+		}
+		state := lines[0]
+		if i := strings.Index(state, "["); i >= 0 {
+			state = state[i:]
+			if j := strings.Index(state, ","); j >= 0 {
+				state = state[:j] + "]"
+			}
+		}
+		var frames []string
+		for _, l := range lines[1:] {
+			if strings.HasPrefix(l, "\t") {
+				l = strings.TrimSpace(l)
+				if i := strings.LastIndex(l, "/"); i >= 0 {
+					l = l[i+1:]
+				}
+				if i := strings.Index(l, " +"); i >= 0 {
+					l = l[:i]
+				}
+				if strings.HasPrefix(l, "adaptive.go") || strings.HasPrefix(l, "ring.go") || strings.HasPrefix(l, "taskpool.go") {
+					frames = append(frames, l)
+				}
+			}
+		}
+		if len(frames) > 0 {
+			where[state+" "+strings.Join(frames, " < ")]++
+		}
+	}
+	keys := make([]string, 0, len(where))
+	for k := range where {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(&b, "%5d %s\n", where[k], k)
+	}
+	return b.String()
 }
