@@ -848,7 +848,7 @@ func TestPSIEdges(t *testing.T) {
 	body = append(body, 0xe1, 0x00, 0xf0, 0x00)                          // PCR PID, no program info
 	body = append(body, 0x06, 0xe1, 0x00, 0xf0, 4, 0x05, 2, 'x', 'y')    // private, not Opus
 	body = append(body, 0x02, 0xe1, 0x01, 0xf0, 0)                       // MPEG-2 video
-	body = append(body, 0x06, 0xe1, 0x02, 0xf0, 6, 0x05, 4, 'O', 'p', 0) // descriptor cut short
+	body = append(body, 0x06, 0xe1, 0x02, 0xf0, 5, 0x05, 4, 'O', 'p', 0) // descriptor cut short
 	body = append(body, 0x0f, 0xe1, 0x03, 0xf0, 40)                      // ES info past the end
 	sec := append([]byte{2, 0xb0, 0, 0, 1, 0xc3, 0, 0}, body...)
 	d.Write(tsPacket(0x1020, true, 0, append([]byte{0}, finishSectionRaw(sec)...)))
@@ -884,12 +884,13 @@ func TestPESEdges(t *testing.T) {
 		t.Fatal("no stream")
 	}
 	for _, pes := range [][]byte{
-		{0, 0, 2, 0xc0, 0, 0, 0x80, 0x80, 5},             // bad start code
-		{0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 40},            // header past the end
-		{0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 2, 0, 0},       // PTS cut short
-		{0, 0, 1, 0xc0, 0, 0, 0x80, 0xc0, 5, 0, 0, 0, 0}, // DTS cut short
-		{0, 0, 1, 0xc0, 0, 0, 0x80, 0x00, 0, 1, 2},       // no PTS, none before
-		{0, 0, 1, 0xc0, 0, 50, 0x80, 0x00, 0, 1, 2},      // shorter than its length
+		{0, 0, 2, 0xc0, 0, 0, 0x80, 0x80, 5},                // bad start code
+		{0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 40},               // header past the end
+		{0, 0, 1, 0xc0, 0, 0, 0x80, 0x80, 2, 0, 0},          // PTS cut short
+		{0, 0, 1, 0xc0, 0, 0, 0x80, 0xc0, 5, 0, 0, 0, 0},    // DTS cut short
+		{0, 0, 1, 0xc0, 0, 0, 0x80, 0xc0, 5, 0, 0, 0, 0, 0}, // header too short for a DTS
+		{0, 0, 1, 0xc0, 0, 0, 0x80, 0x00, 0, 1, 2},          // no PTS, none before
+		{0, 0, 1, 0xc0, 0, 50, 0x80, 0x00, 0, 1, 2},         // shorter than its length
 	} {
 		s.inPES, s.broken, s.pesLen = true, false, 0
 		s.pes = append(s.pes[:0], pes...)

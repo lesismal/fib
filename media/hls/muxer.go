@@ -353,6 +353,10 @@ func (m *Muxer) packet(pkt *av.Packet) {
 			// new timeline begins after a discontinuity.
 			m.endSegment(nil, 0)
 			m.start(false)
+			if m.writer == nil {
+				// The format made no writer for the new timeline.
+				return
+			}
 		}
 	}
 	if m.waitKey {
