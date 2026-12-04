@@ -121,7 +121,10 @@ func TestH2BufferedBodiesCountedAgain(t *testing.T) {
 	config := DefaultConfig()
 	config.MaxBodyBytes = budget
 	config.HTTP2.MaxBufferedBodyBytes = budget
-	config.ReadBodyTimeout = 200 * time.Millisecond
+	// The timeout runs from each stream's HEADERS, so it bounds stream 3's
+	// 210000 bytes too: 200ms was not enough for them on a Windows runner
+	// under the race detector (CI 47390008216).
+	config.ReadBodyTimeout = time.Second
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		_ = c.Respond(stdhttp.StatusOK, "text/plain", []byte(strconv.Itoa(len(c.Body()))))
 	})))
