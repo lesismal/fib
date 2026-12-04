@@ -3,6 +3,7 @@
 package listener
 
 import (
+	"errors"
 	"net"
 	"strconv"
 	"syscall"
@@ -43,16 +44,22 @@ func TestCreateSpreadIPv6(t *testing.T) {
 	if err != nil {
 		t.Skip("no IPv6 loopback:", err)
 	}
-	port := probe.Addr().(*net.TCPAddr).Port
 	probe.Close()
+	port := freeIPv6Port(t)
 	for _, network := range []string{"tcp", "tcp6"} {
 		o := Options{Network: network, Backlog: 16}
 		fd, err := Create(o, net.JoinHostPort("::1", "0"), true, true)
 		if err != nil {
 			t.Fatalf("%s: %v", network, err)
 		}
-		// An explicit port is the one that is claimed.
+		// An explicit port is the one that is claimed. The port was free
+		// when probed, but a test running beside this one may take it
+		// first (CI 47374135044), so a port in use is probed for again.
 		fd2, err := Create(o, net.JoinHostPort("::1", strconv.Itoa(port)), true, true)
+		for tries := 0; errors.Is(err, syscall.EADDRINUSE) && tries < 5; tries++ {
+			port = freeIPv6Port(t)
+			fd2, err = Create(o, net.JoinHostPort("::1", strconv.Itoa(port)), true, true)
+		}
 		if err != nil {
 			syscall.Close(fd)
 			t.Fatalf("%s, port %d: %v", network, port, err)
@@ -179,4 +186,15 @@ func TestListenerErrorsOnBadInput(t *testing.T) {
 	if port := sockaddrPort(&syscall.SockaddrUnix{Name: "x"}); port != 0 {
 		t.Errorf("sockaddrPort(unix) = %d", port)
 	}
+}
+
+// freeIPv6Port is a TCP port on ::1 that was free when it looked.
+func freeIPv6Port(t *testing.T) int {
+	t.Helper()
+	probe, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	return probe.Addr().(*net.TCPAddr).Port
 }

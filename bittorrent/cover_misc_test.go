@@ -421,15 +421,29 @@ func TestDialPaths(t *testing.T) {
 		}
 		tor.connectPeersLocked(time.Now())
 	})
-	self := next()
-	self.SetDeadline(time.Now().Add(wireTimeout))
-	hs := make([]byte, peer.HandshakeLen)
-	if _, err := io.ReadFull(self, hs); err != nil {
-		t.Fatal(err)
-	}
-	h, err := peer.ParseHandshake(hs)
-	if err != nil {
-		t.Fatal(err)
+	// EncryptionAllow dials again with MSE once a plaintext dial fails, so
+	// a retry of an earlier step's dial may come first (CI 47374135044):
+	// the dial this step makes opens with a plaintext handshake.
+	var (
+		self net.Conn
+		h    peer.Handshake
+	)
+	for tries := 0; self == nil; tries++ {
+		if tries == 4 {
+			t.Fatal("no dial opened with a plaintext handshake")
+		}
+		c := next()
+		c.SetDeadline(time.Now().Add(wireTimeout))
+		hs := make([]byte, peer.HandshakeLen)
+		if _, err := io.ReadFull(c, hs); err != nil {
+			c.Close()
+			continue
+		}
+		if parsed, err := peer.ParseHandshake(hs); err == nil {
+			self, h = c, parsed
+		} else {
+			c.Close()
+		}
 	}
 	h.PeerID = c.peerID
 	if _, err := self.Write(peer.AppendHandshake(nil, &h)); err != nil {

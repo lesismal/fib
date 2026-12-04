@@ -286,9 +286,14 @@ func TestConnCongestion(t *testing.T) {
 		if err := c.SendPiece(0, 0, make([]byte, 1000)); err != nil {
 			t.Fatal(err)
 		}
-		// The piece is stuck in the pipe, nobody reading it.
-		if !c.Congested() {
-			t.Fatal("not congested")
+		// The piece is stuck in the pipe, nobody reading it. It is flushed,
+		// and found congesting, once the read round that delivered the
+		// handshake ends, which may be after SendPiece returns (CI
+		// 47374135044).
+		for deadline := time.Now().Add(testTimeout); !c.Congested(); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("not congested")
+			}
 		}
 		if drain {
 			p.read(4 + 9 + 1000)
