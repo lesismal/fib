@@ -142,7 +142,13 @@ func TestCcDoEdgeCases(t *testing.T) {
 
 	// No callback: the request still goes.
 	client.Do(mustRequest(t, stdhttp.MethodGet, base+"/nil-callback", nil), nil)
-	server.awaitArrival(t, "/nil-callback")
+	if !server.arrivedWithin("/nil-callback", 10*time.Second) {
+		// With no callback, nothing says why: a Windows runner once never
+		// delivered it (CI 47361724518). A request with one then tells a
+		// connection that failed from a request lost on a working one.
+		_, err := ccvWait(t, client.Go(mustRequest(t, stdhttp.MethodGet, base+"/after", nil)))
+		t.Fatalf("/nil-callback did not arrive; a request with a callback then got %v", err)
+	}
 
 	boom := errors.New("boom")
 	req := mustRequest(t, stdhttp.MethodPost, base+"/unreadable", nil)

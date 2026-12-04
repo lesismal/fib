@@ -319,15 +319,28 @@ func TestDialPaths(t *testing.T) {
 	// handshake.
 	tor.AddPeers(ln.Addr().String())
 	next().Close()
-	// A dial in flight when Refilter refuses its address.
+	// A dial in flight when Refilter refuses its address. The candidate is
+	// dialed again only once the attempt before has been counted failed,
+	// which a slow runner had not done yet when this asked once (CI
+	// 47361724518), so it asks until the dial comes.
 	tor.AddPeers(ln.Addr().String())
-	locked(tor, func() {
-		for _, cand := range tor.pool {
-			cand.nextTry = time.Time{}
+	var hold net.Conn
+	for deadline := time.Now().Add(wireTimeout); hold == nil; {
+		locked(tor, func() {
+			for _, cand := range tor.pool {
+				cand.nextTry = time.Time{}
+			}
+			tor.connectPeersLocked(time.Now())
+		})
+		select {
+		case hold = <-conns:
+			t.Cleanup(func() { hold.Close() })
+		case <-time.After(50 * time.Millisecond):
+			if time.Now().After(deadline) {
+				t.Fatal("no dial")
+			}
 		}
-		tor.connectPeersLocked(time.Now())
-	})
-	hold := next()
+	}
 	waitFor(t, "dial recorded", func() bool {
 		tor.mu.Lock()
 		defer tor.mu.Unlock()

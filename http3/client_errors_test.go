@@ -146,15 +146,22 @@ func (sv *scriptServer) expectClose(t *testing.T, path string, code ErrorCode) {
 // awaitArrival waits for a request for path to reach the server.
 func (sv *scriptServer) awaitArrival(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
+	if !sv.arrivedWithin(path, 10*time.Second) {
+		t.Fatalf("%s did not arrive", path)
+	}
+}
+
+// arrivedWithin reports whether a request for path arrives within wait.
+func (sv *scriptServer) arrivedWithin(path string, wait time.Duration) bool {
+	deadline := time.After(wait)
 	for {
 		select {
 		case got := <-sv.arrived:
 			if got == path {
-				return
+				return true
 			}
 		case <-deadline:
-			t.Fatalf("%s did not arrive", path)
+			return false
 		}
 	}
 }
