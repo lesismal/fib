@@ -61,16 +61,6 @@ func nextPow2(n int) int {
 // a piece, counted from the 16 KiB leaves as BEP 52's base layer is.
 func (t *Torrent) pieceLayerIndex() int { return log2(t.info.PieceLength / metainfo.BlockSize) }
 
-// fileByRoot finds the file whose pieces root is root: its index, or -1.
-func (t *Torrent) fileByRoot(root [32]byte) int {
-	for i, f := range t.info.FileList() {
-		if f.PiecesRoot == root && f.Length > 0 {
-			return i
-		}
-	}
-	return -1
-}
-
 func filePieceCount(f metainfo.File, pl int64) int {
 	return int((f.Length + pl - 1) / pl)
 }
