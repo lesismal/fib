@@ -746,14 +746,7 @@ func (n *Node) put(a *args, from netip.AddrPort, now time.Time) *Error {
 		}
 		return &Error{Code: ErrCodeProtocol, Msg: err.Error()}
 	}
-	if err := n.items.put(it, a.Cas, now); err != nil {
-		var e *Error
-		if errors.As(err, &e) {
-			return e
-		}
-		return &Error{Code: ErrCodeServer, Msg: err.Error()}
-	}
-	return nil
+	return n.items.put(it, a.Cas, now)
 }
 
 // addNodes puts the K closest nodes to target into a response, if the

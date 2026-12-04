@@ -145,7 +145,7 @@ type storedItem struct {
 // put stores an item that passed Verify, under BEP 44's rules for
 // replacing a mutable one: cas, when given, must be the stored sequence
 // number, and the new one must not be lower, nor equal with another value.
-func (s *itemStore) put(it *Item, cas *int64, now time.Time) error {
+func (s *itemStore) put(it *Item, cas *int64, now time.Time) *Error {
 	target := it.Target()
 	old := s.items[target]
 	if old != nil && it.Mutable() {

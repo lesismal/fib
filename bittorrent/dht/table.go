@@ -42,14 +42,6 @@ func (e *entry) good(now time.Time) bool {
 
 func (e *entry) bad() bool { return e.failures >= badFailures }
 
-// lastSeen is when the node last showed it was there.
-func (e *entry) lastSeen() time.Time {
-	if e.lastQuery.After(e.lastReply) {
-		return e.lastQuery
-	}
-	return e.lastReply
-}
-
 // bucket is a k-bucket: the live nodes, least recently seen first, and the
 // replacement cache of nodes that answered while it was full, most recent
 // last.
