@@ -182,6 +182,11 @@ func TestRelayEchoDoesNotDeadlock(t *testing.T) {
 	if !bytes.Equal(got, payload) {
 		t.Fatal("the echo differs from what was sent")
 	}
+	// A chunk is counted once its Send has returned (a spliced one once the
+	// splice ends), which the client can read before: the counts catch up.
+	relayWait(t, "the relay to count every byte", func() bool {
+		return r.relay.Bytes(RelayA) == total && r.relay.Bytes(RelayB) == total
+	})
 	if a, b := r.relay.Bytes(RelayA), r.relay.Bytes(RelayB); a != total || b != total {
 		t.Fatalf("Bytes: A %d, B %d, want %d each", a, b, total)
 	}
