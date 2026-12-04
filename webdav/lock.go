@@ -290,10 +290,7 @@ func (m *MemLS) Create(now time.Time, details LockDetails) (string, error) {
 	if m.MaxLocks > 0 && len(m.byToken) >= m.MaxLocks {
 		return "", ErrTooManyLocks
 	}
-	token, err := newToken()
-	if err != nil {
-		return "", err
-	}
+	token := newToken()
 	m.add(&memLock{Lock: Lock{Token: token, LockDetails: details, Expires: expiry(now, details.Duration)}})
 	return token, nil
 }
@@ -384,12 +381,12 @@ func (h *expiryHeap) Pop() any {
 }
 
 // newToken returns a fresh lock token, a urn:uuid URI (RFC 4918, 6.5).
-func newToken() (string, error) {
+// crypto/rand.Read never returns an error: it crashes the program when the
+// system's source fails.
+func newToken() string {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
+	_, _ = rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+	return fmt.Sprintf("urn:uuid:%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

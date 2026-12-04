@@ -95,10 +95,8 @@ func (d *Dir) writeProps(rel string, props map[xml.Name]Property) error {
 	for n, p := range props {
 		stored = append(stored, storedProp{Space: n.Space, Local: n.Local, Lang: p.Lang, XML: string(p.InnerXML)})
 	}
-	data, err := json.Marshal(stored)
-	if err != nil {
-		return err
-	}
+	// A slice of structs of strings always marshals.
+	data, _ := json.Marshal(stored)
 	dir := filepath.Dir(target)
 	if err := d.root.Mkdir(dir, 0o777); err != nil && !errors.Is(err, os.ErrExist) {
 		return confine(err)
