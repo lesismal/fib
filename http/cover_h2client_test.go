@@ -29,6 +29,9 @@ type cvH2cPeer struct {
 	// when, for a test to tell what ended the connection on this side.
 	readErr error
 	readAt  time.Time
+	// frames are the types of the frames next has returned, for a test to
+	// tell what reached this side.
+	frames []h2FrameType
 }
 
 // cvH2cServe runs a fake HTTP/2 server with prior knowledge: serve gets each
@@ -104,6 +107,7 @@ func (p *cvH2cPeer) next() (h2Frame, bool) {
 		if n > 0 {
 			f.payload = append([]byte(nil), f.payload...)
 			p.in = p.in[n:]
+			p.frames = append(p.frames, f.typ)
 			return f, true
 		}
 		m, err := p.conn.Read(buf)

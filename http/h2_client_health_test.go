@@ -22,10 +22,13 @@ func healthConfig(c *ClientConfig) {
 
 // silentPeer reads a request, reports whether the health check's PING came,
 // and then says nothing more, as a server whose connection died without a
-// word would, until the client closes the connection.
+// word would, until the client closes the connection. A connection that
+// ends before the request arrives reports false, so that no test waits for
+// a report that never comes.
 func silentPeer(p *cvH2cPeer, pinged chan<- bool) {
 	p.settings()
 	if _, _, ok := p.request(); !ok {
+		pinged <- false
 		return
 	}
 	got := false
@@ -80,8 +83,21 @@ func TestClientHTTP2HealthCheckFindsDeadConnection(t *testing.T) {
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("took %v", d)
 	}
-	if !<-pinged {
-		t.Fatal("the server saw no PING")
+	// The server's side ends once the client closes the connection, or at
+	// the 20s deadline cvH2cServeWatching sets. Windows CI once had it end
+	// before the request reached it, and this waited for the report until
+	// the binary's timeout (run 47355102632): what it read tells a runner
+	// that stalled the server past the health check from a client that did
+	// not send the request.
+	select {
+	case got := <-pinged:
+		if !got {
+			p := <-peers
+			t.Fatalf("the server saw no PING: it read frames %v, and its read ended %v after the request began with %v",
+				p.frames, p.readAt.Sub(start), p.readErr)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the server's side did not end")
 	}
 }
 
