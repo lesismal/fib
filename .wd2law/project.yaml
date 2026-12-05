@@ -1,0 +1,28 @@
+schema_version: 1
+name: fib
+type: library
+language: en
+timezone: Asia/Hong_Kong
+description: fib — Fast In Balance
+stack:
+    - go
+agents:
+    - claude
+    - codex
+    - gemini
+    - dsh
+conventions:
+    branch: main
+    build: go build ./...
+    test: go test -race ./...
+    verify: "true"
+members:
+    - id: lesismal
+      name: lesismal
+      kind: human
+      key: 46db5434851d
+    - id: agent:claude-code
+      name: claude-code
+      kind: agent
+created_at: "2026-12-06T03:34:57+08:00"
+created_by: lesismal

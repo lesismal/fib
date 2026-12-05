@@ -1,0 +1,4 @@
+- Public API is a contract: no breaking change without a decision record and a version bump.
+- Every exported symbol has a doc comment and a test; run `go test -race ./...` before done.
+- Keep dependencies minimal; adding one needs a `wd2law decide` record.
+- Update CHANGELOG/README examples when behavior changes.

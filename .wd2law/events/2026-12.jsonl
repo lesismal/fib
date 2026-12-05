@@ -1,0 +1,28 @@
+{"ts":"2026-12-06T03:34:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"project.init","to":"library","note":"fib"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"ms.add","id":"M1","to":"planned","note":"Stabilize CI and the taskpool rework"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M1-T01","to":"todo","note":"Benchmark ModeAdaptive's waiter list against b9eeb02 on the benchmark host"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M1-T02","to":"todo","note":"Fix the intermittent tests CI has reported this week"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M1-T03","to":"todo","note":"Measure send-queue buffer shaping and default Date on HTTP/2 and HTTP/3"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"ms.add","id":"M2","to":"planned","note":"fit's open fib requests"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M2-T01","to":"todo","note":"Add WebSocket transport access: forced close and address (A52)"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M2-T02","to":"todo","note":"Add backpressure on WebSocket sends (A53)"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M2-T03","to":"todo","note":"Remove an RTSP server's UDP bindings (A61)"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M2-T04","to":"todo","note":"Spike: QUIC DATAGRAM frames and a raw QUIC endpoint on a UDP binding (A50, A54)"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M2-T05","to":"todo","note":"Spike: packet device descriptor on the poller (A51)"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M2-T06","to":"todo","note":"Finish A18: when a request arrived, without a hook"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"ms.add","id":"M3","to":"planned","note":"Benchmark coverage for unmeasured hot paths"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M3-T01","to":"todo","note":"Benchmark KCP ARQ, FEC and crypt against kcp-go"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M3-T02","to":"todo","note":"Benchmark STUN parsing and TURN relay"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M3-T03","to":"todo","note":"Benchmark media hub fan-out and the muxers"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M3-T04","to":"todo","note":"Benchmark uTP against libutp and the SOCKS relay"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M3-T05","to":"todo","note":"Benchmark WebDAV PROPFIND, PUT/GET and locks"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M3-T06","to":"todo","note":"Benchmark UDP batching/GSO alone and the HTTP/2 client with many streams"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"ms.add","id":"M4","to":"planned","note":"Optimize partially optimized paths"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M4-T01","to":"todo","note":"Profile and optimize TLS handshakes"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M4-T02","to":"todo","note":"Optimize permessage-deflate compress path"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M4-T03","to":"todo","note":"Profile arpc's call path, SCTP, SRTP AES-CM and bencode"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"ms.add","id":"M5","to":"planned","note":"Interop jobs blocking and planned roadmap items"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M5-T01","to":"todo","note":"Make webrtc-interop and media-interop CI jobs blocking"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M5-T02","to":"todo","note":"Send cas in BitTorrent DHT mutable puts"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M5-T03","to":"todo","note":"Persist DHT node state and add a fast-resume file to the BitTorrent client"}
+{"ts":"2026-12-06T03:37:57+08:00","by":"lesismal","actor":"agent:claude-code","branch":"main","kind":"task.add","id":"M5-T04","to":"todo","note":"Run the QUIC Interop Runner against mvfst"}
