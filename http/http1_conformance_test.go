@@ -377,7 +377,7 @@ func TestHTTP1ConformanceServerHandlerClose(t *testing.T) {
 }
 
 func TestHTTP1ConformanceServerChunkedRequestWithTrailers(t *testing.T) {
-	addr := serveHTTP1(t, func(c *Context) {
+	addr := serveWholeHTTP1(t, func(c *Context) {
 		body, _ := io.ReadAll(c.Request.Body)
 		sum := sha256.Sum256(body)
 		_ = c.Respond(200, "text/plain", fmt.Appendf(nil, "%v %d %t %s", c.Request.TransferEncoding, len(body),
@@ -856,7 +856,7 @@ func TestHTTP1ConformanceServerWithCurl(t *testing.T) {
 	curl := requireCurl(t)
 	path, data := randomFile(t, 2<<20+99)
 	files := fileHandler(path)
-	addr := serveHTTP1(t, func(c *Context) {
+	addr := serveWholeHTTP1(t, func(c *Context) {
 		switch c.Request.URL.Path {
 		case "/echo":
 			body, _ := io.ReadAll(c.Request.Body)

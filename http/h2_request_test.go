@@ -310,7 +310,7 @@ func TestH2NewRequestAllocations(t *testing.T) {
 // waits for the handler to have returned first.
 func TestH2RetainedBodyOutlivesHandler(t *testing.T) {
 	released := make(chan error, 64)
-	config := DefaultConfig()
+	config := wholeConfig()
 	setReuse(&config, false)
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		c.Retain()

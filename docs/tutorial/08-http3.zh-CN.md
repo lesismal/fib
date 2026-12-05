@@ -199,7 +199,7 @@ func main() {
 }
 ```
 
-默认情况下响应 body 在回调前已整体缓冲；`ClientConfig.StreamResponseBody` 让大 body 边到边交付。超时或取消只重置自己那条流，而且只有服务端标记为未处理的请求才会重试。这里只是指路——完整的客户端内容见第 [20](20-clients.zh-CN.md) 章。
+`DefaultClientConfig` 打开了 `ClientConfig.StreamResponseBody`：4 KiB 以内的响应 body 在回调前整体缓冲，更大的或没有声明长度的边到边交付。超时或取消只重置自己那条流，而且只有服务端标记为未处理的请求才会重试。这里只是指路——完整的客户端内容见第 [20](20-clients.zh-CN.md) 章。
 
 ## 迁移、早期数据与限制
 

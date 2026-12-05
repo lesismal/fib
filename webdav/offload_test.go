@@ -200,6 +200,7 @@ func newPoolServer(t *testing.T, size int, config fibhttp.Config, h2 bool) (*cli
 func TestOffloadRunsAllWorkOnPool(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	for _, h2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
 			c, fs, pool, _ := newPoolServer(t, 2, config, h2)
@@ -262,6 +263,7 @@ type countingWriter struct {
 func TestOffloadPutBackpressure(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.MaxStreamedBodyBytes = 1 << 30
 	for _, h2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
@@ -327,6 +329,7 @@ func TestOffloadPutBackpressure(t *testing.T) {
 func TestOffloadRefused(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	c, fs, pool, _ := newPoolServer(t, 2, config, false)
 	c.expect(201, "PUT", "/a", nil, "x")
 	pool.refuse.Store(true)

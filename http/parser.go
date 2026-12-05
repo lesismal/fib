@@ -81,6 +81,30 @@ const (
 // DefaultStreamRequestBodyBuffer is Config.StreamRequestBodyBuffer's default.
 const DefaultStreamRequestBodyBuffer = 256 << 10
 
+// DefaultStreamRequestBodyThreshold is the StreamRequestBodyThreshold that
+// DefaultConfig sets: a request body larger than this streams to its handler,
+// and a smaller one arrives whole.
+const DefaultStreamRequestBodyThreshold = 4 << 10
+
+// StreamsGRPCAtHeader reports whether r is a gRPC call: an HTTP/2 or HTTP/3
+// POST whose one Content-Type is application/grpc or a subtype of it
+// (application/grpc+proto, application/grpc;charset=...), matched without
+// regard to case. DefaultConfig sets it as StreamRequestBodyAtHeader, so that
+// a call whose client waits for an answer to a first small message before it
+// sends the next reaches its handler from its header rather than never.
+func StreamsGRPCAtHeader(r *stdhttp.Request) bool {
+	if r.ProtoMajor < 2 || r.Method != stdhttp.MethodPost {
+		return false
+	}
+	ct := r.Header["Content-Type"]
+	const prefix = "application/grpc"
+	if len(ct) != 1 || len(ct[0]) < len(prefix) || !strings.EqualFold(ct[0][:len(prefix)], prefix) {
+		return false
+	}
+	rest := ct[0][len(prefix):]
+	return rest == "" || rest[0] == '+' || rest[0] == ';'
+}
+
 type Config struct {
 	// MaxHeaderBytes bounds a request's header: its bytes in HTTP/1, and in
 	// HTTP/2 both its encoded block and its decoded size as RFC 9113
@@ -130,9 +154,10 @@ type Config struct {
 	// cases apart. HTTP/1 paces the client by holding the connection's reads
 	// (see StreamRequestBodyBuffer); HTTP/2, which cannot stop reading for
 	// one stream, by giving the stream's flow-control window back only as
-	// the handler consumes the body. Off, the default, a handler runs only
-	// once its request has arrived whole, body and all, so that Request.Body
-	// holds every byte of it. Package http3 has the same option for HTTP/3.
+	// the handler consumes the body. DefaultConfig turns it on. Off, as in
+	// a Config built without DefaultConfig, a handler runs only once its
+	// request has arrived whole, body and all, so that Request.Body holds
+	// every byte of it. Package http3 has the same option for HTTP/3.
 	StreamRequestBody bool
 	// StreamRequestBodyThreshold keeps the smaller bodies buffered whole when
 	// StreamRequestBody is set: only a body whose Content-Length is larger
@@ -141,8 +166,9 @@ type Config struct {
 	// least this many bytes of it have arrived, so that a handler that knows
 	// its ordinary requests are smaller than this can read Request.Body
 	// whole and leave Context.OnBody to the few endpoints that take large
-	// bodies. Zero streams every body as soon as its header has arrived. It
-	// has no effect without StreamRequestBody.
+	// bodies. Zero streams every body as soon as its header has arrived.
+	// DefaultConfig sets DefaultStreamRequestBodyThreshold (4 KiB). It has
+	// no effect without StreamRequestBody.
 	StreamRequestBodyThreshold int64
 	// StreamRequestBodyAtHeader, with StreamRequestBody, picks requests
 	// whose bodies stream to their handlers as soon as their headers have
@@ -152,7 +178,8 @@ type Config struct {
 	// true for runs its handler at once. A gRPC call needs this through a
 	// proxy: its client may wait for the answer to a small first message
 	// before it sends the next, and the threshold of its body would never
-	// arrive. Nil, the default, leaves every body to the threshold.
+	// arrive. DefaultConfig sets StreamsGRPCAtHeader. Nil leaves every body
+	// to the threshold.
 	StreamRequestBodyAtHeader func(*stdhttp.Request) bool
 	// MaxStreamedBodyBytes bounds a streamed body, which MaxBodyBytes does
 	// not: the point of streaming is to accept an upload larger than the
@@ -372,11 +399,21 @@ func (c *Config) reuse() reuseOptions {
 // as its client likes, they close the connection of a client that stalls or
 // has gone, including one whose unread body has stopped the connection's
 // reads (see ReadTimeout). A Config built without DefaultConfig has none.
+//
+// It also streams request bodies (StreamRequestBody): a body larger than
+// DefaultStreamRequestBodyThreshold reaches its handler as a *BodyStream
+// before it has all arrived, to be taken with Context.OnBody, and a gRPC call
+// does from its header (StreamsGRPCAtHeader). A streamed body is not bounded
+// by MaxBodyBytes; set MaxStreamedBodyBytes to bound it, or turn
+// StreamRequestBody off for handlers that read Request.Body whole.
 func DefaultConfig() Config {
 	return Config{MaxHeaderBytes: 1 << 20, MaxBodyBytes: 16 << 20,
 		ReadHeaderTimeout: DefaultReadHeaderTimeout, ReadBodyTimeout: DefaultReadBodyTimeout,
 		IdleTimeout:   DefaultIdleTimeout,
-		ReuseRequests: true, ReuseHeaders: true, ReuseURLs: true, ReuseContexts: true}
+		ReuseRequests: true, ReuseHeaders: true, ReuseURLs: true, ReuseContexts: true,
+		StreamRequestBody:          true,
+		StreamRequestBodyThreshold: DefaultStreamRequestBodyThreshold,
+		StreamRequestBodyAtHeader:  StreamsGRPCAtHeader}
 }
 
 // Parser incrementally turns arbitrary TCP chunks into complete HTTP requests.

@@ -167,7 +167,7 @@ func TestH2SharedBodyOnlyWhereKept(t *testing.T) {
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			shared := make(chan bool, 1)
-			handler := NewHandler(HandlerFunc(func(c *Context) {
+			handler := newWholeHandler(HandlerFunc(func(c *Context) {
 				if err := tt.send(c); err != nil {
 					t.Error(err)
 				}

@@ -147,7 +147,7 @@ func TestClientStartUpgradeRefusalWhole(t *testing.T) {
 		size   int
 	}{
 		{"below the threshold", streamConfig(64 << 10), "/", len(small)},
-		{"not streaming", DefaultClientConfig(), "/large", 256 << 10},
+		{"not streaming", wholeClientConfig(), "/large", 256 << 10},
 	} {
 		client := newTestClient(t, tc.config)
 		handler := newUpgradeClientTunnel()

@@ -21,6 +21,7 @@ var errBoom = errors.New("boom")
 func uploadConfig() Config {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.StreamRequestBodyBuffer = 64 << 10
 	return config
 }

@@ -343,7 +343,7 @@ func TestHTTP2ConfigClientSettings(t *testing.T) {
 // the one it gave, and serves the request as before.
 func TestHTTP2ConfigAdaptiveWindow(t *testing.T) {
 	const size = 60000
-	config := DefaultConfig()
+	config := wholeConfig()
 	config.HTTP2 = HTTP2Config{StreamWindow: h2DefaultWindow, AdaptiveWindow: true, MaxAdaptiveWindow: 1 << 20}
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		got, _ := io.ReadAll(c.Request.Body)

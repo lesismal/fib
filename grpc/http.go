@@ -45,7 +45,8 @@ import (
 // serves unary and server-streaming calls; a call whose client streams, and
 // above all a bidirectional one whose client waits for replies before it has
 // sent everything, takes Config.StreamRequestBody, with which the call reads
-// its messages as they arrive.
+// its messages as they arrive. Package http's DefaultConfig sets it, with
+// StreamsGRPCAtHeader, so every call there starts from its header.
 //
 // A request that is not a gRPC call is answered as grpc-go answers it: one
 // over HTTP/1 400, one not a POST 405 and one whose Content-Type is not

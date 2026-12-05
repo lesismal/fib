@@ -240,7 +240,7 @@ curl -s -H 'Accept-Encoding: gzip' http://127.0.0.1:8080/static/hello.txt | gunz
 
 ## Uploads: OnBody, SaveBody and resumable uploads
 
-By default a handler runs only after the whole body has arrived. `Config.StreamRequestBody` hands it over as soon as the body begins: the handler takes it through `Context.OnBody` piece by piece, or reads `Request.Body` without waiting (`ErrWouldBlock` when nothing has arrived yet). The body is never buffered whole, and the callback itself is the backpressure: a slow callback stops the connection's reads.
+Without `Config.StreamRequestBody` a handler runs only after the whole body has arrived. `DefaultConfig` sets it, with a 4 KiB threshold and gRPC calls streamed from their headers; it hands a request over as soon as the body begins: the handler takes it through `Context.OnBody` piece by piece, or reads `Request.Body` without waiting (`ErrWouldBlock` when nothing has arrived yet). The body is never buffered whole, and the callback itself is the backpressure: a slow callback stops the connection's reads.
 
 ```go
 config := fibhttp.DefaultConfig()
@@ -370,7 +370,7 @@ Two differences matter. `http.Hijacker` is not implemented (`http.NewResponseCon
 - **Blocking holds the connection.** The handler runs on the worker reading it, so a database call or an upstream request inside an HTTP/1 handler idles that connection. Move slow work to another goroutine with `Retain`/`Release` or `c.Async` (chapter 03).
 - **Request objects are recycled.** `ReuseRequests`, `ReuseHeaders`, `ReuseURLs` and `ReuseContexts` are on in `DefaultConfig`; the `Request`, its `Header`, its `URL` and the `Context` are the handler's only until it returns and releases every `Retain`. Clone what must outlive the request (`Request.Clone`, `Header.Clone`), or turn the options off.
 - **`OnBody` calls nothing inside the handler.** It registers and returns; delivery starts after the handler returns and runs on the connection's worker. `Request.Body` is not readable once `OnBody` has taken the body, and `data` is valid only during the call.
-- **Streaming is off by default.** A large upload is buffered whole and refused with 413 past `MaxBodyBytes` (16 MiB in `DefaultConfig`); it needs `StreamRequestBody` (or `SaveBody`, which works either way).
+- **Streaming is on in `DefaultConfig`.** A body past 4 KiB reaches the handler as a `*BodyStream` that reports `ErrWouldBlock` rather than waiting, so a handler that reads `Request.Body` whole must check `Context.BodyComplete` and use `OnBody` (or `SaveBody`), or the config turns `StreamRequestBody` off. A streamed body is not bounded by `MaxBodyBytes`; set `MaxStreamedBodyBytes`.
 - **Set `c.Header()` before answering.** Every way of answering sends it, but the response's own `Content-Type` and `WriteResponse` header fields win over the same names, and a change after the answer has begun has no effect.
 - **Check the helpers' errors.** `JSON`, `XML` and `HTMLTemplate` send nothing when encoding fails, and a handler that ignores the error leaves the server's empty `200`.
 - **Reading a streamed body never waits.** `Request.Body.Read` reports `fib.ErrWouldBlock` when nothing has arrived; hand the rest over to `OnBody`.

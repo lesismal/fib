@@ -374,12 +374,12 @@ func TestClientHTTP2GoStaysWholeWhenStreaming(t *testing.T) {
 	}
 }
 
-func TestClientHTTP2DefaultDeliversWholeBodyToOnBody(t *testing.T) {
+func TestClientHTTP2WholeBodyToOnBody(t *testing.T) {
 	body := pattern(300 << 10)
 	ts, _, tlsConfig := newH2TestServer(t, func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		_, _ = w.Write(body)
 	})
-	config := DefaultClientConfig()
+	config := wholeClientConfig()
 	config.TLSConfig = tlsConfig
 	client := newTestClient(t, config)
 

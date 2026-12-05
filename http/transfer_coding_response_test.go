@@ -144,7 +144,7 @@ func TestTransferCodingResponseDecodedLimit(t *testing.T) {
 	response := "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n" + chunkedBody(encoded)
 
 	t.Run("buffered", func(t *testing.T) {
-		config := DefaultClientConfig()
+		config := wholeClientConfig()
 		config.MaxResponseBodyBytes = 1 << 10
 		client := newTestClient(t, config)
 		run := streamRun{}

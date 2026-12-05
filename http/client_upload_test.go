@@ -529,6 +529,7 @@ func fibUploadSink(c *Context) {
 func TestClientUploadToFibServer(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	sink := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 	early := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		_ = c.Respond(stdhttp.StatusRequestEntityTooLarge, "text/plain", []byte("too large"))
@@ -602,9 +603,10 @@ func TestClientUploadToFibServer(t *testing.T) {
 // a body of a declared length and for a chunked one, whether the handler gave
 // it to a streamed body or the server refused a body past MaxBodyBytes.
 func TestServerEarlyAnswerLingers(t *testing.T) {
-	streamed := DefaultConfig()
+	streamed := wholeConfig()
 	streamed.StreamRequestBody = true
-	refusing := DefaultConfig()
+	streamed.StreamRequestBodyThreshold = 0
+	refusing := wholeConfig()
 	refusing.MaxBodyBytes = 1 << 20
 	tooLarge := HandlerFunc(func(c *Context) {
 		_ = c.Respond(stdhttp.StatusRequestEntityTooLarge, "text/plain", []byte("too large"))

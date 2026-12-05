@@ -77,6 +77,7 @@ func TestAbortedStreamedPut(t *testing.T) {
 	run := func(t *testing.T, fs FileSystem) {
 		config := fibhttp.DefaultConfig()
 		config.StreamRequestBody = true
+		config.StreamRequestBodyThreshold = 0
 		base := serve(t, &Handler{FileSystem: fs}, config)
 		c := newClient(t, base, false)
 		c.expect(201, "PUT", "/f", nil, "old content")

@@ -240,7 +240,7 @@ curl -s -H 'Accept-Encoding: gzip' http://127.0.0.1:8080/static/hello.txt | gunz
 
 ## 上传：OnBody、SaveBody 与断点续传
 
-默认情况下 handler 要等整个 body 到齐才会运行。`Config.StreamRequestBody` 让 body 一开始到达就把请求交给 handler：handler 通过 `Context.OnBody` 逐段接收，或者不等待地读 `Request.Body`（还没到数据时返回 `ErrWouldBlock`）。整个 body 从不缓冲，回调本身就是背压：回调慢下来，连接的读取就会停下。
+不开 `Config.StreamRequestBody` 时 handler 要等整个 body 到齐才会运行。`DefaultConfig` 打开了它，阈值 4 KiB，gRPC 调用在 header 到达时就走流式；它让 body 一开始到达就把请求交给 handler：handler 通过 `Context.OnBody` 逐段接收，或者不等待地读 `Request.Body`（还没到数据时返回 `ErrWouldBlock`）。整个 body 从不缓冲，回调本身就是背压：回调慢下来，连接的读取就会停下。
 
 ```go
 config := fibhttp.DefaultConfig()
@@ -370,7 +370,7 @@ func main() {
 - **阻塞会占住连接。** handler 跑在读取该连接的 worker 上，所以在 HTTP/1 handler 里做数据库查询或转发上游会让这条连接空转。用 `Retain`/`Release` 或 `c.Async` 把慢活挪到别的 goroutine（第 03 章）。
 - **请求对象会被复用。** `DefaultConfig` 打开了 `ReuseRequests`、`ReuseHeaders`、`ReuseURLs`、`ReuseContexts`；`Request`、它的 `Header`、`URL` 和 `Context` 只在 handler 返回并释放所有 `Retain` 之前属于它。需要越过请求生命周期的内容请拷贝（`Request.Clone`、`Header.Clone`），或者关掉这些选项。
 - **`OnBody` 不会在 handler 内调用回调。** 它只注册然后返回；交付在 handler 返回后开始，在连接的 worker 上运行。`OnBody` 接管 body 后 `Request.Body` 不能再读，`data` 只在本次调用内有效。
-- **流式默认关闭。** 大上传会整体缓冲，超过 `MaxBodyBytes`（`DefaultConfig` 中为 16 MiB）直接 413；需要打开 `StreamRequestBody`（或者用 `SaveBody`，两种模式下都能工作）。
+- **`DefaultConfig` 打开了流式。** 超过 4 KiB 的 body 以 `*BodyStream` 交给 handler，读不到时返回 `ErrWouldBlock` 而不是等待；整体读取 `Request.Body` 的 handler 要先看 `Context.BodyComplete`，再用 `OnBody`（或 `SaveBody`），否则就在配置里关掉 `StreamRequestBody`。流式 body 不受 `MaxBodyBytes` 限制，要设 `MaxStreamedBodyBytes`。
 - **在作答之前设置 `c.Header()`。** 每种作答方式都会发送它，但响应自己的 `Content-Type` 和 `WriteResponse` header 字段优先于同名字段，响应开始之后再改也没有效果。
 - **检查助手的错误。** `JSON`、`XML`、`HTMLTemplate` 编码失败时什么也不发送，忽略错误的 handler 只会留下服务端默认的空 `200`。
 - **读流式 body 不会等待。** 还没有数据时 `Request.Body.Read` 返回 `fib.ErrWouldBlock`；剩下的交给 `OnBody`。

@@ -98,7 +98,7 @@ func TestRespondWithContextBodyIsCopied(t *testing.T) {
 	first := bytes.Repeat([]byte{'a'}, size)
 	second := bytes.Repeat([]byte{'b'}, size)
 	var requests atomic.Int32
-	addr := serve(t, NewHandlerWithConfig(DefaultConfig(), HandlerFunc(func(c *Context) {
+	addr := serve(t, NewHandlerWithConfig(wholeConfig(), HandlerFunc(func(c *Context) {
 		if requests.Add(1) == 1 {
 			// Let the connection go on reading with an answer still queued,
 			// so that the buffer the first request's body was in is free for

@@ -173,6 +173,7 @@ func limitBodyParts(first, rest []byte, h2 bool) (a, b []byte) {
 func TestLimitBodyLowerOfTheTwo(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.MaxStreamedBodyBytes = 2000
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		if err := c.LimitBody(1 << 20); err != nil {
@@ -203,6 +204,7 @@ func TestLimitBodyLowerOfTheTwo(t *testing.T) {
 func TestLimitBodyToNothing(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		if c.LimitBody(0) != nil {
 			return
@@ -238,6 +240,7 @@ func TestLimitBodyToNothing(t *testing.T) {
 func TestLimitBodyEndedPastTheLimitCloses(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	through := make(chan struct{}, 1)
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		if c.LimitBody(limitBodyN) != nil {

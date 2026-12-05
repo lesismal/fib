@@ -272,6 +272,8 @@ func newClient(config ClientConfig, rawURL string, push bool) (*Client, error) {
 	if c.http == nil {
 		hc := fibhttp.DefaultClientConfig()
 		hc.Timeout = config.Timeout
+		// The answer is read whole, with BodyBytes.
+		hc.StreamResponseBody = false
 		c.http, c.own = fibhttp.NewClient(config.Engine, hc), true
 	}
 	if push {

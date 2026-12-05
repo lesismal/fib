@@ -98,8 +98,9 @@ type ClientConfig struct {
 	// and once some of the body has, for one without. The body is then
 	// taken inside the callback with ClientResponse.OnBody, which delivers
 	// it piece by piece, or read from Body without waiting. A callback that
-	// does neither leaves the rest of the body to be thrown away. Off, the
-	// default, the callback runs once the response is complete. Client.Go
+	// does neither leaves the rest of the body to be thrown away.
+	// DefaultClientConfig turns it on. Off, as in a ClientConfig built
+	// without it, the callback runs once the response is complete. Client.Go
 	// always waits for the whole response. The stream's flow control is
 	// given back to the server only as the body is consumed, so a reader
 	// that falls behind slows its own stream down, and no other.
@@ -108,14 +109,16 @@ type ClientConfig struct {
 	// when StreamResponseBody is set: only a body whose content-length is
 	// larger than this, or one without a length, streams, and its callback
 	// is not run until that much of it has arrived. Zero streams every body
-	// as soon as its header has arrived.
+	// as soon as its header has arrived. DefaultClientConfig sets
+	// http.DefaultStreamResponseBodyThreshold (4 KiB).
 	StreamResponseBodyThreshold int64
 	// StreamUnknownLengthAtHeader runs the callback of a body of no declared
 	// length as soon as its header has arrived, rather than once
 	// StreamResponseBodyThreshold of it has, so that a body that trickles,
 	// as server-sent events do, is handed on as it comes. Bodies with a
 	// content-length are kept whole or streamed by the threshold as before.
-	// It has no effect without StreamResponseBody.
+	// DefaultClientConfig turns it on. It has no effect without
+	// StreamResponseBody.
 	StreamUnknownLengthAtHeader bool
 	// MaxStreamedBodyBytes bounds a streamed body, which MaxResponseBodyBytes
 	// does not. Zero, the default, leaves a streamed body unbounded.
@@ -176,17 +179,23 @@ type ClientConfig struct {
 }
 
 // DefaultClientConfig returns the defaults, which zero limits in a
-// ClientConfig also stand for.
+// ClientConfig also stand for. It also streams response bodies, as package
+// http's DefaultClientConfig does: StreamResponseBody, with
+// http.DefaultStreamResponseBodyThreshold and StreamUnknownLengthAtHeader,
+// which a zero ClientConfig leaves off.
 func DefaultClientConfig() ClientConfig {
 	return ClientConfig{
-		Timeout:                30 * time.Second,
-		DialTimeout:            10 * time.Second,
-		HandshakeTimeout:       10 * time.Second,
-		ExpectContinueTimeout:  time.Second,
-		IdleConnTimeout:        90 * time.Second,
-		MaxIdleTimeout:         30 * time.Second,
-		MaxResponseHeaderBytes: 1 << 20,
-		MaxResponseBodyBytes:   64 << 20,
+		Timeout:                     30 * time.Second,
+		DialTimeout:                 10 * time.Second,
+		HandshakeTimeout:            10 * time.Second,
+		ExpectContinueTimeout:       time.Second,
+		IdleConnTimeout:             90 * time.Second,
+		MaxIdleTimeout:              30 * time.Second,
+		MaxResponseHeaderBytes:      1 << 20,
+		MaxResponseBodyBytes:        64 << 20,
+		StreamResponseBody:          true,
+		StreamResponseBodyThreshold: fibhttp.DefaultStreamResponseBodyThreshold,
+		StreamUnknownLengthAtHeader: true,
 	}
 }
 

@@ -20,6 +20,11 @@ import (
 // default.
 const DefaultStreamResponseBodyBuffer = 256 << 10
 
+// DefaultStreamResponseBodyThreshold is the StreamResponseBodyThreshold that
+// DefaultClientConfig sets: a response body larger than this streams to its
+// callback, and a smaller one arrives whole.
+const DefaultStreamResponseBodyThreshold = 4 << 10
+
 var (
 	// ErrResponseAbandoned is what a streamed response body reports when it
 	// was given up: by ClientResponse.Close, or because the callback returned

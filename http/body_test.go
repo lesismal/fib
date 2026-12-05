@@ -812,7 +812,7 @@ func TestStreamRequestBodyRunsOnTheConnectionWorker(t *testing.T) {
 // of it has, and reads every byte of it straight from Request.Body. A
 // threshold without StreamRequestBody changes nothing.
 func TestStreamRequestBodyOffWaitsForTheWholeBody(t *testing.T) {
-	config := DefaultConfig()
+	config := wholeConfig()
 	config.StreamRequestBodyThreshold = 1 << 10
 	called := make(chan bool, 1)
 	addr := serveStreamingServer(t, config, func(c *Context) {
@@ -851,6 +851,7 @@ func TestStreamRequestBodyOffWaitsForTheWholeBody(t *testing.T) {
 func TestStreamRequestBodyWithoutThresholdStreamsEveryBody(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	streamed := make(chan bool, 1)
 	addr := serveStreamingServer(t, config, func(c *Context) {
 		streamed <- c.RequestBody() != nil && !c.BodyComplete()

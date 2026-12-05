@@ -381,7 +381,7 @@ func TestClientHTTPSToTLSServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(HandlerFunc(func(c *Context) {
+	handler := newWholeHandler(HandlerFunc(func(c *Context) {
 		body, _ := io.ReadAll(c.Request.Body)
 		_ = c.Respond(stdhttp.StatusOK, "text/plain", append([]byte(c.Request.URL.Path+" "), body...))
 	}))
@@ -402,7 +402,7 @@ func TestClientHTTPSToTLSServer(t *testing.T) {
 		_ = server.Close()
 	}()
 
-	clientCfg := DefaultClientConfig()
+	clientCfg := wholeClientConfig()
 	clientCfg.TLSConfig = clientConfig
 	client := newTestClient(t, clientCfg)
 	body := strings.Repeat("x", 256<<10)

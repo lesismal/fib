@@ -172,6 +172,7 @@ func streamedPut(t *testing.T, c *client, fs *watchFS, target string) (*io.PipeW
 func TestLockWaitsForStreamedPut(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	for _, h2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
 			fs := newWatchFS()
@@ -212,6 +213,7 @@ func TestLockWaitsForStreamedPut(t *testing.T) {
 func TestPutMoveSerialize(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	fs := newWatchFS()
 	c := newClient(t, serve(t, &Handler{FileSystem: fs}, config), false)
 
@@ -534,6 +536,7 @@ func TestPrincipal(t *testing.T) {
 func TestAbortedPutReleases(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	for _, h2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("h2=%v", h2), func(t *testing.T) {
 			fs := newWatchFS()

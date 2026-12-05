@@ -144,9 +144,10 @@ type ClientConfig struct {
 	// body that declares none). The body is then taken inside the callback
 	// with ClientResponse.OnBody, which delivers it piece by piece, or read
 	// from ClientResponse.Body without waiting. A callback that does neither
-	// leaves the rest of the body to be thrown away. Off, the default, the
-	// callback runs once the response is complete and its Body holds all of
-	// it. Client.Go always waits for the whole response. HTTP/1 holds the
+	// leaves the rest of the body to be thrown away. DefaultClientConfig
+	// turns it on. Off, as in a ClientConfig built without it, the callback
+	// runs once the response is complete and its Body holds all of it.
+	// Client.Go always waits for the whole response. HTTP/1 holds the
 	// connection's reads while a body waits for a reader; HTTP/2 gives a
 	// stream's window back only as its body is consumed, so a stalled reader
 	// of Body never holds up the other streams on the connection. A function
@@ -158,8 +159,9 @@ type ClientConfig struct {
 	// StreamResponseBody is set: only a body whose Content-Length is larger
 	// than this, or one without a length of which more than this has arrived,
 	// streams, and its callback is not run until that much of it has arrived.
-	// Zero streams every body as soon as its header has arrived. It has no
-	// effect without StreamResponseBody.
+	// Zero streams every body as soon as its header has arrived.
+	// DefaultClientConfig sets DefaultStreamResponseBodyThreshold (4 KiB). It
+	// has no effect without StreamResponseBody.
 	StreamResponseBodyThreshold int64
 	// StreamUnknownLengthAtHeader runs the callback of a body of no declared
 	// length (chunked, ended by the server's close, or an HTTP/2 body that
@@ -167,7 +169,8 @@ type ClientConfig struct {
 	// StreamResponseBodyThreshold of it has, so that a body that trickles,
 	// as server-sent events and long polls do, is handed on as it comes.
 	// Bodies with a Content-Length are kept whole or streamed by the
-	// threshold as before. It has no effect without StreamResponseBody.
+	// threshold as before. DefaultClientConfig turns it on. It has no effect
+	// without StreamResponseBody.
 	StreamUnknownLengthAtHeader bool
 	// MaxStreamedBodyBytes bounds a streamed body, which MaxResponseBodyBytes
 	// does not. Zero, the default, leaves a streamed body unbounded.
@@ -234,16 +237,27 @@ type ClientConfig struct {
 	HTTP2 HTTP2Config
 }
 
+// DefaultClientConfig is a ClientConfig with timeouts, connection limits and
+// response size limits set. It also streams response bodies
+// (StreamResponseBody): a body larger than DefaultStreamResponseBodyThreshold,
+// or one of no declared length (StreamUnknownLengthAtHeader), reaches the
+// callback before it has all arrived, to be taken with ClientResponse.OnBody.
+// A streamed body is not bounded by MaxResponseBodyBytes; set
+// MaxStreamedBodyBytes to bound it, or turn StreamResponseBody off for
+// callbacks that read Body whole.
 func DefaultClientConfig() ClientConfig {
 	return ClientConfig{
-		Timeout:                30 * time.Second,
-		ExpectContinueTimeout:  time.Second,
-		DialTimeout:            10 * time.Second,
-		MaxConnsPerHost:        64,
-		MaxIdleConnsPerHost:    16,
-		IdleConnTimeout:        90 * time.Second,
-		MaxResponseHeaderBytes: 1 << 20,
-		MaxResponseBodyBytes:   64 << 20,
+		Timeout:                     30 * time.Second,
+		ExpectContinueTimeout:       time.Second,
+		DialTimeout:                 10 * time.Second,
+		MaxConnsPerHost:             64,
+		MaxIdleConnsPerHost:         16,
+		IdleConnTimeout:             90 * time.Second,
+		MaxResponseHeaderBytes:      1 << 20,
+		MaxResponseBodyBytes:        64 << 20,
+		StreamResponseBody:          true,
+		StreamResponseBodyThreshold: DefaultStreamResponseBodyThreshold,
+		StreamUnknownLengthAtHeader: true,
 	}
 }
 

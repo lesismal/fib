@@ -447,9 +447,11 @@ The calls keep the Server's codecs, compressors and interceptors, but `MaxConcur
 `TaskPool` apply only to the Server's own h2c/TLS connections: here package `http`'s `Config` bounds
 the streams and the handlers run on the engine's `HandlerPool`. A request that is not a gRPC call is
 answered as grpc-go answers it (400 over HTTP/1, 405 for a non-POST, 415 for the wrong
-`Content-Type`). With package `http`'s defaults a handler runs once the request has arrived whole,
-which is fine for unary and server-streaming calls; a client-streaming call, above all a
-bidirectional one, needs `Config.StreamRequestBody` so that it starts as its request starts arriving.
+`Content-Type`). A client-streaming call, above all a bidirectional one, needs
+`Config.StreamRequestBody` so that it starts as its request starts arriving; package `http`'s
+`DefaultConfig` sets it, with `StreamsGRPCAtHeader`, so every call starts from its header. Without
+it a handler runs once the request has arrived whole, which serves only unary and server-streaming
+calls.
 
 ## TLS
 

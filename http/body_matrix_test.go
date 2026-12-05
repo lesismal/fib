@@ -853,6 +853,7 @@ func TestBodyMatrixLimits(t *testing.T) {
 func TestBodyMatrixFlowControl(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	type outcome struct {
 		before int64
 		total  int
@@ -919,6 +920,7 @@ func TestBodyMatrixFlowControl(t *testing.T) {
 func TestOnBodyWaitsForTheHandlerOnHTTP2(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	registered := make(chan struct{})
 	early := make(chan bool, 1)
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {

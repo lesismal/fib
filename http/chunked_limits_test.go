@@ -221,6 +221,7 @@ func TestChunkedDecoderAsStrictAsBuffered(t *testing.T) {
 	// What the streamed body of a request takes, end to end.
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	for _, line := range []string{"1;a\nb", " 1", "1\v"} {
 		parser := NewParser(config)
 		_, complete, err := parser.FeedOne([]byte(chunkedHead + line + "\r\na\r\n0\r\n\r\n"))

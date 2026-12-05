@@ -105,6 +105,7 @@ func TestHandlerEdges(t *testing.T) {
 func TestStreamedXMLTooLarge(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	c := newClient(t, serve(t, &Handler{FileSystem: NewMemFS(), MaxXMLBytes: 16}, config), false)
 	c.expect(201, "PUT", "/f", nil, "data")
 	pr, pw := io.Pipe()
@@ -497,6 +498,7 @@ func TestPropfindMemberFailures(t *testing.T) {
 func TestOffloadPutEdges(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	newPut := func(t *testing.T, fs FileSystem, offload func(func(error)), max int64) (*client, *putRecorder) {
 		var puts putRecorder
 		h := &Handler{FileSystem: fs, Offload: offload, OnPut: puts.onPut, MaxPutBytes: max}
@@ -626,6 +628,7 @@ func TestOffloadPutEdges(t *testing.T) {
 func TestNamespaceGrantCancelled(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	fs := newWatchFS()
 	c := newClient(t, serve(t, &Handler{FileSystem: fs}, config), false)
 	// Written past watchFS, whose first write streamedPut waits for.

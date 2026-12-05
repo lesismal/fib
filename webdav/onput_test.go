@@ -31,6 +31,7 @@ func TestOnPut(t *testing.T) {
 			OnPut: func(name string, n int64, err error) { ends <- putEnd{name, n, err} }}
 		config := fibhttp.DefaultConfig()
 		config.StreamRequestBody = stream
+		config.StreamRequestBodyThreshold = 0
 		base := serve(t, h, config)
 		c := newClient(t, base, false)
 		next := func() putEnd {

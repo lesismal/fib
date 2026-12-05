@@ -449,6 +449,7 @@ func TestClientExtendedConnect(t *testing.T) {
 	})
 	client := newClient(t, func(c *ClientConfig) {
 		c.StreamResponseBody = true
+		c.StreamResponseBodyThreshold = 0
 		c.StreamUnknownLengthAtHeader = true
 	})
 	pr, pw := io.Pipe()

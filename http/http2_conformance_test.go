@@ -351,7 +351,7 @@ func scheme(secure bool) string {
 func TestHTTP2ConformanceServerWithNetHTTP(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "h2c", true: "h2"}[secure], func(t *testing.T) {
-			addr := serveH2(t, secure, DefaultConfig())
+			addr := serveH2(t, secure, wholeConfig())
 			client := netHTTPClient(t, secure)
 			url := scheme(secure) + addr
 
@@ -1245,8 +1245,8 @@ func TestHTTP2ConformanceClientReadsContinuationAndAnswersPing(t *testing.T) {
 func TestHTTP2ConformanceFibClientAndServer(t *testing.T) {
 	for _, secure := range []bool{false, true} {
 		t.Run(map[bool]string{false: "h2c", true: "h2"}[secure], func(t *testing.T) {
-			addr := serveH2(t, secure, DefaultConfig())
-			config := DefaultClientConfig()
+			addr := serveH2(t, secure, wholeConfig())
+			config := wholeClientConfig()
 			if secure {
 				_, clientConfig, err := tlstest.Configs()
 				if err != nil {

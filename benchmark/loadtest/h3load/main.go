@@ -100,6 +100,9 @@ func main() {
 		config.Timeout = *timeout
 		config.HandshakeTimeout = *timeout
 		config.TLSConfig = &tls.Config{InsecureSkipVerify: true, ServerName: *serverName}
+		// Responses are read whole from Body, as the results so far were
+		// taken.
+		config.StreamResponseBody = false
 		clients[i] = http3.NewClient(engine, config)
 	}
 	defer func() {

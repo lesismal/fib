@@ -100,8 +100,9 @@ type Config struct {
 	// arrived without waiting for the rest, and which Context.OnBody takes
 	// as it arrives; Context.BodyComplete tells the two cases apart. The
 	// client is paced by QUIC's flow control, which gives it room for more
-	// only as the handler consumes what it has. Off, the default, a handler
-	// runs only once its request has arrived whole.
+	// only as the handler consumes what it has. DefaultConfig turns it on.
+	// Off, as in a Config built without DefaultConfig, a handler runs only
+	// once its request has arrived whole.
 	StreamRequestBody bool
 	// StreamRequestBody does not cost a request its recycling: one whose
 	// body turns out to stream is left out of the pool (see DisableReuse),
@@ -114,7 +115,8 @@ type Config struct {
 	// least this many bytes of it have arrived, so that a handler that knows
 	// its ordinary requests are smaller can read Request.Body whole and
 	// leave Context.OnBody to the few endpoints that take large bodies. Zero
-	// streams every body as soon as its header has arrived.
+	// streams every body as soon as its header has arrived. DefaultConfig
+	// sets http.DefaultStreamRequestBodyThreshold (4 KiB).
 	StreamRequestBodyThreshold int64
 	// StreamRequestBodyAtHeader, with StreamRequestBody, picks requests
 	// whose bodies stream to their handlers as soon as their headers have
@@ -122,6 +124,7 @@ type Config struct {
 	// Config.StreamRequestBodyAtHeader does. HTTP/3 cannot tell at the
 	// header whether a body follows that declares no content-length, so a
 	// request picked streams even if its body turns out empty.
+	// DefaultConfig sets http.StreamsGRPCAtHeader.
 	StreamRequestBodyAtHeader func(*stdhttp.Request) bool
 	// MaxStreamedBodyBytes bounds a streamed body, which MaxBodyBytes does
 	// not; zero leaves it unbounded.
@@ -269,8 +272,11 @@ const (
 	DefaultRetryHandshakes = 1024
 )
 
-// DefaultConfig returns the defaults, which are what zero values in a Config
-// mean too.
+// DefaultConfig returns the defaults, which are what zero limits in a Config
+// mean too. It also streams request bodies, as package http's DefaultConfig
+// does: StreamRequestBody, with http.DefaultStreamRequestBodyThreshold and
+// http.StreamsGRPCAtHeader, which a zero Config leaves off. A streamed body
+// is not bounded by MaxBodyBytes; set MaxStreamedBodyBytes to bound it.
 func DefaultConfig() Config {
 	return Config{
 		MaxHeaderBytes:       1 << 20,
@@ -284,6 +290,10 @@ func DefaultConfig() Config {
 		ReadBodyTimeout:   fibhttp.DefaultReadBodyTimeout,
 		ReadHeaderTimeout: fibhttp.DefaultReadHeaderTimeout,
 		IdleTimeout:       fibhttp.DefaultIdleTimeout,
+		// As package http's DefaultConfig.
+		StreamRequestBody:          true,
+		StreamRequestBodyThreshold: fibhttp.DefaultStreamRequestBodyThreshold,
+		StreamRequestBodyAtHeader:  fibhttp.StreamsGRPCAtHeader,
 	}
 }
 

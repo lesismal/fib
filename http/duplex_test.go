@@ -32,6 +32,7 @@ func TestServeDuplexH2C(t *testing.T) {
 	serverErr := make(chan error, 1)
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	handler := NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		err := c.ServeDuplex(func(d *Duplex) {
 			head := make([]byte, 4)
@@ -212,6 +213,7 @@ func TestServeDuplexReadUnblocksOnCancel(t *testing.T) {
 	readErr := make(chan error, 1)
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	handler := NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		_ = c.ServeDuplex(func(d *Duplex) {
 			close(started)
@@ -270,6 +272,7 @@ func TestServeDuplexHTTP1(t *testing.T) {
 	serverErr := make(chan error, 1)
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	handler := NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		if err := c.ServeDuplex(func(d *Duplex) {
 			head := make([]byte, 4)
@@ -579,6 +582,7 @@ func TestDuplexWithError(t *testing.T) {
 func TestServeDuplexPanic(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	handler := NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		if c.Request.URL.Path == "/again" {
 			c.WriteHeader(stdhttp.StatusOK)

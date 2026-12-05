@@ -110,7 +110,7 @@ HTTP/3, WebSocket or gRPC; those usually come from quic-go, gorilla/websocket an
 | Blocking in a handler | Fine: it costs one goroutine | It holds a scarce worker. Reply asynchronously with `Retain/Release`, take the body with `OnBody`, or hand the work to a pool of your own |
 | `Read` / `Write` | `Read` waits for data; `Write` blocks on a slow reader, which is backpressure for free | `Read` returns `ErrWouldBlock` when there is nothing; `Write` never blocks: data queues and the watermark pauses reads |
 | Deadlines | The call fails; the connection stays | The connection is closed |
-| Request body | Streamed by default, read from the network as `r.Body` is read | Read whole before the handler runs (up to `MaxBodyBytes`); `StreamRequestBody` streams it |
+| Request body | Streamed by default, read from the network as `r.Body` is read | With `DefaultConfig`, read whole up to 4 KiB, streamed past it (`StreamRequestBody`): `Request.Body` is then a `*BodyStream` that never waits, taken with `OnBody` |
 | Object lifetimes | Fresh objects per request, safe to keep after the handler returns | Request, Header, URL and Context are reused by default, with fasthttp's rules: touching them after the handler is done reads another request's data, with no error |
 | Client disconnect | `r.Context()` is cancelled | `r.Context()` is not; use `c.Context()`, `c.OnCancel` or `c.Err()` |
 | Hijack | Supported | Not supported, so libraries that hijack, such as gorilla/websocket, do not work; `EnableFullDuplex` returns `ErrNotSupported` |

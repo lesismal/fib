@@ -68,7 +68,7 @@ func TestContextBody(t *testing.T) {
 	payload := strings.Repeat("0123456789", 2000)
 
 	t.Run("http1", func(t *testing.T) {
-		addr := serveHTTP1(t, handler)
+		addr := serveWholeHTTP1(t, handler)
 		client, _ := stdClient(t)
 		for _, target := range []string{"/", "/?read=1"} {
 			// A known length, and chunked, which a reader without a length
@@ -97,7 +97,7 @@ func TestContextBody(t *testing.T) {
 	})
 
 	t.Run("http2", func(t *testing.T) {
-		addr := serve(t, NewHandler(HandlerFunc(handler)))
+		addr := serve(t, newWholeHandler(HandlerFunc(handler)))
 		client := netHTTPClient(t, false)
 		resp, err := client.Post("http://"+addr+"/?read=1", "text/plain", strings.NewReader(payload))
 		if err != nil {
@@ -111,8 +111,9 @@ func TestContextBody(t *testing.T) {
 	})
 
 	t.Run("streamed", func(t *testing.T) {
-		config := DefaultConfig()
+		config := wholeConfig()
 		config.StreamRequestBody = true
+		config.StreamRequestBodyThreshold = 0
 		addr := serveStreamingServer(t, config, func(c *Context) {
 			answer := "streams"
 			if c.Body() != nil {

@@ -345,7 +345,7 @@ func TestH2ServerWithoutRecycledHeaders(t *testing.T) {
 func TestH2ServerLargeRead(t *testing.T) {
 	engineConfig := fib.DefaultConfig()
 	engineConfig.ReadBufferSize = 512 << 10
-	server, err := fib.New(engineConfig, fib.Binding{Addr: "127.0.0.1:0", Handler: NewHandler(HandlerFunc(func(c *Context) {
+	server, err := fib.New(engineConfig, fib.Binding{Addr: "127.0.0.1:0", Handler: newWholeHandler(HandlerFunc(func(c *Context) {
 		_ = c.Respond(200, "text/plain", []byte(strconv.Itoa(len(c.Body()))))
 	}))})
 	if err != nil {

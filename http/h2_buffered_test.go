@@ -65,7 +65,7 @@ func TestH2BufferedBodiesBoundedPerConnection(t *testing.T) {
 		declared = 100000
 		first    = 60000
 	)
-	config := DefaultConfig()
+	config := wholeConfig()
 	config.MaxBodyBytes = maxBody
 	config.HTTP2.MaxBufferedBodyBytes = budget
 	config.HTTP2.MaxFrameSize = 64 << 10
@@ -118,7 +118,7 @@ func TestH2BufferedBodiesBoundedPerConnection(t *testing.T) {
 // high then, and is taken again before a stream is refused.
 func TestH2BufferedBodiesCountedAgain(t *testing.T) {
 	const budget = 250000
-	config := DefaultConfig()
+	config := wholeConfig()
 	config.MaxBodyBytes = budget
 	config.HTTP2.MaxBufferedBodyBytes = budget
 	// The timeout runs from each stream's HEADERS, so it bounds stream 3's

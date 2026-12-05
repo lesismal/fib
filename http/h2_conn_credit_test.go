@@ -27,6 +27,7 @@ func TestH2StreamedBodyHoldsTheConnectionWindow(t *testing.T) {
 	)
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.HTTP2.StreamWindow = streamWindow
 	config.HTTP2.ConnWindow = connWindow
 	gates := map[string]chan struct{}{}
@@ -145,6 +146,7 @@ func TestH2StreamedBodiesShareTheConnectionWindow(t *testing.T) {
 	)
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.HTTP2.StreamWindow = window
 	config.HTTP2.ConnWindow = window
 	var (

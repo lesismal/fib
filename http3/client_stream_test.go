@@ -78,6 +78,8 @@ func streaming(threshold int64) func(*ClientConfig) {
 	return func(config *ClientConfig) {
 		config.StreamResponseBody = true
 		config.StreamResponseBodyThreshold = threshold
+		// The threshold applies to bodies of no declared length too.
+		config.StreamUnknownLengthAtHeader = false
 	}
 }
 
@@ -138,12 +140,12 @@ func TestStreamWithoutLengthAndTrailer(t *testing.T) {
 	}
 }
 
-func TestDefaultDeliversWholeBodyToOnBody(t *testing.T) {
+func TestWholeBodyToOnBody(t *testing.T) {
 	body := pattern(300 << 10)
 	url := startServer(t, Config{}, func(c *fibhttp.Context) {
 		_ = c.Respond(stdhttp.StatusOK, "application/octet-stream", body)
 	})
-	client := newClient(t, nil)
+	client := newClient(t, func(config *ClientConfig) { config.StreamResponseBody = false })
 
 	var run streamRun
 	run.run(t, client, mustRequest(t, "GET", url+"/", nil))

@@ -204,7 +204,7 @@ go func() {
 
 ## Streaming request bodies with OnBody
 
-By default the handler is called once the whole body has arrived, so the server holds all of it in memory, and a body over `MaxBodyBytes` (16 MiB in `fibhttp.DefaultConfig`) is answered `413`. With `Config.StreamRequestBody` the handler runs as soon as the header is in and `OnBody` delivers the body in pieces, in order, one call at a time, with no goroutine per chunk and backpressure for free: if the callback is slower than the peer, the connection stops reading, TCP's window slows the sender down, and the callback itself is the rate limiter.
+Without `Config.StreamRequestBody` the handler is called once the whole body has arrived, so the server holds all of it in memory, and a body over `MaxBodyBytes` (16 MiB in `fibhttp.DefaultConfig`) is answered `413`. `fibhttp.DefaultConfig` sets `StreamRequestBody` with a 4 KiB threshold, so only bodies up to 4 KiB arrive whole there. With `Config.StreamRequestBody` the handler runs as soon as the header is in and `OnBody` delivers the body in pieces, in order, one call at a time, with no goroutine per chunk and backpressure for free: if the callback is slower than the peer, the connection stops reading, TCP's window slows the sender down, and the callback itself is the rate limiter.
 
 ```go
 package main

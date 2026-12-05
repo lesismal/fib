@@ -58,6 +58,8 @@ func main() {
 
 	httpConfig := fibhttp.DefaultConfig()
 	httpConfig.MaxConcurrentStreams = uint32(*maxStreams)
+	// /upload reads Request.Body whole, as the results so far were taken.
+	httpConfig.StreamRequestBody = false
 	httpHandler := fibhttp.NewHandlerWithConfig(httpConfig, handler)
 
 	h3Config := http3.DefaultConfig()
@@ -65,6 +67,7 @@ func main() {
 	h3Config.MaxConcurrentStreams = *maxStreams3
 	h3Config.BlockingTLSHandshake = *blocking
 	h3Config.MaxBodyBytes = 32 << 20
+	h3Config.StreamRequestBody = false
 
 	engineConfig := fib.DefaultConfig()
 	engineConfig.UDPIdleTimeout = 60 * time.Second

@@ -34,8 +34,9 @@ defer client.Close() // close clients before the engine
 - **引擎比客户端活得久。** 客户端会池化连接，关闭客户端即停止它；`client.Close()` 必须在
   `engine.Close()` 之前，后者会直接断开连接且不通知客户端，此时在途请求只能等超时。
 
-默认情况下响应体在回调运行前已完整缓冲，`ClientResponse` 内嵌标准 `*http.Response`。流式方式按客户端
-（`StreamResponseBody`）开启，见[流式收发](#流式收发)。
+`ClientResponse` 内嵌标准 `*http.Response`。`DefaultClientConfig` 打开了响应流式（`StreamResponseBody`）：
+4 KiB 以内的响应体在回调运行前完整缓冲，更大的或没有声明长度的（`StreamUnknownLengthAtHeader`）边到边交付；
+不经它构造的 `ClientConfig` 则整体缓冲所有响应体。流式用法见[流式收发](#流式收发)。
 
 ## 异步拨号
 

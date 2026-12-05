@@ -29,6 +29,7 @@ func bodyCancelServer(t *testing.T) (addr string, bodyErr, cancelled <-chan erro
 	})
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	return serve(t, NewHandlerWithConfig(config, middleware)), bodyErrs, cancels
 }
 

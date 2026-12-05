@@ -739,6 +739,7 @@ func TestPrefix(t *testing.T) {
 func TestStreamedBodies(t *testing.T) {
 	config := fibhttp.DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	h := &Handler{FileSystem: NewMemFS(), MaxXMLBytes: 1 << 10}
 	for _, h2 := range []bool{false, true} {
 		c := newClient(t, serve(t, h, config), h2)

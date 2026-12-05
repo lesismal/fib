@@ -81,6 +81,8 @@ func streamConfig(threshold int64) ClientConfig {
 	config := DefaultClientConfig()
 	config.StreamResponseBody = true
 	config.StreamResponseBodyThreshold = threshold
+	// The threshold applies to bodies of no declared length too.
+	config.StreamUnknownLengthAtHeader = false
 	return config
 }
 
@@ -177,13 +179,13 @@ func TestClientStreamUntilClose(t *testing.T) {
 	}
 }
 
-func TestClientDefaultDeliversWholeBodyToOnBody(t *testing.T) {
+func TestClientWholeBodyToOnBody(t *testing.T) {
 	body := pattern(300 << 10)
 	server := httptest.NewServer(stdhttp.HandlerFunc(func(w stdhttp.ResponseWriter, r *stdhttp.Request) {
 		_, _ = w.Write(body)
 	}))
 	defer server.Close()
-	client := newTestClient(t, DefaultClientConfig())
+	client := newTestClient(t, wholeClientConfig())
 
 	var run streamRun
 	run.run(t, client, mustRequest(t, "GET", server.URL, nil))

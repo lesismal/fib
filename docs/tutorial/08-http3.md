@@ -199,7 +199,7 @@ func main() {
 }
 ```
 
-The response body is buffered whole before the callback by default; `ClientConfig.StreamResponseBody` hands a large one over as it arrives. A timeout or cancellation resets only its own stream, and only requests the server marks as unprocessed are retried. This is the pointer — chapter [20](20-clients.md) has the full client story.
+`DefaultClientConfig` turns on `ClientConfig.StreamResponseBody`: a response body up to 4 KiB is buffered whole before the callback, a larger one, or one of no declared length, is handed over as it arrives. A timeout or cancellation resets only its own stream, and only requests the server marks as unprocessed are retried. This is the pointer — chapter [20](20-clients.md) has the full client story.
 
 ## Migration, early data and limits
 

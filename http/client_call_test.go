@@ -48,6 +48,7 @@ func TestClientStartCancel(t *testing.T) {
 		config := DefaultClientConfig()
 		config.UnencryptedHTTP2 = h2c
 		config.StreamResponseBody = true
+		config.StreamResponseBodyThreshold = 0
 		config.StreamUnknownLengthAtHeader = true
 		client := newTestClient(t, config)
 

@@ -204,7 +204,7 @@ go func() {
 
 ## 用 OnBody 流式读请求体
 
-默认情况下整个 body 到齐后才调 handler，因此服务器要把它全部放在内存里，超过 `MaxBodyBytes`（`fibhttp.DefaultConfig` 里是 16 MiB）的 body 会被回 `413`。打开 `Config.StreamRequestBody` 后，header 一到就调 handler，`OnBody` 按顺序、一次一个地把 body 分片交给你，不为每个分片开 goroutine，而且背压是免费的：回调比对端慢时连接就停止读，TCP 窗口会让发送方慢下来，**回调本身就是限速器**。
+不开 `Config.StreamRequestBody` 时整个 body 到齐后才调 handler，因此服务器要把它全部放在内存里，超过 `MaxBodyBytes`（`fibhttp.DefaultConfig` 里是 16 MiB）的 body 会被回 `413`。`fibhttp.DefaultConfig` 打开了 `StreamRequestBody`，阈值 4 KiB，所以那里只有 4 KiB 以内的 body 整体到达。打开 `Config.StreamRequestBody` 后，header 一到就调 handler，`OnBody` 按顺序、一次一个地把 body 分片交给你，不为每个分片开 goroutine，而且背压是免费的：回调比对端慢时连接就停止读，TCP 窗口会让发送方慢下来，**回调本身就是限速器**。
 
 ```go
 package main

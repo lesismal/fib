@@ -14,7 +14,7 @@ HTTP/2、HTTP/3 各有单独的文档：[`http2.zh-CN.md`](http2.zh-CN.md)、
 | 版本 | 接受 HTTP/1.0 和 HTTP/1.1 请求，按请求的版本回复 | 发送 HTTP/1.1；请求的 `ProtoMinor` 为 0 时发送 HTTP/1.0 |
 | TLS 0-RTT | `Config.EarlyData`：作为 early data 到达的请求带 `Early-Data: 1`，只服务 GET/HEAD/OPTIONS/TRACE，其他方法回 425 并关闭连接，见 [TLS 0-RTT](#tls-0-rtt) | `ClientConfig.EarlyData` + `SessionCache`：只把安全方法且没有 body 的请求作为 early data 发出，收到 425 后重发；只走 HTTP/1.1 |
 | 连接 | keep-alive（HTTP/1.1 默认开启，HTTP/1.0 需 `Connection: keep-alive`）、任一方的 `Connection: close`、pipelining（按请求顺序回复） | 每个 host:port 一个 keep-alive 连接池；HTTP/1.0 连接只有在请求要求 keep-alive 且服务端同意时才复用 |
-| 请求 body | `Content-Length`、chunked（含 chunk 扩展和 trailer，`Request.Trailer`）、chunked 之上再用 gzip、x-gzip 或 deflate 编码的 body；默认整体缓存，开启 `StreamRequestBody` 后边收边交给 handler | `Content-Length`；`ContentLength` 为 -1 时用 chunked，可带 `c.Request.Trailer` |
+| 请求 body | `Content-Length`、chunked（含 chunk 扩展和 trailer，`Request.Trailer`）、chunked 之上再用 gzip、x-gzip 或 deflate 编码的 body；`DefaultConfig`（`StreamRequestBody`）下超过 4 KiB 的边收边交给 handler，其余整体缓存 | `Content-Length`；`ContentLength` 为 -1 时用 chunked，可带 `c.Request.Trailer` |
 | 响应 body | `Content-Length`、chunked（含 trailer）、HTTP/1.0 流式响应以关闭连接结束 | `Content-Length`、chunked（含 trailer，`Response.Trailer`）、以关闭连接结束，以及 gzip、x-gzip、deflate 编码的 body |
 | 流式 | 响应：`Context` 实现了 `http.ResponseWriter`、`http.Flusher`、`io.ReaderFrom`，`Write` + `Flush` 边生成边发送。请求：开启 `StreamRequestBody` 后 `Request.Body` 是 `*BodyStream`，读取不阻塞，也可以用 `Context.OnBody` 接管 | body 完整缓存后再回调 |
 | 文件 | `Connection.SendFile` / `Context.ReadFrom` / `Context.SendFile`：Linux、macOS 用 `sendfile(2)`，Windows 用 `TransmitFile`；TLS 上 Linux 用内核 TLS 加 `sendfile(2)`，其他情况随 socket 排空逐块加密；`http.ServeFile`、`http.ServeContent`、`http.FileServer` 可以直接通过 `Context` 使用（Range、多段 Range、条件请求） | — |
@@ -245,8 +245,10 @@ body 单独计时，从它的 HEADERS 算起：流式交给 handler 的 body 以
 
 ### 流式请求 body
 
-`Config.StreamRequestBody` 默认关闭：请求完整收齐（包括 body）之后才调用 handler，
-`Request.Body` 里就是完整的 body。开启后，body 一开始到达就调用 handler——带
+`DefaultConfig` 打开 `Config.StreamRequestBody`，`StreamRequestBodyThreshold` 为
+`DefaultStreamRequestBodyThreshold`（4 KiB），`StreamRequestBodyAtHeader` 为
+`StreamsGRPCAtHeader`。关闭时（不经 `DefaultConfig` 构造的 `Config` 即如此），请求完整收齐
+（包括 body）之后才调用 handler，`Request.Body` 里就是完整的 body。开启后，body 一开始到达就调用 handler——带
 `Content-Length` 的在 header 收齐时，chunked 的在收到一部分 body 时——body 以
 `*BodyStream` 的形式出现在 `Request.Body` 里。`Context.RequestBody()` 返回它，body
 已经收全时返回 nil；`Context.BodyComplete()` 判断 body 是否已经全部到达。同一个开关
@@ -479,11 +481,12 @@ TLS 1.3 或 1.2 的 AES-GCM、ChaCha20-Poly1305，TLS 1.2 或 1.1 的 AES-CBC）
 
 ## 当前限制
 
-- **请求 body 默认整体缓存**：body 收完后才调用 handler，受 `MaxBodyBytes` 限制。设置
-  `Config.StreamRequestBody` 后不再受此限制，见
-  [流式请求 body](#流式请求-body)。
-- **客户端响应 body 默认整体缓存**：受 `MaxResponseBodyBytes` 限制。设置
-  `ClientConfig.StreamResponseBody` 后大 body 边到边交给回调，受
+- **阈值以内的请求 body 整体缓存**：不开 `StreamRequestBody` 时 body 收完后才调用 handler，
+  受 `MaxBodyBytes` 限制。`DefaultConfig` 打开了它，超过 4 KiB 的 body 走流式，只受
+  `MaxStreamedBodyBytes` 限制（默认不限），见[流式请求 body](#流式请求-body)。
+- **阈值以内的客户端响应 body 整体缓存**：受 `MaxResponseBodyBytes` 限制。
+  `ClientConfig.StreamResponseBody`（`DefaultClientConfig` 打开它，阈值 4 KiB，并打开
+  `StreamUnknownLengthAtHeader`）让更大的或没有声明长度的 body 边到边交给回调，受
   `MaxStreamedBodyBytes` 限制，见[使用指南](guide.zh-CN.md#http-子-package)。
   服务端拒绝 `Client.StartUpgrade` 的回复（101 以外的任何回复）同样如此；101 没有 body，
   照旧切换连接。

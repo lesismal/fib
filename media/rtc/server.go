@@ -354,11 +354,18 @@ func (s *Server) serveEndpoint(c *fibhttp.Context, kind Kind, path string) {
 		replyText(c, http.StatusUnsupportedMediaType, "offer must be %s", contentTypeSDP)
 		return
 	}
-	body := c.Body()
-	if len(body) == 0 || len(body) > s.config.MaxOfferBytes {
-		replyText(c, http.StatusBadRequest, "missing or oversized offer")
-		return
-	}
+	wholeBody(c, s.config.MaxOfferBytes, func(body []byte, ok bool) {
+		if !ok || len(body) == 0 {
+			replyText(c, http.StatusBadRequest, "missing or oversized offer")
+			return
+		}
+		s.offer(c, kind, path, body)
+	})
+}
+
+// offer answers the offer body of a POST to an endpoint.
+func (s *Server) offer(c *fibhttp.Context, kind Kind, path string, body []byte) {
+	r := c.Request
 	token := bearer(r.Header.Get("Authorization"))
 	if f := s.config.Authorize; f != nil {
 		if err := f(r, kind, path, token); err != nil {
@@ -548,11 +555,17 @@ func (s *Server) patch(c *fibhttp.Context, sess *session) {
 		replyText(c, http.StatusPreconditionFailed, "session changed")
 		return
 	}
-	body := c.Body()
-	if len(body) > s.config.MaxOfferBytes {
-		replyText(c, http.StatusBadRequest, "oversized fragment")
-		return
-	}
+	wholeBody(c, s.config.MaxOfferBytes, func(body []byte, ok bool) {
+		if !ok {
+			replyText(c, http.StatusBadRequest, "oversized fragment")
+			return
+		}
+		s.trickle(c, sess, body)
+	})
+}
+
+// trickle adds the candidates of a PATCH's body to sess.
+func (s *Server) trickle(c *fibhttp.Context, sess *session, body []byte) {
 	frag, err := parseFragment(string(body))
 	if err != nil {
 		replyText(c, http.StatusBadRequest, "%s", err.Error())
@@ -1045,4 +1058,35 @@ func reply(c *fibhttp.Context, status int, contentType string, body []byte) {
 // replyText replies with a plain text body.
 func replyText(c *fibhttp.Context, status int, format string, args ...any) {
 	reply(c, status, "text/plain; charset=utf-8", fmt.Appendf(nil, format, args...))
+}
+
+// wholeBody hands fn the request's body whole, if it is at most max bytes:
+// at once when it arrived whole, and once its last piece has when it
+// streams, as package http's DefaultConfig has a body past 4 KiB do. fn gets
+// ok false for a body over max. A streamed body that fails, its connection
+// gone, gets no call, there being no one to answer.
+func wholeBody(c *fibhttp.Context, max int, fn func(body []byte, ok bool)) {
+	if c.RequestBody() == nil {
+		body := c.Body()
+		fn(body, len(body) <= max)
+		return
+	}
+	var (
+		buf    []byte
+		failed bool
+	)
+	c.OnBody(func(data []byte, fin bool, err error) {
+		if err != nil || failed {
+			return
+		}
+		if len(buf)+len(data) > max {
+			failed = true
+			fn(nil, false)
+			return
+		}
+		buf = append(buf, data...)
+		if fin {
+			fn(buf, true)
+		}
+	})
 }

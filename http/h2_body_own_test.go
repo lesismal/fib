@@ -44,7 +44,7 @@ func TestH2RespondWithContextBodyCopiesIt(t *testing.T) {
 			// request's body is collected in, as it is on HTTP/1: the recycle
 			// this checks is the server's own.
 			defer withOneProcessor()()
-			config := DefaultConfig()
+			config := wholeConfig()
 			config.StreamPool = StreamPoolConfig{Disable: true}
 			addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 				form.send(c, c.Body())

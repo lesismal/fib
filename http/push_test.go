@@ -89,6 +89,7 @@ func heldSink(c *Context) {
 func TestBodyWriterUploads(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.StreamRequestBodyBuffer = 32 << 10
 	fast := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 	slow := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(heldSink)))
@@ -140,6 +141,7 @@ func TestBodyWriterUploads(t *testing.T) {
 func TestBodyWriterHoldsNoGoroutine(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	url := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 	h2config := uploadClientConfig()
 	h2config.UnencryptedHTTP2 = true
@@ -220,6 +222,7 @@ func TestBodyWriterHoldsNoGoroutine(t *testing.T) {
 func TestBodyWriterFailures(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	sink := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 	early := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		_ = c.Respond(stdhttp.StatusRequestEntityTooLarge, "text/plain", []byte("too large"))
@@ -427,6 +430,7 @@ func (roomySink) Fail(error)        {}
 func TestBodyWriterCloseWithTrailer(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	url := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 	h2config := uploadClientConfig()
 	h2config.UnencryptedHTTP2 = true

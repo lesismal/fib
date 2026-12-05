@@ -101,7 +101,7 @@ gRPC，通常另外用 quic-go、gorilla/websocket、grpc-go。
 | handler 里阻塞 | 随便阻塞，代价只是一个 goroutine | 阻塞会占住稀缺的 worker。要用 `Retain/Release` 异步回复、`OnBody` 回调，或者交给独立的池 |
 | `Read` / `Write` | `Read` 会阻塞等数据；`Write` 在对端读得慢时阻塞，背压是自然产生的 | `Read` 没数据时返回 `ErrWouldBlock`；`Write` 不阻塞，数据先排队，靠水位线暂停读取 |
 | deadline | 到期让这次调用失败，连接还在 | 到期直接关闭连接 |
-| 请求 body | 默认流式，读 `r.Body` 时才从网络取 | 默认整个收完才调用 handler（受 `MaxBodyBytes` 限制）；流式要打开 `StreamRequestBody` |
+| 请求 body | 默认流式，读 `r.Body` 时才从网络取 | `DefaultConfig` 下 4 KiB 以内整个收完才调用 handler，超过的走流式（`StreamRequestBody`）：`Request.Body` 是不等待的 `*BodyStream`，用 `OnBody` 接收 |
 | 对象生命周期 | 每个请求一份新对象，handler 返回后仍可安全持有 | 默认复用 Request、Header、URL、Context，规则和 fasthttp 一样：handler 返回后再碰这些对象，会读到别的请求的数据，而且不会报错 |
 | 客户端断开 | `r.Context()` 会被取消 | `r.Context()` 不会被取消，要用 `c.Context()`、`c.OnCancel` 或 `c.Err()` |
 | Hijack | 支持 | 不支持，所以 gorilla/websocket 这类依赖 Hijack 的库用不了；`EnableFullDuplex` 返回 `ErrNotSupported` |

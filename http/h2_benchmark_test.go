@@ -82,6 +82,7 @@ func BenchmarkH2ServerStaticTLS(b *testing.B) {
 func BenchmarkH2ServerStreamedPOST(b *testing.B) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	benchmarkH2Server(b, h2BenchOptions{config: &config, body: make([]byte, 4<<10),
 		handler: HandlerFunc(func(c *Context) {
 			c.Retain()

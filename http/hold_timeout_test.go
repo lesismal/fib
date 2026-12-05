@@ -30,6 +30,7 @@ func holdForever(c *Context) {
 func TestMaxBodyHold(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	config.MaxBodyHold = 100 * time.Millisecond
 	url := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(holdForever)))
 	h1 := newTestClient(t, uploadClientConfig())
@@ -199,6 +200,7 @@ func TestReadBodyTimeoutH2(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := DefaultConfig()
 			config.StreamRequestBody = true
+			config.StreamRequestBodyThreshold = 0
 			tc.configure(&config)
 			url := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 			h2config := uploadClientConfig()

@@ -166,6 +166,7 @@ func TestH2ServerStreamingResponseDrainsOnWindowUpdate(t *testing.T) {
 func TestH2ServerIncompleteResponseWhileBodyStreams(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		c.Header().Set("Content-Length", "10")
 		_, _ = c.Write([]byte("short"))
@@ -186,6 +187,7 @@ func TestH2ServerIncompleteResponseWhileBodyStreams(t *testing.T) {
 func TestH2ServerStreamedBodyErrors(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	release := make(chan struct{})
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		if c.Request.URL.Path == "/idle" {
@@ -234,6 +236,7 @@ func TestH2ServerStreamedBodyErrors(t *testing.T) {
 func TestH2ServerReadDeadlineStoppedWhenBodyEnds(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	set := make(chan error, 1)
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		var got []byte
@@ -263,6 +266,7 @@ func TestH2ServerReadDeadlineStoppedWhenBodyEnds(t *testing.T) {
 func TestH2ServerStreamCallsAfterReset(t *testing.T) {
 	config := DefaultConfig()
 	config.StreamRequestBody = true
+	config.StreamRequestBodyThreshold = 0
 	results := make(chan []error, 1)
 	entered := make(chan struct{}, 1)
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {

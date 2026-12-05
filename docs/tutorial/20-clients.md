@@ -39,9 +39,11 @@ Three rules follow from that design and every example below depends on them:
   and `client.Close()` must come before `engine.Close()`, which drops connections without telling
   the client. A request whose engine is gone can only fail by its timeout.
 
-By default a response body is buffered whole before its callback runs, and `ClientResponse`
-embeds the standard `*http.Response`. Streaming is opt-in per client (`StreamResponseBody`), and is
-shown in [Streaming bodies](#streaming-bodies).
+`ClientResponse` embeds the standard `*http.Response`. `DefaultClientConfig` streams response
+bodies (`StreamResponseBody`): one up to 4 KiB is buffered whole before its callback runs, a larger
+one, or one of no declared length (`StreamUnknownLengthAtHeader`), is handed over as it arrives. A
+`ClientConfig` built without it buffers every body whole. Streaming is shown in
+[Streaming bodies](#streaming-bodies).
 
 ## Asynchronous dialing
 

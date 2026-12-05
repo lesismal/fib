@@ -15,7 +15,7 @@ usage, see the [HTTP section of the Go guide](guide.zh-CN.md#http-子-package)
 | Versions | HTTP/1.0 and HTTP/1.1 requests; answers in the request's version | Sends HTTP/1.1, or HTTP/1.0 when the request's `ProtoMinor` is 0 |
 | TLS 0-RTT | `Config.EarlyData`: a request that arrived as early data carries `Early-Data: 1`, only GET/HEAD/OPTIONS/TRACE are served, and any other method is answered 425 and the connection closed; see [TLS 0-RTT](#tls-0-rtt) | `ClientConfig.EarlyData` with `SessionCache` sends a safe, bodyless request as early data, and sends it again after a 425; HTTP/1.1 only |
 | Connections | Keep-alive (HTTP/1.1 by default, HTTP/1.0 with `Connection: keep-alive`), `Connection: close` from either side, pipelining (responses in request order) | Keep-alive pool per host:port; an HTTP/1.0 connection is reused only if the request asked for keep-alive and the server agreed |
-| Request bodies | `Content-Length`, chunked with extensions and trailers (`Request.Trailer`); a body sent in gzip, x-gzip or deflate on top of chunked; buffered whole by default, or streamed to the handler as they arrive with `StreamRequestBody` | `Content-Length`; chunked with `c.Request.Trailer` when `ContentLength` is -1 |
+| Request bodies | `Content-Length`, chunked with extensions and trailers (`Request.Trailer`); a body sent in gzip, x-gzip or deflate on top of chunked; streamed to the handler past 4 KiB with `DefaultConfig` (`StreamRequestBody`), buffered whole otherwise | `Content-Length`; chunked with `c.Request.Trailer` when `ContentLength` is -1 |
 | Response bodies | `Content-Length`, chunked with trailers, close-delimited for HTTP/1.0 streams | `Content-Length`, chunked with trailers (`Response.Trailer`), close-delimited, and a body sent in gzip, x-gzip or deflate |
 | Streaming | Responses: `Context` is an `http.ResponseWriter`, `http.Flusher` and `io.ReaderFrom`, so `Write` + `Flush` stream the body as it is produced. Requests: with `StreamRequestBody` `Request.Body` is a `*BodyStream`, read without waiting or taken through `Context.OnBody` | Bodies are buffered whole before the callback |
 | Files | `Connection.SendFile` / `Context.ReadFrom` / `Context.SendFile`: `sendfile(2)` on Linux and macOS, `TransmitFile` on Windows; over TLS, `sendfile(2)` with kernel TLS on Linux, otherwise sealed a chunk at a time as the socket drains; `http.ServeFile`, `http.ServeContent` and `http.FileServer` work through `Context` (Range, multipart ranges, conditional requests) | — |
@@ -319,9 +319,11 @@ below).
 
 ### Streaming request bodies
 
-`Config.StreamRequestBody` is off by default: a handler runs only once its
-request has arrived whole, so `Request.Body` holds every byte of the body.
-Set, it hands a request to the handler as soon as its body has begun — once
+`DefaultConfig` sets `Config.StreamRequestBody`, with
+`StreamRequestBodyThreshold` at `DefaultStreamRequestBodyThreshold` (4 KiB) and
+`StreamRequestBodyAtHeader` at `StreamsGRPCAtHeader`. Off, as in a `Config`
+built without `DefaultConfig`, a handler runs only once its request has arrived
+whole, so `Request.Body` holds every byte of the body. Set, it hands a request to the handler as soon as its body has begun — once
 the header is in, for a body with a `Content-Length`, and once some of it is,
 for a chunked one — and the body arrives as a `*BodyStream` in
 `Request.Body`. `Context.RequestBody()` returns it, or nil for a body that was
@@ -697,13 +699,16 @@ not such a CONNECT.
 
 ## Current limitations
 
-- **Request bodies are buffered whole by default.** A request is handed to the
-  handler once its body has arrived, bounded by `MaxBodyBytes`. Setting
-  `Config.StreamRequestBody` lifts this; see
-  [Streaming request bodies](#streaming-request-bodies).
-- **Client response bodies are buffered whole by default**, bounded by
-  `MaxResponseBodyBytes`. Setting `ClientConfig.StreamResponseBody` hands a
-  large body to the callback as it arrives instead, bounded by
+- **Request bodies up to the threshold are buffered whole.** Without
+  `StreamRequestBody` a request is handed to the handler once its body has
+  arrived, bounded by `MaxBodyBytes`. `DefaultConfig` sets it, so a body past
+  4 KiB streams, and is bounded only by `MaxStreamedBodyBytes` (unbounded by
+  default); see [Streaming request bodies](#streaming-request-bodies).
+- **Client response bodies up to the threshold are buffered whole**, bounded by
+  `MaxResponseBodyBytes`. `ClientConfig.StreamResponseBody`, which
+  `DefaultClientConfig` sets with a 4 KiB threshold and
+  `StreamUnknownLengthAtHeader`, hands a larger body, or one of no declared
+  length, to the callback as it arrives instead, bounded by
   `MaxStreamedBodyBytes`; see the [guide](guide.zh-CN.md#http-子-package).
   So is a server's refusal of `Client.StartUpgrade`, any answer but a 101,
   which has no body and switches the connection as before.

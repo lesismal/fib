@@ -87,7 +87,7 @@ func TestH2ServerOverTLSWithNetHTTPClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := serve(t, fibtls.NewServer(ConfigureTLS(serverConfig), NewHandler(echoHandler())))
+	addr := serve(t, fibtls.NewServer(ConfigureTLS(serverConfig), newWholeHandler(echoHandler())))
 	client := &stdhttp.Client{
 		Timeout:   10 * time.Second,
 		Transport: &stdhttp.Transport{TLSClientConfig: clientConfig, ForceAttemptHTTP2: true},

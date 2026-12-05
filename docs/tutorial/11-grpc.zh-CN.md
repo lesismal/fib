@@ -378,7 +378,7 @@ func main() {
 }
 ```
 
-这些调用仍然使用 Server 的编解码器、压缩器与拦截器，但 `MaxConcurrentStreams` 与 `TaskPool` 只对 Server 自己的 h2c/TLS 连接生效：这里由 `http` 包的 `Config` 限制 stream 数量，handler 运行在引擎的 `HandlerPool` 上。不是 gRPC 调用的请求会按 grpc-go 的方式应答（HTTP/1 上 400，非 POST 405，`Content-Type` 不对 415）。使用 `http` 包的默认配置时，handler 在请求完整到达后才运行，这适合一元调用与服务端流调用；客户端流调用（尤其是双向流）需要 `Config.StreamRequestBody`，让调用在请求开始到达时就开始。
+这些调用仍然使用 Server 的编解码器、压缩器与拦截器，但 `MaxConcurrentStreams` 与 `TaskPool` 只对 Server 自己的 h2c/TLS 连接生效：这里由 `http` 包的 `Config` 限制 stream 数量，handler 运行在引擎的 `HandlerPool` 上。不是 gRPC 调用的请求会按 grpc-go 的方式应答（HTTP/1 上 400，非 POST 405，`Content-Type` 不对 415）。客户端流调用（尤其是双向流）需要 `Config.StreamRequestBody`，让调用在请求开始到达时就开始；`http` 包的 `DefaultConfig` 打开了它，并设了 `StreamsGRPCAtHeader`，每个调用都在 header 到达时开始。不开它时，handler 在请求完整到达后才运行，只适合一元调用与服务端流调用。
 
 ## TLS
 
