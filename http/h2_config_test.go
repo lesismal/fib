@@ -195,7 +195,7 @@ func h2TestSettings(t *testing.T, tc *h2TestConn) (map[h2SettingID]uint32, int64
 func TestHTTP2ConfigMaxFrameSize(t *testing.T) {
 	const size = 20000
 	body := make([]byte, size)
-	config := DefaultConfig()
+	config := wholeConfig() // the handler reads the body whole, as it arrived
 	config.HTTP2.MaxFrameSize = 1 << 15
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
 		got, _ := io.ReadAll(c.Request.Body)
