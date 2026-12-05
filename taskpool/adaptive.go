@@ -698,10 +698,15 @@ const (
 func (p *adaptivePool) waitForRoom(task Task) (r pushResult, running bool) {
 	p.kick()
 	w := &roomWaiter{task: task, done: make(chan struct{}, 1)}
+	// It joins the list and the count together: counted apart, a worker
+	// could let it in, and take it off the count, before it counted itself,
+	// and a worker that took a task meanwhile read one waiter fewer than
+	// there were, freed a cell no waiter got, and could drain the queue with
+	// a waiter left in it (CI 47489098349).
 	p.waitMu.Lock()
 	p.waiters = append(p.waiters, w)
-	p.waitMu.Unlock()
 	p.roomWaiting.Add(1)
+	p.waitMu.Unlock()
 	if p.stopped.Load() || p.ring.len() < int(p.ring.limit) {
 		if p.withdraw(w) {
 			if !p.stopped.Load() {
@@ -741,14 +746,15 @@ func (p *adaptivePool) withdraw(w *roomWaiter) bool {
 }
 
 // admitWaiter lets the longest waiting submitter's task in, for a worker
-// that has just taken a task off the queue and so freed a cell. It returns
-// the task when a submitter that did not wait took that cell first, for the
-// worker to run itself after the one it took.
-func (p *adaptivePool) admitWaiter() Task {
+// that has just taken a task off the queue and so freed a cell, or found the
+// queue empty. It returns the task when a submitter that did not wait took
+// that cell first, for the worker to run itself, and reports whether there
+// was a waiter to let in.
+func (p *adaptivePool) admitWaiter() (Task, bool) {
 	p.waitMu.Lock()
 	if len(p.waiters) == 0 {
 		p.waitMu.Unlock()
-		return nil
+		return nil, false
 	}
 	w := p.waiters[0]
 	p.waiters[0] = nil
@@ -765,11 +771,11 @@ func (p *adaptivePool) admitWaiter() Task {
 	w.done <- struct{}{}
 	switch r {
 	case pushFull:
-		return task
+		return task, true
 	case pushedDeep:
 		p.deep()
 	}
-	return nil
+	return nil, true
 }
 
 // refuseWaiters tells every submitter waiting for room that the pool has
@@ -933,12 +939,24 @@ func (p *adaptivePool) work(self *adaptiveWorker) {
 			}
 			task, ok := p.ring.pop()
 			if !ok {
-				break
+				// No worker parks with a submitter waiting for room: one
+				// that joined while the queue drained is let in here.
+				if p.roomWaiting.Load() == 0 {
+					break
+				}
+				admitted, any := p.admitWaiter()
+				if !any {
+					break
+				}
+				if admitted != nil {
+					p.executor.call(admitted)
+				}
+				continue
 			}
 			p.kick()
 			var admitted Task
 			if p.roomWaiting.Load() > 0 {
-				admitted = p.admitWaiter()
+				admitted, _ = p.admitWaiter()
 			}
 			p.executor.call(task)
 			if admitted != nil {
