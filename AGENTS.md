@@ -11,3 +11,8 @@
 - Update CHANGELOG/README examples when behavior changes.
 - Conventions: branch `main`; build `go build ./...`; test `go test -race ./...`
 <!-- wd2law:end -->
+
+## Writing code that uses fib
+
+Examples, recipes and code built on fib follow `skills/fib/SKILL.md`. Changing an API it names
+fails `go test ./skills`: update the skill with the API.

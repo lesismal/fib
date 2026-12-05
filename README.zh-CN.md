@@ -214,3 +214,14 @@ gRPC，通常另外用 quic-go、gorilla/websocket、grpc-go。
 - [路线图](docs/roadmap.zh-CN.md)：计划中但未做、以及有意不做的项，各带原因、成本量级和重新评估的条件
 - [开发计划](docs/dev-plan.zh-CN.md)：每个热路径功能是否已做基准测试和优化，以及还要测什么
 - [压测](docs/loadtest.zh-CN.md)：`benchmark/loadtest` 压测、结果，以及整体响应发给慢客户端时的内存代价
+
+## Agent skills
+
+[`skills/fib`](skills/fib/SKILL.md) 教编码 agent（Claude Code、Codex、Gemini）按 fib 的方式写代码：handler
+不阻塞 worker（Retain/Release、异步客户端、独立的池），请求 body 边到边处理（OnBody、HoldBody、
+BodyWriter）而不整包缓存。装到当前项目，或用 `-scope user` 装给所有项目：
+
+```sh
+go run github.com/lesismal/fib/cmd/fibskills@latest install    # 另有 update、uninstall、list
+go run github.com/lesismal/fib/cmd/fibskills@latest check ./... # 检查 handler 中的阻塞调用和整包读 body
+```

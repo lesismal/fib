@@ -2,6 +2,15 @@
 
 ## Unreleased (v1.13.0)
 
+### Added: agent skills and `fibskills`
+
+- `skills/fib`: a skill that teaches coding agents to write fib code that does not block a worker
+  and takes request bodies as they stream in, with references loaded on demand and a compiled,
+  tested server of recipes. Package `skills` embeds it (`skills.FS`, `skills.Names`).
+- `cmd/fibskills`: `install`, `update`, `uninstall` and `list` the skill for Claude Code, Codex and
+  Gemini, per project or per user; `check` reports blocking calls, buffered bodies, kept callback
+  bytes and unpaired `Retain`s in fib handlers.
+
 ### Changed: bodies past 4 KiB stream by default
 
 Decision record: `.wd2law/decisions/D001-stream-bodies-past-4-kib-by-default.md`.

@@ -120,7 +120,8 @@ var submitNames = map[string]bool{"Go": true, "GoTask": true, "GoTasks": true, "
 // scanSubmissions finds every call in fib's code, tests aside, whose callee
 // is named like a submission, keyed "file|function|call" with how many times
 // each occurs. Package taskpool, which implements the pools, and the nested
-// modules, interop programs and benchmarks are not fib's code here.
+// modules, interop programs, benchmarks and the skills' recipes, which are
+// an application's code, are not fib's code here.
 func scanSubmissions(t *testing.T) map[string]int {
 	t.Helper()
 	found := map[string]int{}
@@ -132,7 +133,7 @@ func scanSubmissions(t *testing.T) map[string]int {
 		if d.IsDir() {
 			name := d.Name()
 			if path != "." && (strings.HasPrefix(name, ".") || name == "testdata" || name == "taskpool" ||
-				name == "benchmark" || name == "cmd" || strings.Contains(name, "interop")) {
+				name == "benchmark" || name == "cmd" || name == "skills" || strings.Contains(name, "interop")) {
 				return filepath.SkipDir
 			}
 			if path != "." {

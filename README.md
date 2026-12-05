@@ -250,3 +250,15 @@ HTTP/3, WebSocket or gRPC; those usually come from quic-go, gorilla/websocket an
   optimized, and what is left to measure
 - [Load testing](docs/loadtest.md): the `benchmark/loadtest` campaign, its results and the
   memory cost of whole responses to slow readers
+
+## Agent skills
+
+[`skills/fib`](skills/fib/SKILL.md) teaches coding agents (Claude Code, Codex, Gemini) to write fib
+code the way fib wants it: handlers that never block a worker (Retain/Release, async clients, pools of
+their own) and request bodies taken as they stream in (OnBody, HoldBody, BodyWriter) rather than
+buffered. Install it into a project, or with `-scope user` for every project:
+
+```sh
+go run github.com/lesismal/fib/cmd/fibskills@latest install    # update, uninstall, list
+go run github.com/lesismal/fib/cmd/fibskills@latest check ./... # blocking calls and buffered bodies in handlers
+```
