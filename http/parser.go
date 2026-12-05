@@ -93,7 +93,12 @@ type Config struct {
 	// trailer section included, and is refused as soon as it has, so that
 	// many small chunks or long extensions cannot make the server buffer
 	// more than that; a chunk-size line, extensions and all, is at most
-	// 1 KiB. A body that streams is bounded by MaxStreamedBodyBytes instead.
+	// 1 KiB. A body that streams is bounded by MaxStreamedBodyBytes instead:
+	// with StreamRequestBody, and MaxBodyBytes no smaller than
+	// StreamRequestBodyThreshold, a chunked body whose chunks declare more
+	// than MaxBodyBytes before the threshold of it has arrived streams at
+	// once, as a Content-Length past the threshold does, rather than being
+	// refused.
 	MaxBodyBytes int64
 	// EarlyData lets clients that resume a TLS session send requests in
 	// their first flight, 0-RTT data (RFC 8446 section 2.3), which saves
@@ -955,6 +960,15 @@ func (p *Parser) chunkedFrame(frame frameInfo) (frameInfo, bool, error) {
 	}
 	end, complete, err := p.chunks.chunkedEnd(p.buffer, frame.headerEnd, p.config.MaxHeaderBytes, p.config.MaxBodyBytes)
 	if err != nil {
+		if errors.Is(err, ErrBodyTooLarge) && p.config.StreamRequestBody && p.config.MaxBodyBytes >= p.config.StreamRequestBodyThreshold {
+			// A chunk has declared more than MaxBodyBytes takes, so the body
+			// is past the threshold too and would stream once that much of it
+			// had arrived: it streams now, as a Content-Length past the
+			// threshold does, bounded by MaxStreamedBodyBytes rather than
+			// refused by the limit on bodies held whole.
+			frame.end, frame.stream = frame.headerEnd, true
+			return frame, true, nil
+		}
 		return frameInfo{}, false, err
 	}
 	if !complete {
