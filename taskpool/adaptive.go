@@ -1,7 +1,6 @@
 package taskpool
 
 import (
-	"math"
 	"math/rand/v2"
 	"runtime"
 	"sync"
@@ -435,14 +434,10 @@ type adaptivePool struct {
 	// are on the budget; see addWorker.
 	workers   atomic.Int32
 	idleCount atomic.Int32
-	// roomWaiting counts the submitters waiting for room that no place has
-	// been granted to yet, and roomGranted the places granted whose
-	// submitter has not tried the queue again yet; roomGranting is held by
-	// the one worker granting places. See grantRoom.
-	roomWaiting  atomic.Int32
-	roomGranted  atomic.Int32
-	roomGranting atomic.Bool
-	_            cacheLinePad
+	// roomWaiting counts the submitters in waiters, which a worker that took
+	// a task looks at to know it has one to let in. See waitForRoom.
+	roomWaiting atomic.Int32
+	_           cacheLinePad
 	// What every submission reads and writes has a line of its own, so that
 	// submitting does not move the line the wake-ups use.
 	//
@@ -457,11 +452,13 @@ type adaptivePool struct {
 	draining atomic.Bool
 	_        cacheLinePad
 
+	// waitMu guards waiters, the submitters waiting for room in a full
+	// queue, the longest waiting first. It is taken only on that slow path,
+	// by them and by the workers that let them in.
+	waitMu  sync.Mutex
+	waiters []*roomWaiter
+
 	mu sync.Mutex
-	// room carries a place granted to a submitter waiting for room, one
-	// token each. Its tokens take no memory, and no more are ever in it than
-	// submitters wait, so a send never blocks.
-	room chan struct{}
 	// idle holds the parked workers, the one parked last on top. idleCount
 	// mirrors its length for the checks made without the lock.
 	idle       []*adaptiveWorker
@@ -474,7 +471,6 @@ type adaptivePool struct {
 func newAdaptivePool(b *adaptiveBackend, executor *executor, queueSize int, index int32) *adaptivePool {
 	p := &adaptivePool{backend: b, budget: &b.budget, executor: executor, workerWG: &b.workerWG, index: index}
 	p.ring.init(queueSize, ringStartCells)
-	p.room = make(chan struct{}, math.MaxInt32)
 	return p
 }
 
@@ -654,112 +650,142 @@ func (p *adaptivePool) kick() {
 	}
 }
 
-// lowWater is how far the queue drains before the submitters waiting for
-// room are granted places. Granting one each time a cell frees would cost a
-// worker a channel send per task while the queue stays full; granting them a
-// run once half the queue is free lets them queue a run of tasks.
-func (p *adaptivePool) lowWater() int { return int(p.ring.limit / 2) }
+// roomWaiter is a submitter waiting for room in a full queue, with the task
+// it waits to queue.
+type roomWaiter struct {
+	task Task
+	// state is waiterWaiting until a worker lets the task in, the waiter
+	// withdraws, or the pool stops; it is set under waitMu.
+	state int32
+	// done is told once a worker or stop has settled state.
+	done chan struct{}
+}
 
-// waitForRoom queues task for a submitter that found the queue full, or
-// parks it until it is granted a place, making sure first that a worker is on
-// its way to drain the queue. It reports what queuing the task did, pushFull
-// if it did not queue it, and whether the pool is still running.
+const (
+	waiterWaiting int32 = iota
+	waiterAdmitted
+	waiterWithdrawn
+	waiterRefused
+)
+
+// waitForRoom queues task for a submitter that found the queue full: it
+// joins the submitters waiting for room, and the next worker to take a task
+// off the queue lets the longest waiting one's task in, into the cell it
+// freed, before any submitter that did not wait can take that cell. A cell
+// that one took meanwhile does not keep the waiter out: the worker then runs
+// its task itself, after the one it took. So each task taken off a full queue
+// lets one waiter in, in the order they came.
 //
-// It takes no lock, so that the submitters waiting for room never stand
-// between a worker and the lock, nor wake all together to take it in turn,
-// as they did waiting on a condition variable under it: with many of them,
-// workers left the queue empty waiting for the lock to wake them. A waiter
-// counts itself in roomWaiting and then tries the queue again, and a worker
-// takes a task, hands its cell back and then looks at the count, so the
-// sequentially consistent atomics let one of them see the other.
+// Waiters once tried the queue again only when it had drained to half its
+// limit; submitters that never waited, such as TryGo callers, filled every
+// cell that freed meanwhile, and a waiter could wait for seconds, or for
+// good, while the queue stayed full of their tasks.
 //
-// A waiter parks only while the queue holds as many tasks as its limit. A
-// queue whose length shows room may still turn a task away while a worker
-// that took the task in the cell the tail reached has yet to hand the cell
-// back; the waiter then tries again, yielding first. Without the yield many
-// such waiters spun and kept that worker, preempted or just woken, waiting
-// behind them for the CPU: a pool of 8 workers took over 30 seconds for
-// 40,000 tasks (CI 47335828529). Parking them instead left a waiter for the
-// low-water mark with room in the queue, which workers blocked on that
-// waiter never let the queue reach: HTTP/2 connections whose read loop
-// submits stream tasks stalled on Windows CI.
+// It reports pushed if a worker let the task in, and pushFull, with whether
+// the pool still runs, if it did not: the pool stopped, or the queue had
+// room by the time the waiter joined, and the caller tries again. A waiter
+// counts itself in roomWaiting once it has joined and then looks at the
+// queue, and a worker takes a task and then looks at the count, so the
+// sequentially consistent atomics let one of them see the other: either the
+// worker finds the waiter, or the waiter sees the room.
+//
+// The queue may show room while it still turns a task away: a worker that
+// took the task in the cell the tail reached has yet to hand the cell back.
+// The waiter then yields before it tries again; without the yield many such
+// waiters spun and kept that worker, preempted or just woken, waiting behind
+// them for the CPU: a pool of 8 workers took over 30 seconds for 40,000
+// tasks (CI 47335828529).
 func (p *adaptivePool) waitForRoom(task Task) (r pushResult, running bool) {
 	p.kick()
+	w := &roomWaiter{task: task, done: make(chan struct{}, 1)}
+	p.waitMu.Lock()
+	p.waiters = append(p.waiters, w)
+	p.waitMu.Unlock()
 	p.roomWaiting.Add(1)
-	if !p.stopped.Load() {
-		if r = p.ring.put(task); r == pushFull && p.ring.len() >= int(p.ring.limit) {
-			<-p.room
-			p.roomGranted.Add(-1)
+	if p.stopped.Load() || p.ring.len() < int(p.ring.limit) {
+		if p.withdraw(w) {
+			if !p.stopped.Load() {
+				runtime.Gosched()
+			}
 			return pushFull, !p.stopped.Load()
 		}
+		// A worker let it in, or stop refused it, first.
 	}
-	// Queued, room, or stopped: take the count back, or, if every waiter
-	// counted has been granted a place since, the token on its way for one
-	// of them, giving the place back.
-	if p.cancelRoomWait() {
-		p.roomGranted.Add(-1)
+	<-w.done
+	if w.state == waiterAdmitted {
+		return pushed, true
 	}
-	if r == pushFull {
-		runtime.Gosched()
-	}
-	return r, !p.stopped.Load()
+	return pushFull, false
 }
 
-// cancelRoomWait takes a waiter's count back from roomWaiting, or, when
-// every waiter counted there has been granted a place, takes the token sent
-// for one of them, which is on its way, and reports that it did.
-func (p *adaptivePool) cancelRoomWait() bool {
-	for {
-		n := p.roomWaiting.Load()
-		if n <= 0 {
-			<-p.room
-			return true
-		}
-		if p.roomWaiting.CompareAndSwap(n, n-1) {
-			return false
+// withdraw takes a waiter that is still waiting out of waiters, and reports
+// whether it did.
+func (p *adaptivePool) withdraw(w *roomWaiter) bool {
+	p.waitMu.Lock()
+	defer p.waitMu.Unlock()
+	if w.state != waiterWaiting {
+		return false
+	}
+	// It joined last, or close to it.
+	for i := len(p.waiters) - 1; i >= 0; i-- {
+		if p.waiters[i] == w {
+			copy(p.waiters[i:], p.waiters[i+1:])
+			p.waiters[len(p.waiters)-1] = nil
+			p.waiters = p.waiters[:len(p.waiters)-1]
+			break
 		}
 	}
+	w.state = waiterWithdrawn
+	p.roomWaiting.Add(-1)
+	return true
 }
 
-// takeRoomWaiting takes up to n waiters off roomWaiting and returns how many
-// it took.
-func (p *adaptivePool) takeRoomWaiting(n int32) int32 {
-	for {
-		waiting := p.roomWaiting.Load()
-		take := min(waiting, n)
-		if take <= 0 {
-			return 0
-		}
-		if p.roomWaiting.CompareAndSwap(waiting, waiting-take) {
-			return take
-		}
+// admitWaiter lets the longest waiting submitter's task in, for a worker
+// that has just taken a task off the queue and so freed a cell. It returns
+// the task when a submitter that did not wait took that cell first, for the
+// worker to run itself after the one it took.
+func (p *adaptivePool) admitWaiter() Task {
+	p.waitMu.Lock()
+	if len(p.waiters) == 0 {
+		p.waitMu.Unlock()
+		return nil
 	}
-}
-
-// grant sends n waiting submitters a token each.
-func (p *adaptivePool) grant(n int32) {
-	p.roomGranted.Add(n)
-	for ; n > 0; n-- {
-		p.room <- struct{}{}
+	w := p.waiters[0]
+	p.waiters[0] = nil
+	p.waiters = p.waiters[1:]
+	if len(p.waiters) == 0 {
+		p.waiters = nil
 	}
+	w.state = waiterAdmitted
+	p.roomWaiting.Add(-1)
+	p.waitMu.Unlock()
+	task := w.task
+	w.task = nil
+	r := p.ring.put(task)
+	w.done <- struct{}{}
+	switch r {
+	case pushFull:
+		return task
+	case pushedDeep:
+		p.deep()
+	}
+	return nil
 }
 
-// grantRoom grants the submitters waiting for room as many places as the
-// queue has free cells that no place granted before covers. One worker
-// grants at a time; the others leave it to that one, which looks again once
-// it lets go, so that room freed meanwhile is not left ungranted while the
-// queue drains.
-func (p *adaptivePool) grantRoom() {
-	for p.roomGranting.CompareAndSwap(false, true) {
-		free := int32(int(p.ring.limit)-p.ring.len()) - p.roomGranted.Load()
-		if free > 0 {
-			p.grant(p.takeRoomWaiting(free))
-		}
-		p.roomGranting.Store(false)
-		if p.roomWaiting.Load() == 0 || p.ring.len() > p.lowWater() ||
-			int32(int(p.ring.limit)-p.ring.len()) <= p.roomGranted.Load() {
-			return
-		}
+// refuseWaiters tells every submitter waiting for room that the pool has
+// stopped. One that joins after this sees stopped, since it looks after it
+// joins and stop looks at the waiters after it sets stopped.
+func (p *adaptivePool) refuseWaiters() {
+	p.waitMu.Lock()
+	waiters := p.waiters
+	p.waiters = nil
+	for _, w := range waiters {
+		w.state = waiterRefused
+		p.roomWaiting.Add(-1)
+	}
+	p.waitMu.Unlock()
+	for _, w := range waiters {
+		w.done <- struct{}{}
 	}
 }
 
@@ -815,10 +841,7 @@ func (p *adaptivePool) trySubmit(task Task) bool {
 }
 
 // pushSlow queues task once the queue was found full, waiting for room
-// while it stays full, and reports false if the pool stopped first. A
-// submitter granted a place gives it back once it has had it, so that the
-// place counts as free again whether it takes it or finds it taken by a
-// submission that did not wait.
+// while it stays full, and reports false if the pool stopped first.
 func (p *adaptivePool) pushSlow(task Task) bool {
 	for {
 		if p.stopped.Load() {
@@ -913,10 +936,14 @@ func (p *adaptivePool) work(self *adaptiveWorker) {
 				break
 			}
 			p.kick()
-			if p.roomWaiting.Load() > 0 && p.ring.len() <= p.lowWater() {
-				p.grantRoom()
+			var admitted Task
+			if p.roomWaiting.Load() > 0 {
+				admitted = p.admitWaiter()
 			}
 			p.executor.call(task)
+			if admitted != nil {
+				p.executor.call(admitted)
+			}
 		}
 		p.mu.Lock()
 		if p.draining.Load() {
@@ -1030,11 +1057,8 @@ func (p *adaptivePool) stop() {
 	p.mu.Lock()
 	p.stopped.Store(true)
 	p.mu.Unlock()
-	// Every submitter waiting for room is granted a place, and finds the pool
-	// stopped. One that counts itself in after this sees stopped, since it
-	// looks after it counts itself in and stop looks at the count after it
-	// sets stopped.
-	p.grant(p.takeRoomWaiting(math.MaxInt32))
+	// Every submitter waiting for room is told the pool stopped.
+	p.refuseWaiters()
 	// A submission counts itself in before it looks at stopped, and stop
 	// sets stopped before it looks at the count, so a submission either sees
 	// stopped or is waited for here, and its task is queued before the

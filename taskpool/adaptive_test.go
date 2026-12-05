@@ -620,9 +620,12 @@ func adaptiveState(tp *TaskPool) string {
 		p.mu.Lock()
 		idle := len(p.idle)
 		p.mu.Unlock()
-		fmt.Fprintf(&b, "shard %d: queued %d/%d workers %d idle %d/%d waking %d roomWaiting %d roomGranted %d roomGranting %v tokens %d submitting %d\n",
+		p.waitMu.Lock()
+		waiters := len(p.waiters)
+		p.waitMu.Unlock()
+		fmt.Fprintf(&b, "shard %d: queued %d/%d workers %d idle %d/%d waking %d roomWaiting %d waiters %d submitting %d\n",
 			i, p.ring.len(), p.ring.limit, p.workers.Load(), p.idleCount.Load(), idle, p.waking.Load(),
-			p.roomWaiting.Load(), p.roomGranted.Load(), p.roomGranting.Load(), len(p.room), p.submitting.Load())
+			p.roomWaiting.Load(), waiters, p.submitting.Load())
 	}
 	// Goroutines grouped by the taskpool frames they stand in.
 	buf := make([]byte, 64<<20)
@@ -714,5 +717,47 @@ func TestAdaptiveSubmitterWaitsOnlyForTheCellHandedBack(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatalf("the cell is back but the submitter still waits\n%s", adaptiveState(tp))
+	}
+}
+
+// TestAdaptiveWaitingSubmitterGoesFirst checks that a submitter waiting for
+// room in a full queue gets the next place a task frees, ahead of submitters
+// that did not wait: here TryGo callers that put a task into every cell the
+// moment it frees, which kept the queue from ever draining to the half that
+// waiters were once granted places at, so the waiter never got in.
+func TestAdaptiveWaitingSubmitterGoesFirst(t *testing.T) {
+	tp := NewAdaptive(AdaptiveConfig{MaxWorkers: 1, QueueSize: 4})
+	defer tp.Stop()
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	defer func() {
+		stop.Store(true)
+		wg.Wait()
+	}()
+	work := func() { time.Sleep(50 * time.Microsecond) }
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				if !tp.TryGo(work) {
+					runtime.Gosched()
+				}
+			}
+		}()
+	}
+	p := tp.backend.(*adaptiveBackend).shards[0]
+	waitFor(t, "the queue to fill", func() bool { return p.ring.len() >= int(p.ring.limit) })
+	// Waiting for the half took from under a second to past five; one waiter
+	// after another, the old wait was all but sure to miss the deadline.
+	deadline := time.After(10 * time.Second)
+	for i := range 5 {
+		ran := make(chan struct{})
+		go tp.Go(func() { close(ran) })
+		select {
+		case <-ran:
+		case <-deadline:
+			t.Fatalf("waiter %d's task never ran while others kept the queue full\n%s", i, adaptiveState(tp))
+		}
 	}
 }
