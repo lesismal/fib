@@ -38,9 +38,11 @@ func checkPaths(paths []string, tests bool) ([]finding, error) {
 	var files []string
 	for _, p := range paths {
 		recursive := false
-		if p == "..." || strings.HasSuffix(p, "/...") {
+		// dir/... and, on Windows, dir\... walk the tree under dir.
+		if rest, ok := strings.CutSuffix(p, "..."); ok &&
+			(rest == "" || strings.HasSuffix(rest, "/") || strings.HasSuffix(rest, string(filepath.Separator))) {
 			recursive = true
-			p = strings.TrimSuffix(strings.TrimSuffix(p, "..."), "/")
+			p = strings.TrimRightFunc(rest, func(r rune) bool { return r == '/' || r == filepath.Separator })
 			if p == "" {
 				p = "."
 			}

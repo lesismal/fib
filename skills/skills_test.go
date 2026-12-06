@@ -58,7 +58,8 @@ func TestFrontMatter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := string(b)
+	// A Windows checkout may hold the file with CRLF line ends.
+	text := strings.ReplaceAll(string(b), "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
 		t.Fatal("SKILL.md has no front matter")
 	}
