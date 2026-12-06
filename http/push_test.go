@@ -186,8 +186,29 @@ func TestBodyWriterHoldsNoGoroutine(t *testing.T) {
 			before := busyGoroutines()
 			second := open(uploads)
 			time.Sleep(300 * time.Millisecond)
-			busy := busyStacks()
-			during, stacks := len(busy), strings.Join(busy, "\n\n")
+			// Goroutines other tests left behind, and workers in the middle of
+			// a task, come and go; one that an upload holds stays. So the count
+			// is taken again until it is within the margin, for two seconds.
+			// Where a goroutine that read a body would wait: sendBody, or a
+			// Read on the body.
+			waitsIn := []string{".sendBody(", "reqbody.(*Pusher).Read("}
+			waits := func(stacks string) bool {
+				for _, w := range waitsIn {
+					if strings.Contains(stacks, w) {
+						return true
+					}
+				}
+				return false
+			}
+			var during int
+			var stacks string
+			for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				busy := busyStacks()
+				during, stacks = len(busy), strings.Join(busy, "\n\n")
+				if during-before < uploads && !waits(stacks) || time.Now().After(deadline) {
+					break
+				}
+			}
 			for _, up := range append(first, second...) {
 				_ = up.body.Close()
 			}
@@ -200,11 +221,11 @@ func TestBodyWriterHoldsNoGoroutine(t *testing.T) {
 					t.Fatalf("server saw %q", got)
 				}
 			}
-			// No goroutine waits in an upload, as one that reads a body does
-			// (sendBody, or a Read on the body), and the count does not grow by
-			// one an upload. The count is of the whole process, where other
-			// tests' goroutines come and go, hence the margin.
-			for _, waiting := range []string{".sendBody(", "reqbody.(*Pusher).Read("} {
+			// No goroutine waits in an upload, as one that reads a body does,
+			// and the count does not grow by one an upload. The count is of the
+			// whole process, where other tests' goroutines come and go, hence
+			// the margin.
+			for _, waiting := range waitsIn {
 				if n := strings.Count(stacks, waiting); n > 0 {
 					t.Fatalf("%d goroutines wait in %s", n, waiting)
 				}
