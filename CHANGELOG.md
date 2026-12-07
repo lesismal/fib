@@ -28,6 +28,9 @@
   serves it, and a client could not reach a server that had one. The ClientHello lists the ML-DSA
   schemes first, as crypto/tls does, and not when it offers TLS 1.2 alone.
 
+- `tlstest.ConfigsFor(kind)` issues the test certificate for a key of the given kind: `ECDSAP256`
+  (what `Configs` gives) or `MLDSA44`, `MLDSA65`, `MLDSA87`, whose configs are held to TLS 1.3.
+
 **Upgrading.** A first ClientHello is about 1.2 KiB larger (a hybrid share is 1,216 bytes), which
 in QUIC takes a second Initial packet. To keep the old groups, set `CurvePreferences` or
 `GODEBUG=tlsmlkem=0`.

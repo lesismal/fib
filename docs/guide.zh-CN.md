@@ -541,6 +541,7 @@ err = fibtls.Dial(engine, "tcp", "example.com:443", 3*time.Second, tlsConfig, ha
     也验证对端的，服务端证书和客户端证书都行，和 `crypto/tls` 一样直接签消息、不带 context。ClientHello 的 signature_algorithms
     把它们列在最前（只提供 TLS 1.2 时不列）。TLS 1.2 没有 ML-DSA：只有 ML-DSA 证书的服务端遇到只说 TLS 1.2 的客户端交给 `crypto/tls`，
     结果相同（握手失败）；客户端只有 ML-DSA 证书时在 TLS 1.2 里不出示证书，和 `crypto/tls` 一样。
+    测试里要 ML-DSA 证书可以用 `tlstest.ConfigsFor(tlstest.MLDSA65)`（或 `MLDSA44`、`MLDSA87`），两端配置限定 TLS 1.3。
   - **服务端**（`tls/server13.go`、`tls/server12.go`）：`Config` 有证书（`Certificates` 或 `GetCertificate`）、没有
     `GetConfigForClient` 时，TLS 1.3 和 TLS 1.2 的握手都走状态机；客户端认证（`ClientAuth` 的各个模式、`ClientCAs`、
     `VerifyPeerCertificate`）也在状态机里做，结果和 `crypto/tls` 一致，`ConnectionState` 带 `PeerCertificates` / `VerifiedChains`，

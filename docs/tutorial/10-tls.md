@@ -36,7 +36,9 @@ and DTLS for WebRTC. It assumes the HTTP and WebSocket chapters ([06-http1.md](0
 
 `tlstest.Configs()` issues a throwaway certificate for `localhost` and `127.0.0.1` and a client
 config that trusts it, so an example needs no files. Configs are per process, so this example keeps
-both ends in one program:
+both ends in one program. The certificate is ECDSA P-256; `tlstest.ConfigsFor(tlstest.MLDSA65)`
+(or `MLDSA44`, `MLDSA87`) issues a post-quantum ML-DSA one instead, with both configs held to
+TLS 1.3, which ML-DSA needs:
 
 ```go
 package main
@@ -377,7 +379,7 @@ chapter [16-webrtc.md](16-webrtc.md) for the WebRTC side. For ordinary TCP servi
 
 ## Pitfalls
 
-- **`tlstest` is per process.** Its certificate and CA are issued once per process, so two
+- **`tlstest` is per process.** Its certificates and CAs are issued once per process, so two
   separately started programs do not trust each other. Use it for tests within one process, or
   supply real certificates through `Config.Certificates`/`RootCAs`.
 - **Change the config before the first handshake.** The `Handler` clones the config the first time

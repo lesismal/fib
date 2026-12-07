@@ -13,7 +13,7 @@
 
 ## TLS 回显服务与客户端
 
-`tlstest.Configs()` 会为 `localhost` 与 `127.0.0.1` 签发一张一次性证书，并返回信任它的客户端配置，因此示例不需要任何文件。这些配置是进程内的，所以下面的示例把两端放在同一个程序里：
+`tlstest.Configs()` 会为 `localhost` 与 `127.0.0.1` 签发一张一次性证书，并返回信任它的客户端配置，因此示例不需要任何文件。这些配置是进程内的，所以下面的示例把两端放在同一个程序里。证书是 ECDSA P-256 的；`tlstest.ConfigsFor(tlstest.MLDSA65)`（或 `MLDSA44`、`MLDSA87`）改发后量子的 ML-DSA 证书，两端配置都限定 TLS 1.3，因为 ML-DSA 只能用在 TLS 1.3：
 
 ```go
 package main
@@ -305,7 +305,7 @@ DTLS 不是流上的 TLS，因此是另一套 API：`fibtls.NewDTLSServer` 与 `
 
 ## 坑与限制
 
-- **`tlstest` 是进程内的。** 它的证书与 CA 在每个进程里只签发一次，因此两个分别启动的程序彼此并不信任。它适合单进程测试；真实证书通过 `Config.Certificates`/`RootCAs` 提供。
+- **`tlstest` 是进程内的。** 它的证书与 CA 在每个进程里每种密钥只签发一次，因此两个分别启动的程序彼此并不信任。它适合单进程测试；真实证书通过 `Config.Certificates`/`RootCAs` 提供。
 - **在第一次握手前改好配置。** `Handler` 在首次使用时克隆配置，之后的修改不会被看到；已在使用的 `Config` 本来也不允许修改，这是 `crypto/tls` 的要求。
 - **缺少 ALPN 列表会静默退化为 HTTP/1.1。** TLS 依然成功，h2 客户端回落到 HTTP/1.1，而 gRPC 客户端会报协议错误。用对应协议的 `ConfigureTLS` 辅助函数加入 `NextProtos`。
 - **不存在明文回退。** handler 为 `fibtls.NewServer` 的绑定只接受 TLS，不会嗅探，也不会“先试 TLS 再退回明文”。一个端口要跑多种协议时请用 `mux` 或 `multiproto` 包，见 [15-multiprotocol.md](15-multiprotocol.zh-CN.md)。
