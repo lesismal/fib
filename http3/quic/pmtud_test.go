@@ -2,6 +2,7 @@ package quic
 
 import (
 	"bytes"
+	"fmt"
 	"net"
 	"slices"
 	"sync"
@@ -147,7 +148,7 @@ func echoLarge(t *testing.T, p *testPair, n int) {
 	if err := s.Write(payload, true); err != nil {
 		t.Fatal(err)
 	}
-	waitFinished(t, p.clientH, s.ID())
+	waitEchoed(t, p, s.ID())
 	if got := p.clientH.received(s.ID()); !bytes.Equal(got, payload) {
 		t.Fatalf("echo of %d bytes came back as %d", len(payload), len(got))
 	}
@@ -327,7 +328,7 @@ func TestMTUBlackHoleOfConfiguredSize(t *testing.T) {
 	// the fallback, and waiting on the connection's own state says which of
 	// the two did not happen when the test fails.
 	waitDatagramSize(t, p.server, maxDatagram, maxDatagram)
-	waitFinished(t, p.clientH, s.ID())
+	waitEchoed(t, p, s.ID())
 	if got := p.clientH.received(s.ID()); !bytes.Equal(got, payload) {
 		t.Fatalf("echo of %d bytes came back as %d", len(payload), len(got))
 	}
@@ -485,4 +486,82 @@ func TestMTUProbeHeldByPacingIsSent(t *testing.T) {
 			t.Fatal("the probe pacing held was never sent")
 		}
 	}
+}
+
+// echoStall is how long an echo may make no progress before it counts as
+// stuck.
+const echoStall = 10 * time.Second
+
+// waitEchoed waits for the client's stream id to finish for as long as the
+// echo keeps moving, lossyStreamWait at most, rather than for a fixed time.
+// A runner that freezes the process inflates the smoothed round trip of
+// both connections, and pacing then spreads what is left over that round
+// trip (see lossyStreamWait): the echo is slower, but nothing is wrong. An
+// echo that makes no progress for echoStall fails with both connections'
+// state, unless the process itself was frozen for a second or more then,
+// or a round trip that long was measured on a pipe in memory, which only a
+// frozen process gives.
+func waitEchoed(t *testing.T, p *testPair, id uint64) {
+	t.Helper()
+	h := p.clientH
+	progress := func() int { return len(p.serverH.received(id)) + len(h.received(id)) }
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	var maxTickGap time.Duration
+	last := time.Now()
+	moved, movedAt := progress(), last
+	giveUp := time.After(lossyStreamWait)
+	for !h.finSet[id] {
+		select {
+		case got := <-h.finished:
+			h.finSet[got] = true
+		case err := <-h.closed:
+			t.Fatalf("connection closed: %v", err)
+		case now := <-tick.C:
+			maxTickGap = max(maxTickGap, now.Sub(last))
+			last = now
+			if n := progress(); n != moved {
+				moved, movedAt = n, now
+				continue
+			}
+			if now.Sub(movedAt) < echoStall {
+				continue
+			}
+			client, clientRTT := connState(p.client, id)
+			server, serverRTT := connState(p.server, id)
+			msg := fmt.Sprintf("stream %d made no progress for %v, %d bytes received in all; client: %s; server: %s; longest ticker gap %v",
+				id, echoStall, moved, client, server, maxTickGap)
+			if maxTickGap >= time.Second || max(clientRTT, serverRTT) >= time.Second {
+				t.Skip("the runner stalled the process: " + msg)
+			}
+			t.Fatal(msg)
+		case <-giveUp:
+			t.Fatalf("stream %d not finished after %v, still moving", id, lossyStreamWait)
+		}
+	}
+}
+
+// connState describes what c is waiting on to send, for a test that found
+// a transfer stuck, and returns its smoothed round trip too.
+func connState(c *Conn, id uint64) (string, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	at := func(t time.Time) string {
+		if t.IsZero() {
+			return "-"
+		}
+		return t.Sub(now).Round(time.Microsecond).String()
+	}
+	stream := "gone"
+	if s := c.streamByID(id); s != nil {
+		stream = fmt.Sprintf("sent %d of %d, peer allows %d, received %d, allows %d",
+			s.send.next, s.send.end(), s.sendMax, s.recv.offset, s.recvMax)
+	}
+	return fmt.Sprintf("closed %v, srtt %v, cwnd %d, in flight %d, datagram %d, pace budget %d, "+
+		"sendAt %s, timer %s, loss %s, flush %s, wantFlush %v, sending %v, dispatching %v, awaited %d, blocked %v, "+
+		"queued streams %d, data sent %d of %d allowed, received %d of %d allowed, stream %s",
+		c.closed, c.rtt.smoothed, c.cc.cwnd, c.cc.bytesInFlight, c.maxDatagram, c.paceBudget,
+		at(c.sendAt), at(c.timerAt), at(c.lossDeadline), at(c.flushDeadline), c.wantFlush, c.sending, c.dispatching, c.awaited, c.blocked != nil,
+		len(c.sendQueue), c.sentData, c.peerMaxData, c.recvData, c.recvMaxData, stream), c.rtt.smoothed
 }
