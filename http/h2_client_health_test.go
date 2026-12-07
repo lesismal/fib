@@ -145,19 +145,37 @@ func liveConfig(c *ClientConfig) {
 // response takes, and so does one that keeps sending without answering
 // them, for 2s, well past ReadIdleTimeout and PingTimeout: a client that
 // took no answer for one would have given the connection up by 1.1s.
+//
+// CI's Windows runner has twice had the client's read of the trickling
+// connection fail with ERROR_NETNAME_DELETED, a reset or abort of the
+// connection, 0.75s and 0.5s in (run 47344450542 at 1e6e9ea), while the
+// server's side had yet to see an error. A failure now waits for the
+// server's side to make its next write and read, which tells a reset both
+// ends saw from a socket the server's side still had working, whose
+// connection only the client's end took for gone.
 func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 	for _, mode := range []string{"ack", "trickle"} {
 		t.Run(mode, func(t *testing.T) {
 			pings := make(chan int, 1)
-			// What ended the connection on the server's side, and when, for
-			// a failure to tell a reset the network sent both ends from a
-			// close by either: CI's Windows runner once had the client's
-			// read reset 0.75s in, while this side was still trickling.
+			// What ended the connection on the server's side, and when, and
+			// how far it got: writes counts the trickle's writes that went,
+			// and lastWrite is when the last of them did. ended is closed
+			// once the server's side is done.
 			var (
 				serverMu  sync.Mutex
 				serverErr error
 				serverAt  time.Time
+				writes    int
+				lastWrite time.Time
+				// ended says the server's side is done; endErr is what its
+				// last read ended with, endAt when, and endFrames the frames
+				// it read; noRequest that the request never reached it.
+				endErr    error
+				endAt     time.Time
+				endFrames []h2FrameType
+				noRequest bool
 			)
+			ended := make(chan struct{})
 			noteServer := func(err error) {
 				serverMu.Lock()
 				if serverErr == nil {
@@ -166,9 +184,13 @@ func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 				serverMu.Unlock()
 			}
 			url := cvH2cServe(t, func(p *cvH2cPeer, _ int) {
+				defer close(ended)
 				p.settings()
 				id, _, ok := p.request()
 				if !ok {
+					serverMu.Lock()
+					noRequest, endErr, endAt, endFrames = true, p.readErr, p.readAt, p.frames
+					serverMu.Unlock()
 					return
 				}
 				p.headers(id, false, ":status", "200")
@@ -178,8 +200,13 @@ func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 					if mode == "trickle" {
 						frame := h2AppendFrameHeader(nil, h2FrameData, 0, id, 1)
 						if _, err := p.conn.Write(append(frame, 'x')); err != nil {
-							noteServer(fmt.Errorf("write: %w", err))
+							noteServer(fmt.Errorf("write %d: %w", writes+1, err))
+							break
 						}
+						serverMu.Lock()
+						writes++
+						lastWrite = time.Now()
+						serverMu.Unlock()
 						time.Sleep(50 * time.Millisecond)
 						continue
 					}
@@ -191,6 +218,7 @@ func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 					}
 					if !ok && p.readErr != nil && !errors.Is(p.readErr, os.ErrDeadlineExceeded) {
 						noteServer(fmt.Errorf("read: %w", p.readErr))
+						break
 					}
 				}
 				_ = p.conn.SetReadDeadline(time.Now().Add(20 * time.Second))
@@ -202,6 +230,9 @@ func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 				for {
 					f, ok := p.next()
 					if !ok {
+						serverMu.Lock()
+						endErr, endAt, endFrames = p.readErr, p.readAt, p.frames
+						serverMu.Unlock()
 						return
 					}
 					if f.typ == h2FramePing && !f.has(h2FlagAck) {
@@ -213,13 +244,36 @@ func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 			start := time.Now()
 			fail := func(what string, err error) {
 				t.Helper()
+				at := time.Since(start)
+				// The server's side writes every 50ms while it trickles, and
+				// once its read ends, the client's close or a reset ends it;
+				// give it the time to see either.
+				done := true
+				select {
+				case <-ended:
+				case <-time.After(5 * time.Second):
+					done = false
+				}
 				serverMu.Lock()
 				server := "the server's side saw no error"
 				if serverErr != nil {
 					server = fmt.Sprintf("the server's side failed %v in: %v", serverAt.Sub(start), serverErr)
 				}
+				if writes > 0 {
+					server += fmt.Sprintf("; it made %d writes, the last %v in", writes, lastWrite.Sub(start))
+				}
+				switch {
+				case !done:
+					server += "; it had not ended 5s later"
+				case noRequest:
+					server += fmt.Sprintf("; the request never reached it: its read ended %v in with %v, having read frames %v",
+						endAt.Sub(start), endErr, endFrames)
+				default:
+					server += fmt.Sprintf("; its last read ended %v in with %v, having read frames %v",
+						endAt.Sub(start), endErr, endFrames)
+				}
 				serverMu.Unlock()
-				t.Fatalf("%s: %v after %v; %s", what, err, time.Since(start), server)
+				t.Fatalf("%s: %v after %v; %s", what, err, at, server)
 			}
 			resp, err := client.Go(mustRequest(t, "POST", url, nil)).Wait()
 			if err != nil {
@@ -232,9 +286,13 @@ func TestClientHTTP2HealthCheckKeepsLiveConnection(t *testing.T) {
 			if got := string(body); !bytes.HasSuffix([]byte(got), []byte("done")) {
 				t.Fatalf("got %q", got)
 			}
-			n := <-pings
-			if mode == "ack" && n == 0 {
-				t.Fatal("no PING was sent while the server was quiet")
+			select {
+			case n := <-pings:
+				if mode == "ack" && n == 0 {
+					t.Fatal("no PING was sent while the server was quiet")
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the server's side did not report its PINGs")
 			}
 		})
 	}

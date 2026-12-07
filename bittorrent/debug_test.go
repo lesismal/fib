@@ -3,6 +3,7 @@ package bittorrent
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/lesismal/fib/internal/debughook"
 )
@@ -29,6 +30,16 @@ func (t *Torrent) debugState() string {
 		s += fmt.Sprintf(" peer %v pending=%d %v choked=%v interested=%v snubbed=%v has=%d upq=%d pumping=%v down=%.0f/s up=%.0f/s\n   %s\n",
 			pc.addr, len(pc.pending), pc.pending, pc.c.PeerChoking(), pc.c.AmInterested(), pc.snubbed, n, len(pc.upq), pc.pumping,
 			pc.down.perSec, pc.up.perSec, debughook.PeerConnState(pc.c, trace))
+	}
+	// What the torrent waits on for peers: its candidates, and the dials
+	// in flight.
+	s += fmt.Sprintf(" candidates=%d halfOpen=%d dials=%d early=%d\n", len(t.pool), t.halfOpen, len(t.dials), len(t.early))
+	for a, cand := range t.pool {
+		s += fmt.Sprintf(" candidate %v connected=%v dialing=%v seed=%v fails=%d nextTry=%v\n",
+			a, cand.connected, cand.dialing, cand.seed, cand.fails, time.Until(cand.nextTry).Round(time.Millisecond))
+	}
+	for _, att := range t.dials {
+		s += fmt.Sprintf(" dial %v utp=%v enc=%d\n", att.cand.addr, att.utp, att.encIdx)
 	}
 	return s
 }

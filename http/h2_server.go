@@ -198,6 +198,10 @@ type h2ServerConn struct {
 	pingReads     uint32
 	pingPending   int64
 	pingOut       bool
+	// timers is what the idle, SETTINGS and PING timers call through, cut
+	// loose from the connection as it closes; see h2TimerTarget. Guarded
+	// by mu.
+	timers *h2TimerTarget
 	// readTimers holds the timers that fail a stream's body once the
 	// deadline its handler set with SetReadDeadline has passed, made with
 	// the first of them; see setReadDeadline. The stream has no room for one
@@ -437,7 +441,7 @@ func (sc *h2ServerConn) armIdleLocked() {
 	}
 	sc.idleSince = time.Now()
 	if sc.idleTimer == nil {
-		sc.idleTimer = time.AfterFunc(d, sc.idleExpired)
+		sc.idleTimer = time.AfterFunc(d, sc.timerTargetLocked().idleExpired)
 	} else {
 		sc.idleTimer.Reset(d)
 	}
@@ -719,6 +723,7 @@ func (sc *h2ServerConn) shutdown() {
 	sc.closed = true
 	sc.busyLocked()
 	sc.stopLivenessLocked()
+	sc.cutTimersLocked()
 	sc.failBodiesLocked(net.ErrClosed)
 	clear(sc.streams)
 	sc.unlock()

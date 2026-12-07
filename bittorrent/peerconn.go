@@ -79,6 +79,10 @@ type peerConn struct {
 	metaStruck        time.Time
 	closed            bool
 	contributedBlocks int
+	// dialPending: an outgoing connection that joined before its dial
+	// goroutine recorded it; if it closes first, OnClose leaves the
+	// dialer an earlyClose so that the attempt still ends.
+	dialPending bool
 }
 
 func (pc *peerConn) has(i int) bool { return pc.bits != nil && pc.bits.Has(i) }
@@ -146,6 +150,7 @@ func (t *Torrent) OnHandshake(c *peer.Conn) {
 		delete(t.dials, c)
 		t.dialDoneLocked(rec)
 	}
+	dialPending := rec == nil && c.Initiator()
 	reject := func() {
 		if rec != nil {
 			// Not again for a while: the reason is likely to stand.
@@ -220,6 +225,7 @@ func (t *Torrent) OnHandshake(c *peer.Conn) {
 		t: t, c: c, addr: addr, listen: listen, outgoing: c.Initiator(),
 		utp: isUTPAddr(c.RemoteAddr()), since: time.Now(),
 		pending: map[peer.Request]time.Time{}, lastBlock: time.Now(),
+		dialPending: dialPending,
 	}
 	if rec != nil {
 		rec.cand.connected = true
@@ -316,7 +322,7 @@ func (t *Torrent) OnClose(c *peer.Conn, err error) {
 	if pc == nil {
 		if c.Initiator() {
 			// The dialer has not recorded c yet: it will find this.
-			t.early[c] = earlyClose{err, time.Now()}
+			t.early[c] = earlyClose{err: err, at: time.Now()}
 		}
 		return
 	}
@@ -344,7 +350,9 @@ func (t *Torrent) OnClose(c *peer.Conn, err error) {
 		}
 	}
 	t.dropMetadataReqsLocked(pc)
+	handled := false
 	if cand := t.pool[pc.listen]; cand != nil && cand.conn == pc {
+		handled = true
 		cand.connected = false
 		cand.conn = nil
 		cand.seed = pc.seed
@@ -357,6 +365,10 @@ func (t *Torrent) OnClose(c *peer.Conn, err error) {
 			cand.fails++
 		}
 		cand.nextTry = now.Add(2 * time.Second << min(cand.fails, 9))
+	}
+	if pc.dialPending {
+		// Its dialer has yet to record it: it ends the attempt on this.
+		t.early[c] = earlyClose{err: err, at: time.Now(), joined: true, handled: handled, seed: pc.seed}
 	}
 	info := pc.infoLocked()
 	t.c.emit(Event{Type: EventPeerDisconnected, Torrent: t, Peer: pc.addr, Err: err, PeerInfo: &info})

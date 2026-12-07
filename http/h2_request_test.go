@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,38 +309,66 @@ func TestH2NewRequestAllocations(t *testing.T) {
 // its return then gives the body back, on its own goroutine, while the read
 // goes on, which is a race and reads EOF, as macOS CI found. So the release
 // waits for the handler to have returned first.
+//
+// Every wait has a deadline, and a failure says how far the requests got and
+// whether the process itself stalled: Windows CI run 47382493757 had nine of
+// the requests wait out the client's ten seconds for their headers, right
+// after TestH2QueuedOutputIsBoundedByTheSocket had waited 47s for a server
+// that sent nothing, the read deadline there firing 17.7s late.
 func TestH2RetainedBodyOutlivesHandler(t *testing.T) {
-	released := make(chan error, 64)
+	const requests = 64
+	probe := startSchedProbe(t)
+	var entered, answered atomic.Int32
+	var served atomic.Pointer[h2ServerConn]
+	released := make(chan error, requests)
 	config := wholeConfig()
 	setReuse(&config, false)
 	addr := serve(t, NewHandlerWithConfig(config, HandlerFunc(func(c *Context) {
+		entered.Add(1)
+		if c.stream != nil {
+			served.Store(c.stream.sc)
+		}
 		c.Retain()
 		go func() {
 			time.Sleep(10 * time.Millisecond)
-			for c.word.Load()&ctxServed != 0 {
-				time.Sleep(time.Millisecond)
+			for deadline := time.Now().Add(10 * time.Second); c.word.Load()&ctxServed != 0; time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					// The Release below would not be the last, so the read
+					// after it would race the handler's own: say so instead.
+					c.Release()
+					released <- errors.New("the handler had not returned 10s after it began")
+					return
+				}
 			}
 			body, err := io.ReadAll(c.Request.Body)
 			if err != nil {
 				body = []byte(err.Error())
 			}
 			_ = c.Respond(stdhttp.StatusOK, "application/octet-stream", body)
+			answered.Add(1)
 			c.Release()
 			_, err = c.Request.Body.Read(make([]byte, 1))
 			released <- err
 		}()
 	})))
+	defer func() {
+		if t.Failed() {
+			t.Logf("%d of %d handlers ran, %d answered; %s", entered.Load(), requests, answered.Load(),
+				h2StallReport(served.Load(), probe))
+		}
+	}()
 	var protocols stdhttp.Protocols
 	protocols.SetUnencryptedHTTP2(true)
 	client := &stdhttp.Client{Timeout: 10 * time.Second, Transport: &stdhttp.Transport{Protocols: &protocols}}
 	defer client.CloseIdleConnections()
 	var wg sync.WaitGroup
-	for i := 0; i < 64; i++ {
+	for i := 0; i < requests; i++ {
 		wg.Go(func() {
 			body := bytes.Repeat([]byte{byte('a' + i%26)}, 512+i*97)
+			start := time.Now()
 			resp, err := client.Post(fmt.Sprintf("http://%s/%d", addr, i), "application/octet-stream", bytes.NewReader(body))
 			if err != nil {
-				t.Error(err)
+				t.Errorf("request %d, after %v: %v", i, time.Since(start).Round(time.Millisecond), err)
 				return
 			}
 			defer resp.Body.Close()
@@ -350,9 +379,20 @@ func TestH2RetainedBodyOutlivesHandler(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	for i := 0; i < 64; i++ {
-		if err := <-released; !errors.Is(err, ErrBodyReleased) {
-			t.Fatalf("a read after the last Release returned %v, want ErrBodyReleased", err)
+	// Each handler's goroutine reports within 10s of the handler beginning,
+	// and every handler that will run has by the time the client gave up.
+	timeout := time.After(15 * time.Second)
+	for i := 0; i < int(entered.Load()); i++ {
+		select {
+		case err := <-released:
+			if !errors.Is(err, ErrBodyReleased) {
+				t.Fatalf("a read after the last Release returned %v, want ErrBodyReleased", err)
+			}
+		case <-timeout:
+			t.Fatalf("%d of the %d handlers that ran had not released their request within 15s", int(entered.Load())-i, entered.Load())
 		}
+	}
+	if n := entered.Load(); n != requests {
+		t.Fatalf("%d of %d handlers ran", n, requests)
 	}
 }

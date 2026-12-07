@@ -22,16 +22,29 @@ import (
 // default. A process that starts and closes servers, as tests do, piled up a
 // megabyte or more for each until it ran short of memory.
 //
-// The timers the connection stops on its way out are not collected at once,
-// though: a stopped timer waits in its processor's timer heap, as a zombie
-// whose argument the collector still scans, until that processor next looks
-// at the heap, so the wait below reclaims them before it starts rather than
-// assuming it; see the comment there.
+// Stopping the timers was not the whole of it: a stopped timer stays in its
+// processor's timer heap, its function with it, until the runtime next
+// cleans that heap, which for one buried among later timers may be when it
+// would have fired. The test used to shrink GOMAXPROCS to drop such zombies,
+// which only works for the processors it destroys: the one left takes in
+// every live timer of the others, which buries the zombies it already holds
+// deeper still, and the arena job of runs 45053791527 and 47347640642 ran out
+// the twenty seconds so. The connection's timers now hold only a target that
+// OnClose cuts loose (see h2TimerTarget), which the test checks first, so
+// that the wait measures the engine's own graph and nothing the runtime
+// does with its timers.
 func TestCloseLetsGoOfAnIdleHTTP2Connection(t *testing.T) {
-	var collected atomic.Bool
+	// Each flag is set once the object it names has been collected, so that
+	// a failure says how far the collection got: the engine, the fib
+	// connection the client used, and the HTTP/2 connection on it.
+	var engineGone, connGone, h2Gone atomic.Bool
 	func() {
+		var served atomic.Pointer[h2ServerConn]
 		config := fib.DefaultConfig()
 		engine, err := fib.New(config, fib.Binding{Addr: "127.0.0.1:0", Handler: NewHandler(HandlerFunc(func(c *Context) {
+			if c.stream != nil {
+				served.Store(c.stream.sc)
+			}
 			_ = c.Respond(stdhttp.StatusOK, "text/plain", []byte("ok"))
 		}))})
 		if err != nil {
@@ -57,50 +70,58 @@ func TestCloseLetsGoOfAnIdleHTTP2Connection(t *testing.T) {
 		if resp.ProtoMajor != 2 {
 			t.Fatalf("served over %s, want HTTP/2", resp.Proto)
 		}
+		sc := served.Load()
+		if sc == nil {
+			t.Fatal("the handler ran without an HTTP/2 stream")
+		}
 
 		// The connection is idle, and stays open: the client keeps it.
 		engine.Stop()
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Run did not return within 10s of Stop")
 		}
 		if err := engine.Close(); err != nil {
 			t.Fatal(err)
 		}
 		transport.CloseIdleConnections()
-		// A stopped timer stays in its processor's timer heap until that
-		// processor next looks at the heap, as a zombie whose argument the
-		// collector still scans. The connection's SETTINGS timer, armed for
-		// SettingsTimeout (ten seconds by default) when the connection
-		// started and stopped when the client acknowledged it, then keeps
-		// the connection, and through it the engine, reachable for up to
-		// that long after Close, however promptly OnClose stopped it.
-		// Shrinking the processor count destroys the other processors, and
-		// the runtime hands the timers they own to the one left, dropping
-		// the stopped ones as it does, so the wait below measures the
-		// engine's own graph rather than when the runtime next visits a
-		// timer heap.
-		procs := runtime.GOMAXPROCS(1)
-		runtime.GOMAXPROCS(procs)
-		runtime.AddCleanup(engine, func(b *atomic.Bool) { b.Store(true) }, &collected)
+
+		// Close ran the connection's OnClose, which cut its timers loose.
+		sc.lock()
+		closed, timers := sc.closed, sc.timers
+		sc.unlock()
+		if !closed {
+			t.Fatal("the HTTP/2 connection is still open after Close: its OnClose did not run")
+		}
+		if timers == nil {
+			t.Fatal("the idle connection's timers do not go through a target")
+		}
+		if timers.sc.Load() != nil {
+			t.Fatal("the closed connection's timers still hold it")
+		}
+		runtime.AddCleanup(engine, func(b *atomic.Bool) { b.Store(true) }, &engineGone)
+		runtime.AddCleanup(sc.conn, func(b *atomic.Bool) { b.Store(true) }, &connGone)
+		runtime.AddCleanup(sc, func(b *atomic.Bool) { b.Store(true) }, &h2Gone)
 	}()
 	// Twenty seconds rather than five: the coverage job runs the whole
 	// module with atomic counters and shares the runner, and a collector
 	// pass that needs a few cycles can miss a five-second window without the
 	// connection being reachable.
-	//
-	// The processor count is shrunk again every round too: Close hands the
-	// OnClose of the connections it cuts to the handler pool, so a timer can
-	// be stopped after the shrink above and wait as a zombie on a processor
-	// that then idles (the arena job of run 45053791527 ran out the twenty
-	// seconds so).
-	deadline := time.Now().Add(20 * time.Second)
-	for !collected.Load() && time.Now().Before(deadline) {
-		procs := runtime.GOMAXPROCS(1)
-		runtime.GOMAXPROCS(procs)
+	start := time.Now()
+	deadline := start.Add(20 * time.Second)
+	cycles := 0
+	for !engineGone.Load() && time.Now().Before(deadline) {
 		runtime.GC()
+		cycles++
 		time.Sleep(20 * time.Millisecond)
 	}
-	if !collected.Load() {
-		t.Fatal("the closed engine is still reachable: something it served holds on to it")
+	if !engineGone.Load() {
+		t.Fatalf("the closed engine is still reachable after %d collections in %v: something it served holds on to it "+
+			"(the fib connection collected: %v, its HTTP/2 connection collected: %v; fib goroutines: %s)",
+			cycles, time.Since(start).Round(time.Millisecond), connGone.Load(), h2Gone.Load(), fibStacks())
 	}
 }

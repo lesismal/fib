@@ -49,6 +49,19 @@ func startEngine(t *testing.T) *fib.Engine {
 // for 3ms when none follows: at random, from a fixed seed, for a drop at
 // a fixed period locks onto a sender's pattern and drops the same
 // retransmission again and again.
+//
+// A datagram that comes after quietGap of silence its way is spared:
+// that is a retransmission timeout's lone packet, or the answer to one.
+// libutp, as a dialer, finds its losses only by its timeout (see size),
+// sends the oldest packet alone on each, and gives the connection up with
+// UTP_ETIMEDOUT after four in a row go unacknowledged. With each of those
+// packets and its acknowledgement dropped one time in 20, about one
+// recovery in 10^4 lost all four, and libutp quit after 40s in a run
+// whose 1MB took tens of recoveries (run 46947600083): a loss pattern no
+// sender that recovers this way survives, which says nothing of fib. The
+// losses during a transfer, which fib's and libutp's fast retransmits,
+// SACKs, RACK and probes recover, are dropped as before; fib's own
+// simulation tests lose its timeouts' retransmissions too.
 func relay(t *testing.T, target string, lossy bool) string {
 	t.Helper()
 	front, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -72,6 +85,7 @@ func relay(t *testing.T, target string, lossy bool) string {
 		buf := make([]byte, 65536)
 		var held []byte
 		var heldFrom netip.AddrPort
+		var last time.Time
 		rng := rand.New(rand.NewPCG(uint64(conn.LocalAddr().(*net.UDPAddr).Port), 5))
 		for {
 			if held != nil {
@@ -90,7 +104,14 @@ func relay(t *testing.T, target string, lossy bool) string {
 				return
 			}
 			d := buf[:m]
+			now := time.Now()
+			quiet := !last.IsZero() && now.Sub(last) >= quietGap
+			last = now
 			switch r := rng.IntN(140); {
+			case lossy && quiet && held == nil:
+				trace.add(dir, "spare", d)
+				write(d, from)
+				continue
 			case lossy && r < 7:
 				trace.add(dir, "drop", d)
 				continue
@@ -139,6 +160,11 @@ func relay(t *testing.T, target string, lossy bool) string {
 	})
 	return front.LocalAddr().String()
 }
+
+// quietGap is the silence after which the lossy relay spares a datagram:
+// under libutp's least timeout of a second and fib's of half a second,
+// far over the gaps of a transfer on the loopback.
+const quietGap = 500 * time.Millisecond
 
 // trace keeps the uTP headers of the last datagrams the relay saw, and
 // what it did with each, for a stalled test to show where it stopped. It
@@ -305,9 +331,10 @@ func (s session) run(t *testing.T) {
 	fromD, fromA := payload(1, s.size), payload(2, s.size)
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); checkErr(t, "dialer", both(d, fromD, fromA)) }()
-	go func() { defer wg.Done(); checkErr(t, "acceptor", both(a, fromA, fromD)) }()
-	awaitOrReport(t, &wg, 5*time.Minute, d, a)
+	failed := endTogether(t, d, a)
+	go func() { defer wg.Done(); failed("dialer", both(d, fromD, fromA)) }()
+	go func() { defer wg.Done(); failed("acceptor", both(a, fromA, fromD)) }()
+	awaitOrReport(t, &wg, transferLimit, d, a)
 	t.Logf("%d bytes each way in %v", s.size, time.Since(start))
 	for _, c := range []net.Conn{d, a} {
 		if fc, ok := c.(*fibutp.Conn); ok {
@@ -316,6 +343,11 @@ func (s session) run(t *testing.T) {
 	}
 	d.Close()
 	a.Close()
+	if t.Failed() {
+		// The relay's trace, dumped as the test ends, then shows this
+		// connection's last packets, not those of the connections after.
+		t.FailNow()
+	}
 
 	for _, writerIsDialer := range []bool{true, false} {
 		d, a := pair()
@@ -323,15 +355,65 @@ func (s session) run(t *testing.T) {
 		if writerIsDialer {
 			w, r = d, a
 		}
+		dl := time.Now().Add(transferLimit)
+		_ = w.SetDeadline(dl)
+		_ = r.SetDeadline(dl)
+		failed := endTogether(t, d, a)
 		data := payload(3, s.size/2)
+		done := make(chan struct{})
 		go func() {
-			if _, err := w.Write(data); err != nil {
-				t.Error(err)
-			}
+			defer close(done)
+			_, err := w.Write(data)
+			failed("writer", err)
 			w.Close()
 		}()
-		checkErr(t, fmt.Sprintf("reader to EOF (dialer writes: %v)", writerIsDialer), toEOF(r, data))
+		failed(fmt.Sprintf("reader to EOF (dialer writes: %v)", writerIsDialer), toEOF(r, data))
 		r.Close()
+		select {
+		case <-done:
+		case <-time.After(time.Minute):
+			t.Fatal("the writer did not end once the connections were closed")
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+}
+
+// transferLimit bounds a transfer through the relay: a lossy one takes up
+// to a minute, libutp recovering each of its losses by a timeout of a
+// second or more.
+const transferLimit = 3 * time.Minute
+
+// endTogether returns what reports an end of a transfer's connection that
+// failed: the first failure fails the test, with what fib's end reports,
+// and closes both connections, so that the other end stops at once rather
+// than waiting for its idle timeout (libutp ends a connection it gives up
+// on without a word, and fib's end then waited 3 minutes to hear from it,
+// run 46947600083). What the other end reports once closed is only logged.
+func endTogether(t *testing.T, conns ...net.Conn) func(who string, err error) {
+	var mu sync.Mutex
+	first := ""
+	return func(who string, err error) {
+		if err == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if first != "" {
+			t.Logf("%s, after %s failed and both ends were closed: %v", who, first, err)
+			return
+		}
+		first = who
+		t.Errorf("%s: %v", who, err)
+		for _, c := range conns {
+			if fc, ok := c.(*fibutp.Conn); ok {
+				t.Logf("fib's end: %+v, RTT %v", fc.Stats(), fc.RTT())
+			}
+		}
+		for _, c := range conns {
+			c.Close()
+		}
 	}
 }
 
@@ -363,12 +445,6 @@ func awaitOrReport(t *testing.T, wg *sync.WaitGroup, limit time.Duration, conns 
 		t.Error("the transfer's goroutines did not end once its connections were closed")
 	}
 	t.FailNow()
-}
-
-func checkErr(t *testing.T, who string, err error) {
-	if err != nil {
-		t.Errorf("%s: %v", who, err)
-	}
 }
 
 // size is what a session sends each way: several MB on a clean path, less

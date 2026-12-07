@@ -4,6 +4,7 @@ package http
 
 import (
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/lesismal/fib/internal/outputwait"
@@ -66,11 +67,11 @@ func (h *ServerHandler) pingTimeout() time.Duration {
 // in on the connection every interval; see pingTick. Callers hold sc.mu.
 func (sc *h2ServerConn) armLivenessLocked() {
 	if d := sc.handler.settingsTimeout(); d > 0 && !sc.settingsAcked {
-		sc.settingsTimer = time.AfterFunc(d, sc.settingsExpired)
+		sc.settingsTimer = time.AfterFunc(d, sc.timerTargetLocked().settingsExpired)
 	}
 	if d := sc.handler.config.PingInterval; d > 0 {
 		sc.pingReads = sc.reads.Load()
-		sc.pingTimer = time.AfterFunc(d, sc.pingTick)
+		sc.pingTimer = time.AfterFunc(d, sc.timerTargetLocked().pingTick)
 	}
 }
 
@@ -158,5 +159,64 @@ func (sc *h2ServerConn) stopLivenessLocked() {
 	if sc.pingTimer != nil {
 		sc.pingTimer.Stop()
 		sc.pingTimer = nil
+	}
+}
+
+// h2TimerTarget is what the connection's idle, SETTINGS and PING timers
+// call, rather than the connection itself, and what shutdown cuts loose from
+// it. A timer stopped as the connection closes is not taken out of its
+// processor's timer heap at once: it stays there, its function with it, until
+// the runtime next cleans that heap, which for one buried among later timers
+// may be when it would have fired, IdleTimeout on for the idle timer. Bound
+// to the connection, such a timer kept the connection reachable that long,
+// and with it the engine that served it, its pools and their queues, however
+// promptly the connection closed and stopped it, which CI saw as an engine
+// still reachable twenty seconds after Close. Bound to the target, it keeps
+// only the target.
+type h2TimerTarget struct {
+	sc atomic.Pointer[h2ServerConn]
+}
+
+// h2DetachedTimers is the target of a timer armed on a connection that has
+// closed already, which has nothing to do.
+var h2DetachedTimers = &h2TimerTarget{}
+
+// timerTargetLocked is the connection's timer target, made the first time a
+// timer needs it. Callers hold sc.mu.
+func (sc *h2ServerConn) timerTargetLocked() *h2TimerTarget {
+	if sc.closed {
+		return h2DetachedTimers
+	}
+	if sc.timers == nil {
+		sc.timers = &h2TimerTarget{}
+		sc.timers.sc.Store(sc)
+	}
+	return sc.timers
+}
+
+// cutTimersLocked cuts the timer target loose from the connection as it
+// closes, once its timers are stopped: one that fires all the same finds no
+// connection to act on. Callers hold sc.mu.
+func (sc *h2ServerConn) cutTimersLocked() {
+	if sc.timers != nil {
+		sc.timers.sc.Store(nil)
+	}
+}
+
+func (t *h2TimerTarget) idleExpired() {
+	if sc := t.sc.Load(); sc != nil {
+		sc.idleExpired()
+	}
+}
+
+func (t *h2TimerTarget) settingsExpired() {
+	if sc := t.sc.Load(); sc != nil {
+		sc.settingsExpired()
+	}
+}
+
+func (t *h2TimerTarget) pingTick() {
+	if sc := t.sc.Load(); sc != nil {
+		sc.pingTick()
 	}
 }

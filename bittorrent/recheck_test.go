@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lesismal/fib/bittorrent/metainfo"
 )
@@ -213,6 +214,68 @@ func TestRecheckCorrupt(t *testing.T) {
 	if s.HashFails != 1 || s.Downloaded != mi.Info.PieceSize(bad) || s.PiecesHave != mi.Info.PieceCount() || s.State != StateSeeding {
 		t.Fatalf("after the recheck: %+v", s)
 	}
+}
+
+// A dialed connection that joins the torrent and closes before its dial
+// goroutine records it, as between two seeds on loopback: the dial still
+// ends, so that the candidate is dialed again once a piece is missing.
+// (TestRecheckCorrupt stalled on this, one dial in flight for ever.)
+func TestDialClosedBeforeRecorded(t *testing.T) {
+	gdir, xdir := t.TempDir(), t.TempDir()
+	files := testFiles(t, gdir, "content", 100_000)
+	testFiles(t, xdir, "content", 100_000)
+	mi := buildTorrent(t, gdir, "content", metainfo.V1, 16<<10)
+	good, _ := seed(t, gdir, mi)
+	evs := &allEvents{}
+	c := newTestClient(t, xdir, evs.option)
+
+	// The first dial of c waits, off every lock, for its connection to
+	// join and close: the seeds drop each other once c's check is over.
+	var once sync.Once
+	var joinedAndClosed bool
+	hook := func(tor *Torrent) {
+		if tor.c != c {
+			return
+		}
+		once.Do(func() {
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				if len(evs.of(tor, EventPeerDisconnected)) > 0 {
+					joinedAndClosed = true
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		})
+	}
+	dialedHook.Store(&hook)
+	defer dialedHook.Store(nil)
+
+	xt, err := c.AddTorrent(mi, &AddOptions{Peers: []string{addrOf(good)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, xt)
+	waitFor(t, "the dial to end", func() bool {
+		xt.mu.Lock()
+		defer xt.mu.Unlock()
+		return xt.halfOpen == 0
+	})
+	once.Do(func() {})
+	if !joinedAndClosed {
+		t.Fatalf("the connection did not join and close during the dial: %+v\n%s", xt.Stats(), xt.debugState())
+	}
+
+	// A piece lost: the seed is dialed again and gives it.
+	corrupt(t, xdir, "content", 0)
+	if err := xt.Recheck(); err != nil {
+		t.Fatal(err)
+	}
+	if e := evs.waitChecked(t, xt, 2); e.Err != nil {
+		t.Fatal(e.Err)
+	}
+	waitDone(t, xt)
+	checkFiles(t, xdir, files)
 }
 
 // A recheck during a download: requests stop while it runs, it keeps the

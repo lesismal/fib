@@ -3,6 +3,7 @@ package bittorrent
 import (
 	"context"
 	"net/netip"
+	"sync/atomic"
 	"time"
 
 	"github.com/lesismal/fib/bittorrent/metainfo"
@@ -155,6 +156,11 @@ func (t *Torrent) dialDoneLocked(att *dialAttempt) {
 	t.c.halfOpen.Add(-1)
 }
 
+// dialedHook, set by tests, runs on a dial's goroutine between the dial
+// and its record in t.dials: the window in which the connection may
+// already have joined and closed.
+var dialedHook atomic.Pointer[func(*Torrent)]
+
 func (t *Torrent) dial(att *dialAttempt) {
 	cl := t.c
 	pol := att.enc[att.encIdx]
@@ -183,6 +189,9 @@ func (t *Torrent) dial(att *dialAttempt) {
 		opts.Addr = att.cand.addr.String()
 		c, err = cl.server.Dial(cl.engine, opts)
 	}
+	if h := dialedHook.Load(); h != nil && err == nil {
+		(*h)(t)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err != nil {
@@ -198,11 +207,24 @@ func (t *Torrent) dial(att *dialAttempt) {
 	}
 	if e, ok := t.early[c]; ok {
 		delete(t.early, c)
+		if e.joined {
+			// The connection joined the torrent and closed before this
+			// goroutine got the lock: the attempt is over, and the
+			// candidate waits as after any connection that ended early.
+			t.dialDoneLocked(att)
+			if cand := att.cand; !e.handled {
+				cand.seed = e.seed
+				cand.fails++
+				cand.nextTry = time.Now().Add(2 * time.Second << min(cand.fails, 9))
+			}
+			return
+		}
 		t.dialFailedLocked(att, att.utp || c.LocalAddr() != nil, e.err)
 		return
 	}
 	if pc := t.peers[c]; pc != nil {
 		// The handshake beat this goroutine to the lock.
+		pc.dialPending = false
 		t.dialDoneLocked(att)
 		att.cand.connected = true
 		att.cand.conn = pc

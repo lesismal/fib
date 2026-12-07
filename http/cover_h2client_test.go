@@ -520,9 +520,27 @@ func TestCoverH2ClientLargeReads(t *testing.T) {
 
 // A streamed body whose reader has stopped holds the stream's window shut,
 // and a server that sends past it has the stream reset.
+//
+// Windows CI once hung here until the binary's timeout (run 47378559088, at
+// 4db41fe): the server's side had ended, at its 20s deadline or a read error,
+// without a RST_STREAM, and the test waited on it for good. Its Write of the
+// whole response blocks until the client reads it, so a client that stopped
+// reading the connection leaves the server stuck there until the deadline;
+// TestCoverH2ClientLargeReads, just before in the same binary, had the client
+// fail to take a 512KB response within 10s. Every wait is bounded now, and a
+// failure says how far each side got.
 func TestCoverH2ClientStreamedBodyOverWindow(t *testing.T) {
 	reset := make(chan H2ErrorCode, 1)
+	// server is what the server's side saw, sent once it ends, however it
+	// ends.
+	server := make(chan string, 1)
+	start := time.Now()
 	url := cvH2cServe(t, func(p *cvH2cPeer, _ int) {
+		what := "the server saw no request"
+		defer func() {
+			server <- fmt.Sprintf("%s; it read frames %v, and its last read ended %v in with %v",
+				what, p.frames, p.readAt.Sub(start), p.readErr)
+		}()
 		p.settings()
 		id, _, ok := p.request()
 		if !ok {
@@ -535,7 +553,9 @@ func TestCoverH2ClientStreamedBodyOverWindow(t *testing.T) {
 			out = h2AppendFrameHeader(out, h2FrameData, 0, id, len(chunk))
 			out = append(out, chunk...)
 		}
-		p.write(out)
+		_, err := p.conn.Write(out)
+		what = fmt.Sprintf("the server's write of %d bytes of response ended %v in with %v, and no RST_STREAM came",
+			len(out), time.Since(start), err)
 		for {
 			f, _, ok := p.await(h2FrameRSTStream)
 			if !ok {
@@ -543,21 +563,54 @@ func TestCoverH2ClientStreamedBodyOverWindow(t *testing.T) {
 			}
 			if f.streamID == id && len(f.payload) == 4 {
 				reset <- H2ErrorCode(binary.BigEndian.Uint32(f.payload))
+				what = "the server saw the RST_STREAM"
 				break
 			}
 		}
 		p.drain()
 	})
+	called := make(chan string, 1)
 	client := cvH2cClient(t, func(c *ClientConfig) { c.StreamResponseBody = true })
 	client.Do(mustRequest(t, "GET", url, nil), func(cr *ClientResponse, err error) {
 		if err != nil {
-			t.Error(err)
+			called <- fmt.Sprintf("the callback ran %v in with %v", time.Since(start), err)
 			return
 		}
+		called <- fmt.Sprintf("the callback ran %v in with the response", time.Since(start))
 		_, _ = cr.Body.Read(nil) // taken, but never read
 	})
-	if code := <-reset; code != H2FlowControlError {
-		t.Fatalf("RST_STREAM code %v, want %v", code, H2FlowControlError)
+	// clientSide reports how far the client got.
+	clientSide := func() string {
+		select {
+		case c := <-called:
+			return c
+		case <-time.After(time.Second):
+			return "the callback had not run"
+		}
+	}
+	select {
+	case code := <-reset:
+		// The callback runs before the body reaches the stream, so it has
+		// run by the time the stream overflows.
+		if c := clientSide(); !strings.HasSuffix(c, "with the response") {
+			t.Fatal(c)
+		}
+		if code != H2FlowControlError {
+			t.Fatalf("RST_STREAM code %v after %v, want %v", code, time.Since(start), H2FlowControlError)
+		}
+	case side := <-server:
+		select {
+		case code := <-reset:
+			// Both were ready: the server's side reports after a reset too.
+			if code != H2FlowControlError {
+				t.Fatalf("RST_STREAM code %v after %v, want %v; %s", code, time.Since(start), H2FlowControlError, side)
+			}
+		default:
+			t.Fatalf("no RST_STREAM after %v; %s; %s", time.Since(start), clientSide(), side)
+		}
+	case <-time.After(30 * time.Second):
+		// cvH2cServe's 20s deadline ends the server's side before this.
+		t.Fatalf("no RST_STREAM after %v; %s; the server's side had not ended", time.Since(start), clientSide())
 	}
 }
 

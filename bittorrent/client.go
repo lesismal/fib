@@ -1009,6 +1009,10 @@ func (t *Torrent) tickLimits() {
 type earlyClose struct {
 	err error
 	at  time.Time
+	// joined: the connection joined the torrent as a peer before it
+	// closed; handled: OnClose put its candidate back already; seed: the
+	// peer had every piece.
+	joined, handled, seed bool
 }
 
 func (t *Torrent) tick(now time.Time, dt time.Duration) {

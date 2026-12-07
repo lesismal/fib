@@ -181,3 +181,14 @@ waiting. Code that reads `Request.Body` or `ClientResponse.Body` whole should ta
 `StreamRequestBody` / `StreamResponseBody` off. A streamed body is not bounded by `MaxBodyBytes` or
 `MaxResponseBodyBytes`; `MaxStreamedBodyBytes` stays 0 (unbounded) by default, so set it to bound
 uploads and downloads.
+
+### Fixed: intermittent failures CI found
+
+- **http**: a closed HTTP/2 server connection, and the engine that served it, could stay reachable
+  for up to `IdleTimeout`: its stopped idle, SETTINGS and PING timers stay in the runtime's timer
+  heap until it is next cleaned, and they held the connection. The timers now call through a small
+  target that closing cuts loose from the connection.
+- **bittorrent**: a dial whose connection joined the torrent and closed before the dialing
+  goroutine recorded it stayed counted as in flight for good, so that peer was never dialed again
+  (a download could stall one piece short after a recheck). The attempt now ends, and the
+  candidate backs off as after any early disconnect.
