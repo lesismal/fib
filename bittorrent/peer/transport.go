@@ -30,12 +30,16 @@ type transport interface {
 // the Conn's input and finish.
 type fibTransport struct{ fc *fib.Connection }
 
-func newFibTransport(fc *fib.Connection) *fibTransport {
+// newFibTransport is a transport on fc, whose send queue may hold
+// limit bytes at most: a send past it closes fc with fib.ErrSendQueueFull.
+func newFibTransport(fc *fib.Connection, limit int64) *fibTransport {
 	// Both sides of a peer connection upload: if each stopped reading
 	// while its own sends backed up, two peers uploading to each other
 	// would wait on each other for ever. A Conn paces uploads with
-	// Congested instead.
+	// Congested instead, and the queue's cap closes a peer that never
+	// reads what it asked for.
 	fc.SetWriteBackpressure(false)
+	fc.SetWriteQueueLimit(limit)
 	return &fibTransport{fc: fc}
 }
 
@@ -63,13 +67,15 @@ func (t *fibTransport) localAddr() net.Addr  { return t.fc.LocalAddr() }
 // write with the peer waiting on it, as two peers uploading to each other
 // would.
 type netTransport struct {
-	conn net.Conn
+	conn  net.Conn
+	limit int64 // what queue may hold at most
 
 	mu      sync.Mutex
 	cond    sync.Cond // the writer's
 	queue   [][]byte
 	queued  int64
 	closed  bool
+	err     error // set when the queue's cap closed it, for the reader to report
 	waiters []outputWaiter
 	held    bool
 	resume  sync.Cond // the reader's, while held
@@ -81,7 +87,7 @@ type outputWaiter struct {
 }
 
 func startNetTransport(c *Conn, conn net.Conn) {
-	t := &netTransport{conn: conn}
+	t := &netTransport{conn: conn, limit: int64(c.s.cfg.MaxWriteQueueBytes)}
 	t.cond.L = &t.mu
 	t.resume.L = &t.mu
 	c.attach(t)
@@ -103,6 +109,13 @@ func (t *netTransport) readLoop(c *Conn) {
 		}
 		if err != nil {
 			t.close(nil)
+			t.mu.Lock()
+			if t.err != nil {
+				// Closed by this side, the queue's cap say: that is the
+				// reason, not the read that failed for it.
+				err = t.err
+			}
+			t.mu.Unlock()
 			c.finish(err)
 			return
 		}
@@ -163,6 +176,17 @@ func (t *netTransport) send(b []byte) {
 		bufferpool.Put(b)
 		return
 	}
+	if t.limit > 0 && t.queued+int64(len(b)) > t.limit {
+		// A peer that does not read: close rather than queue without
+		// bound. The Conn's mutex is held, which the output waiters
+		// take, so the rest of the close runs apart.
+		t.err = fib.ErrSendQueueFull
+		waiters := t.closeLocked()
+		t.mu.Unlock()
+		bufferpool.Put(b)
+		go t.finishClose(waiters)
+		return
+	}
 	t.queue = append(t.queue, b)
 	t.queued += int64(len(b))
 	t.cond.Signal()
@@ -175,6 +199,15 @@ func (t *netTransport) close(error) {
 		t.mu.Unlock()
 		return
 	}
+	waiters := t.closeLocked()
+	t.mu.Unlock()
+	t.finishClose(waiters)
+}
+
+// closeLocked marks t closed, frees what is queued and wakes its
+// goroutines; it returns the output waiters for finishClose. t.mu is
+// held.
+func (t *netTransport) closeLocked() []outputWaiter {
 	t.closed = true
 	for _, b := range t.queue {
 		bufferpool.Put(b)
@@ -184,7 +217,12 @@ func (t *netTransport) close(error) {
 	t.waiters = nil
 	t.cond.Broadcast()
 	t.resume.Broadcast()
-	t.mu.Unlock()
+	return waiters
+}
+
+// finishClose ends a close closeLocked began: it closes the net.Conn, which
+// ends the reader's read, and tells the output waiters.
+func (t *netTransport) finishClose(waiters []outputWaiter) {
 	_ = t.conn.Close()
 	for _, w := range waiters {
 		w.fn(net.ErrClosed)

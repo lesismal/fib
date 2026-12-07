@@ -45,6 +45,9 @@ func TestEngineSettings(t *testing.T) {
 	if got.UDPIdleTimeout != DefaultUDPIdleTimeout {
 		t.Errorf("UDPIdleTimeout = %v, want %v", got.UDPIdleTimeout, DefaultUDPIdleTimeout)
 	}
+	if got.MaxUDPPeers != DefaultMaxUDPPeers {
+		t.Errorf("MaxUDPPeers = %d, want %d", got.MaxUDPPeers, DefaultMaxUDPPeers)
+	}
 	if !got.LogSettings {
 		t.Error("LogSettings = false, want fib's default on")
 	}
@@ -66,6 +69,7 @@ func TestEngineSettings(t *testing.T) {
 		"socketSyscalls=true",
 		"blockingWait=false",
 		"udpIdleTimeout=1m0s",
+		"maxUDPPeers=16384",
 		"logStatus=false",
 		"logSettings=true",
 	} {

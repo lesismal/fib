@@ -115,6 +115,9 @@ type Conn struct {
 
 	lastRecv atomic.Int64
 	finished atomic.Bool
+	// admitted is set while an incoming connection counts against
+	// Config.MaxHandshaking.
+	admitted atomic.Bool
 
 	mu           sync.Mutex
 	tr           transport
@@ -125,7 +128,7 @@ type Conn struct {
 	out          []byte
 	inRound      bool
 	batch        int
-	hasPiece     bool
+	watchOutput  bool
 	congested    bool
 	lastSend     int64
 	deadline     time.Time
@@ -307,6 +310,7 @@ func (c *Conn) process(data []byte) error {
 			data = c.hs[HandshakeLen:]
 			c.hs = nil
 			c.phase = phaseMessages
+			c.release()
 			c.mu.Lock()
 			c.established = true
 			// From the handshake's deadline to the keepalive's and the
@@ -430,11 +434,19 @@ func (c *Conn) onMessage(m *Message) error {
 	return nil
 }
 
+// release stops c counting against Config.MaxHandshaking.
+func (c *Conn) release() {
+	if c.admitted.Swap(false) {
+		c.s.handshaking.Add(-1)
+	}
+}
+
 // finish is the transport's word that the connection has closed.
 func (c *Conn) finish(err error) {
 	if c.finished.Swap(true) {
 		return
 	}
+	c.release()
 	c.mu.Lock()
 	c.closed = true
 	if c.closeErr != nil {
@@ -559,8 +571,13 @@ func (c *Conn) appendLocked(m *Message) {
 		c.out = bufferpool.Grow(c.out, len(c.out)+n)
 	}
 	c.out = AppendMessage(c.out, m)
-	if m.Type == MsgPiece && !m.Keepalive {
-		c.hasPiece = true
+	if !m.Keepalive {
+		switch m.Type {
+		case MsgPiece, MsgHashes, MsgExtended:
+			// The messages a peer's request can make large: a block, the
+			// hashes of a hash request, a piece of the metadata.
+			c.watchOutput = true
+		}
 	}
 }
 
@@ -577,8 +594,8 @@ func (c *Conn) flushLocked() {
 	}
 	c.lastSend = time.Now().UnixNano()
 	c.tr.send(b)
-	if c.hasPiece {
-		c.hasPiece = false
+	if c.watchOutput {
+		c.watchOutput = false
 		if !c.congested && c.tr.notifyOutput(int64(c.s.cfg.MaxQueuedBytes), c.drained) {
 			c.congested = true
 		}
@@ -886,9 +903,21 @@ func (c *Conn) AllowedFast(i uint32) bool {
 }
 
 // Congested reports more queued for the socket than Config.MaxQueuedBytes
-// after a piece message: an uploader holds further pieces until
-// OnWritable.
+// after a piece, hashes or extended message, the answers a peer's request
+// can make large: an uploader holds further pieces until OnWritable.
 func (c *Conn) Congested() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.congested }
+
+// Backlogged reports the Conn Congested, or Config.MaxQueuedBytes held
+// already for the round or Batch in progress, which go out together when
+// it ends. A handler answers a request it may refuse, for metadata or
+// hashes say, only while the Conn is not Backlogged, so that a peer that
+// does not read, or asks for much in one read, cannot have it queue
+// without bound. Unlike Congested, it may turn false without OnWritable.
+func (c *Conn) Backlogged() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.congested || len(c.out) >= c.s.cfg.MaxQueuedBytes
+}
 
 // Established reports the handshake done.
 func (c *Conn) Established() bool { c.mu.Lock(); defer c.mu.Unlock(); return c.established }

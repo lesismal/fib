@@ -363,7 +363,7 @@ func newEngine(config Config, bindings []Binding) (*Engine, error) {
 		sendBufferSize: bufferpool.Align(2 * config.ReadBufferSize),
 		udpIdleTimeout: udpIdleTimeout(config.UDPIdleTimeout),
 		pendingTotal:   new(atomic.Int64),
-		accepted:       &acceptedConns{max: int64(config.MaxConns)},
+		accepted:       &acceptedConns{max: int64(config.MaxConns), maxUDPPeers: maxUDPPeers(config.MaxUDPPeers)},
 		handler:        handler}
 	e.readBufferSize = config.ReadBufferSize
 	e.readBufferStart = config.ReadBufferStartSize
@@ -470,6 +470,10 @@ type Stats struct {
 	// were closed as they were accepted because MaxConns were open.
 	OpenConns    int64
 	ConnsRefused uint64
+	// UDPPeersRefused counts the datagrams from new addresses that UDP
+	// sockets dropped, opening no connection, because MaxUDPPeers peers were
+	// open on the socket already.
+	UDPPeersRefused uint64
 	// HandQueued is how many functions Hand was given that wait on the
 	// loops for a full pool to take them, and HandMaxQueued the most that
 	// have waited on one loop. HandRejected counts the TryHand calls turned
@@ -482,11 +486,17 @@ type Stats struct {
 }
 
 // acceptedConns counts the connections an engine's bindings accepted and
-// have not closed, against Config.MaxConns.
+// have not closed, against Config.MaxConns, and holds the cap its UDP sockets
+// put on their peers, Config.MaxUDPPeers.
 type acceptedConns struct {
 	max     int64
 	open    atomic.Int64
 	refused atomic.Uint64
+	// maxUDPPeers is Config.MaxUDPPeers as maxUDPPeers reads it, the cap on
+	// each UDP socket's open peers, and udpRefused counts the datagrams from
+	// new addresses dropped at it; see admitsUDPPeer.
+	maxUDPPeers int
+	udpRefused  atomic.Uint64
 }
 
 // take counts a connection just accepted, or reports false, and counts it
@@ -513,6 +523,7 @@ func (e *Engine) Stats() Stats {
 		PendingBytes:           e.pendingTotal.Load(),
 		OpenConns:              e.accepted.open.Load(),
 		ConnsRefused:           e.accepted.refused.Load(),
+		UDPPeersRefused:        e.accepted.udpRefused.Load(),
 	}
 	for _, loop := range append([]*Engine{e}, e.pollers...) {
 		h := loop.hand.Load()
@@ -1567,6 +1578,18 @@ type Config struct {
 	// DefaultUDPIdleTimeout and a negative value keeps peers until they are
 	// closed. Dialed UDP connections are never timed out.
 	UDPIdleTimeout time.Duration
+	// MaxUDPPeers caps the peers each UDP socket of the engine's bindings
+	// keeps open at once. A datagram from a new address while the socket has
+	// this many is dropped before any handler or Filter hears of it, and
+	// counted in Stats.UDPPeersRefused; the peers already open are served as
+	// before, and a new one is taken again once one of them closes or idles
+	// out. Since a peer is opened by any datagram, whose source address is
+	// easily forged, the cap is what bounds the connections, and their
+	// queued datagrams, that a flood can make a socket hold. With ReusePort
+	// a binding has a socket on each poller, each with its own cap. Peers
+	// Engine.OpenUDPPeer opens are counted, but not refused. Zero means
+	// DefaultMaxUDPPeers and a negative value sets no cap.
+	MaxUDPPeers int
 	// customPoolSizing records that SetPoolSizing pinned the sizing, so that a
 	// later SetTaskPoolMode does not overwrite it.
 	customPoolSizing bool
@@ -1734,27 +1757,35 @@ func sockaddrToUDPAddr(sa syscall.Sockaddr) *net.UDPAddr {
 // udpPeer returns the connection for the peer whose address a receive left
 // in from, opening one if this is the first datagram from it. It returns nil
 // for a new peer once the engine is stopping or shutting down, as a listener
-// stops taking connections then, and for one the binding's Filter refuses.
-// Callers run on the event loop.
+// stops taking connections then, once the socket has Config.MaxUDPPeers
+// open, and for one the binding's Filter refuses. Callers run on the event
+// loop.
 func (e *Engine) udpPeer(l *udpListener, from *syscall.RawSockaddrAny) *Connection {
 	key, zone, ok := rawSockaddrKey(from)
 	if !ok {
 		return nil
 	}
-	return e.udpPeerAt(l, key, zone, l.filter)
+	return e.udpPeerAt(l, key, zone, true)
 }
 
-// udpPeerAt is udpPeer for the peer at key, whose IPv6 scope is zone, asking
-// filter, unless it is nil, about a new one. Callers run on the event loop.
-func (e *Engine) udpPeerAt(l *udpListener, key netip.AddrPort, zone uint32, filter func(netip.AddrPort) bool) *Connection {
+// udpPeerAt is udpPeer for the peer at key, whose IPv6 scope is zone. A new
+// peer a datagram brings, admit, is held to Config.MaxUDPPeers and the
+// binding's Filter; one OpenUDPPeer asks for is not. Callers run on the
+// event loop.
+func (e *Engine) udpPeerAt(l *udpListener, key netip.AddrPort, zone uint32, admit bool) *Connection {
 	if c := l.peers[key]; c != nil {
 		return c
 	}
 	if e.stopping.Load() || e.draining.Load() || l.draining {
 		return nil
 	}
-	if filter != nil && refuses(filter, key) {
-		return nil
+	if admit {
+		if !e.accepted.admitsUDPPeer(len(l.peers)) {
+			return nil
+		}
+		if l.filter != nil && refuses(l.filter, key) {
+			return nil
+		}
 	}
 	sa := keySockaddr(key, zone)
 	c := &Connection{engine: e, handler: l.handler, bindingID: int32(l.binding + 1),

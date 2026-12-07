@@ -287,6 +287,10 @@ const DefaultName = core.DefaultName
 // connection is closed, when Config.UDPIdleTimeout is left at zero.
 const DefaultUDPIdleTimeout = core.DefaultUDPIdleTimeout
 
+// DefaultMaxUDPPeers is how many peers a UDP socket keeps open at once, when
+// Config.MaxUDPPeers is left at zero.
+const DefaultMaxUDPPeers = core.DefaultMaxUDPPeers
+
 // ProtocolTCP is a TCP connection.
 const ProtocolTCP = core.ProtocolTCP
 

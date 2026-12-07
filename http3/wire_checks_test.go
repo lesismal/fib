@@ -471,24 +471,66 @@ func TestEncoderStreamInstructions(t *testing.T) {
 }
 
 // readPrefixedInt reads RFC 7541 integers, reporting one cut short as not
-// all there and one too long to hold as there but useless.
+// all there (zero bytes taken) and one too long to hold as an error.
 func TestReadPrefixedInt(t *testing.T) {
 	cases := []struct {
 		in       []byte
 		v        uint64
 		n        int
-		complete bool
+		overflow bool
 	}{
 		{nil, 0, 0, false},
-		{[]byte{0x0a}, 10, 1, true},
-		{[]byte{0x1f, 0x9a, 0x0a}, 1337, 3, true},
+		{[]byte{0x0a}, 10, 1, false},
+		{[]byte{0x1f, 0x9a, 0x0a}, 1337, 3, false},
 		{[]byte{0x1f, 0x80}, 0, 0, false},
 		{[]byte{0x1f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}, 0, 0, true},
 	}
 	for _, c := range cases {
-		v, n, complete := readPrefixedInt(c.in, 5)
-		if v != c.v || n != c.n || complete != c.complete {
-			t.Errorf("% x: %d %d %v, want %d %d %v", c.in, v, n, complete, c.v, c.n, c.complete)
+		v, n, err := readPrefixedInt(c.in, 5)
+		if v != c.v || n != c.n || (err != nil) != c.overflow {
+			t.Errorf("% x: %d %d %v, want %d %d overflow %v", c.in, v, n, err, c.v, c.n, c.overflow)
 		}
+		if c.overflow && !errors.Is(err, errIntegerOverflow) {
+			t.Errorf("% x: %v, want errIntegerOverflow", c.in, err)
+		}
+	}
+}
+
+// A capacity instruction whose integer overflows is an encoder stream error,
+// returned at once: taken as complete it consumed nothing and looped forever.
+func TestEncoderStreamIntegerOverflow(t *testing.T) {
+	in := []byte{streamQPACKEncoder, 0x3f, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80}
+	done := make(chan error, 1)
+	go func() {
+		u := newUniStream(&peerStreams{}, nil, nil)
+		done <- u.handle(in, false)
+	}()
+	select {
+	case err := <-done:
+		if connErrCode(err) != ErrCodeQPACKEncoderStreamError {
+			t.Fatalf("overflowing capacity: %v, want QPACK encoder stream error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("overflowing capacity: the encoder stream loops instead of failing")
+	}
+	// Byte by byte, the overflow is found when the byte that makes it arrives.
+	done2 := make(chan error, 1)
+	go func() {
+		u := newUniStream(&peerStreams{}, nil, nil)
+		for _, b := range in {
+			if err := u.handle([]byte{b}, false); err != nil {
+				done2 <- err
+				return
+			}
+		}
+		done2 <- nil
+	}()
+	select {
+	case err := <-done2:
+		if connErrCode(err) != ErrCodeQPACKEncoderStreamError {
+			t.Fatalf("overflowing capacity byte by byte: %v, want QPACK encoder stream error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("overflowing capacity byte by byte: the encoder stream loops instead of failing")
 	}
 }

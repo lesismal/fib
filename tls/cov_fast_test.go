@@ -386,7 +386,7 @@ func TestCovFastTakeOver(t *testing.T) {
 		}
 
 		// The same handshake as if the client's Finished had not been seen.
-		short := &capture{reg: reg, random: c.random, master: c.master,
+		short := &capture{reg: reg, random: c.random, master: c.master, logged: loggedMaster,
 			written: bytes.Clone(c.written), read: covFastWithoutLast(bytes.Clone(c.read))}
 		if (&layer{conn: server, capture: short}).takeOver() {
 			t.Fatal("taken over without the client's Finished")

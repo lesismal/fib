@@ -20,8 +20,10 @@ type serverPath struct {
 	black    atomic.Bool
 	// mtu, when set, drops the datagrams larger than it, and df says
 	// SetDontFragment succeeds, which path MTU discovery waits for.
-	mtu    atomic.Int32
-	df     atomic.Bool
+	mtu atomic.Int32
+	df  atomic.Bool
+	// sent counts the bytes the server sent on the path, black or not.
+	sent   atomic.Int64
 	mu     sync.Mutex
 	closed bool
 	// first is the first datagram the path carried, kept for a test that
@@ -42,6 +44,7 @@ func (p *serverPath) Send(d []byte) error {
 	if p.closed {
 		return net.ErrClosed
 	}
+	p.sent.Add(int64(len(d)))
 	if p.black.Load() || p.mtu.Load() > 0 && len(d) > int(p.mtu.Load()) {
 		return nil
 	}
@@ -445,5 +448,118 @@ func TestServerChallengesNewAddressFirst(t *testing.T) {
 	if !bytes.Contains(payload, challenge) {
 		t.Fatalf("the server's first packet on the new address carried % x, without its PATH_CHALLENGE % x",
 			payload, challenge)
+	}
+}
+
+// A client that, before its handshake is confirmed, sends its packets from
+// an address it spoofs as well as from its own, the spoofed copy ahead,
+// moves the server there only as a migration: neither the Initial nor the
+// Handshake packets from the spoofed address validate it, so the server
+// sends there no more than three times what arrived from it, and the 3x
+// anti-amplification limit is not lifted for the victim (RFC 9000 sections
+// 8.1 and 9). It used to take the first Handshake packet from the new
+// address as proof of it, and send there without limit.
+func TestServerHandshakeRebindNotValidated(t *testing.T) {
+	serverTLS, clientTLS, err := tlstest.Configs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTLS.NextProtos = []string{"test"}
+	clientTLS.NextProtos = []string{"test"}
+	n := &rebindNet{toServer: make(chan arrival, 4096), toClient: make(chan []byte, 4096)}
+	a := &serverPath{addr: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 1000}, toClient: n.toClient}
+	// The victim: another host, which answers nothing.
+	victim := &serverPath{addr: &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 443}, toClient: n.toClient}
+	victim.black.Store(true)
+	n.current.Store(a)
+	serverH, clientH := newTestHandler(), newTestHandler()
+	var victimRecv atomic.Int64
+	var serverMu sync.Mutex
+	var server *Conn
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case r := <-n.toServer:
+				serverMu.Lock()
+				if server == nil {
+					if IsInitial(r.d) && r.path == a {
+						server = Accept(a, a.addr, Config{TLSConfig: serverTLS}, serverH, r.d)
+						// Every later datagram the client sends comes from
+						// the victim's address first.
+						n.replay.Store(victim)
+					}
+					serverMu.Unlock()
+					continue
+				}
+				s := server
+				serverMu.Unlock()
+				if r.path == victim {
+					victimRecv.Add(int64(len(r.d)))
+				}
+				s.HandlePathDatagram(r.path, r.path.addr, r.d)
+			case <-done:
+				return
+			}
+		}
+	}()
+	client, err := Dial(clientSide{n}, a.addr, Config{TLSConfig: clientTLS}, clientH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case d := <-n.toClient:
+				client.HandleDatagram(d)
+			case <-done:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(done)
+		wg.Wait()
+		serverMu.Lock()
+		s := server
+		serverMu.Unlock()
+		for _, c := range []*Conn{client, s} {
+			if c != nil {
+				c.Abort(errTestOver)
+			}
+		}
+	})
+	moved := false
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		serverMu.Lock()
+		s := server
+		serverMu.Unlock()
+		if s == nil {
+			continue
+		}
+		s.mu.Lock()
+		onVictim := s.pc == PacketConn(victim)
+		pathValidated, addressValidated, confirmed := s.pathValidated, s.addressValidated, s.handshakeConfirmed
+		s.mu.Unlock()
+		if onVictim {
+			moved = true
+			if pathValidated {
+				t.Fatal("the server took the spoofed address as a validated path")
+			}
+			if addressValidated && !confirmed {
+				t.Fatal("a packet from the spoofed address validated it before the handshake was confirmed")
+			}
+		}
+		if sent, recv := victim.sent.Load(), victimRecv.Load(); sent > 3*recv {
+			t.Fatalf("the server sent %d bytes to the spoofed address, which sent %d: more than three times as many",
+				sent, recv)
+		}
+	}
+	if !moved {
+		t.Fatal("the server never moved to the spoofed address, so the test proves nothing")
 	}
 }

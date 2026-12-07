@@ -29,13 +29,26 @@ import (
 // the connection copies; what a connection keeps is its two directions' keys.
 //
 // The keys come from crypto/tls through Config.KeyLogWriter, the one way it
-// hands them out: TLS 1.3's traffic secrets, and the master secret of TLS 1.2
-// and 1.1. The
+// hands them out: TLS 1.3's handshake and traffic secrets, and the master
+// secret of TLS 1.2 and 1.1. The
 // Handler gives crypto/tls a clone of its Config whose KeyLogWriter passes
 // every line on to the Config's own and keeps the secrets of the connections
 // it is serving, found in the Handler's registry by the client random their
 // line names. A TLS 1.2 or 1.1 handshake that resumes a session logs no
 // secret, and its connection stays with crypto/tls.
+//
+// The client chooses the random, and a line names no connection but by it,
+// so a client may send the random of another connection it saw on the wire,
+// and crypto/tls logs that client's secrets under it. Nothing is trusted to
+// the random alone. Every connection is filed under its random as soon as
+// crypto/tls has read it, however the ClientHello was cut into records, so
+// that two connections with one random are both marked; a line for a label
+// the connection has already had marks it too, since crypto/tls logs each
+// once per connection, and so does a label of the other protocol version.
+// And the keys must prove themselves on the connection's own records: under
+// TLS 1.2 and 1.1 each side's Finished, under TLS 1.3 every protected record
+// of the handshake, of which each side sends at least its Finished under the
+// handshake secrets, and then any under the traffic secrets.
 //
 // Where the two directions' sequence numbers stand when the handshake ends
 // is found the same way the peer will check them: the records crypto/tls
@@ -96,14 +109,31 @@ type capture struct {
 	registered bool
 
 	mu sync.Mutex
-	// The secrets from the key log: TLS 1.3's two traffic secrets, or TLS
-	// 1.2's master secret. conflict marks a client random another connection
-	// in the registry already had, whose lines cannot be told apart.
-	clientSecret []byte
-	serverSecret []byte
-	master       []byte
-	conflict     bool
+	// The secrets from the key log: TLS 1.3's two handshake and two traffic
+	// secrets, or TLS 1.2's master secret, and logged the labels their lines
+	// had. conflict marks a client random another connection in the registry
+	// already had, or a label logged twice, whose lines cannot be told apart.
+	clientHandshake []byte
+	serverHandshake []byte
+	clientSecret    []byte
+	serverSecret    []byte
+	master          []byte
+	logged          uint8
+	conflict        bool
 }
+
+// The key log labels a capture keeps, as bits of capture.logged.
+const (
+	loggedMaster uint8 = 1 << iota
+	loggedClientHandshake
+	loggedServerHandshake
+	loggedClientTraffic
+	loggedServerTraffic
+
+	// logged13 is what a TLS 1.3 handshake logs, and loggedMaster alone what
+	// a TLS 1.2 or 1.1 one does.
+	logged13 = loggedClientHandshake | loggedServerHandshake | loggedClientTraffic | loggedServerTraffic
+)
 
 // wrote records what crypto/tls wrote, and a client's random from its
 // ClientHello.
@@ -161,32 +191,55 @@ func (c *capture) release() {
 }
 
 // helloRandom finds, in a stream of records, the random of the first
-// handshake message of hsType, 1 for ClientHello or 2 for ServerHello, that
-// opens a record: crypto/tls writes both at the start of one. A ServerHello
-// that is a HelloRetryRequest is passed over for the real one behind it; a
-// ClientHello sent again after one keeps its random. The first one counts
-// because a TLS 1.2 Finished is a handshake record too, whose encrypted
-// body, a CBC one's random IV in particular, may start with hsType.
+// handshake message, which must be of hsType, 1 for ClientHello or 2 for
+// ServerHello. The messages are read from the bodies of the handshake records
+// strung together, as crypto/tls reads them, so that a hello cut into records
+// of any size is found once enough of it has arrived; records of other types
+// between them are passed over. A ServerHello that is a HelloRetryRequest is
+// passed over for the real one behind it; a ClientHello sent again after one
+// keeps its random. Only the first message counts because a TLS 1.2 Finished
+// is a handshake record too, whose encrypted body, a CBC one's random IV in
+// particular, may start with hsType.
 func helloRandom(stream []byte, hsType byte) (random [32]byte, ok bool) {
-	for len(stream) >= recordHeaderLen {
-		size := recordHeaderLen + int(binary.BigEndian.Uint16(stream[3:5]))
-		if size > len(stream) {
-			// The rest has not arrived; a hello's random is well within the
-			// first 43 bytes of its record, which may be enough.
-			size = len(stream)
+	// Each message's type, three bytes of length and two of version, then
+	// the random.
+	const prefix = 4 + 2 + 32
+	var msg [prefix]byte
+	for at := 0; ; {
+		if !handshakeBytes(stream, at, msg[:]) || msg[0] != hsType {
+			return [32]byte{}, false
 		}
-		record := stream[:size]
-		// Record header, then the message's type, three bytes of length and
-		// two of version, then the random.
-		if record[0] == recordTypeHandshake && len(record) >= 43 && record[5] == hsType {
-			copy(random[:], record[11:43])
-			if hsType != 2 || random != helloRetryRandom {
-				return random, true
-			}
+		copy(random[:], msg[6:])
+		if hsType != 2 || random != helloRetryRandom {
+			return random, true
 		}
-		stream = stream[size:]
+		at += 4 + (int(msg[1])<<16 | int(msg[2])<<8 | int(msg[3]))
 	}
-	return [32]byte{}, false
+}
+
+// handshakeBytes fills p with the bytes from offset at of the handshake
+// messages in stream, the bodies of its handshake records strung together,
+// and reports whether stream holds that many.
+func handshakeBytes(stream []byte, at int, p []byte) bool {
+	n := 0
+	for n < len(p) && len(stream) >= recordHeaderLen {
+		size := recordHeaderLen + int(binary.BigEndian.Uint16(stream[3:5]))
+		// What has arrived of a record not yet whole is final too.
+		size = min(size, len(stream))
+		record := stream[:size]
+		stream = stream[size:]
+		if record[0] != recordTypeHandshake {
+			continue
+		}
+		body := record[recordHeaderLen:]
+		if at >= len(body) {
+			at -= len(body)
+			continue
+		}
+		n += copy(p[n:], body[at:])
+		at = 0
+	}
+	return n == len(p)
 }
 
 // helloRetryRandom is the random of a ServerHello that is a HelloRetryRequest
@@ -242,14 +295,31 @@ func (w keyLogWriter) keep(line []byte) {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
+	var bit uint8
+	var into *[]byte
 	switch string(fields[0]) {
+	case "CLIENT_HANDSHAKE_TRAFFIC_SECRET":
+		bit, into = loggedClientHandshake, &c.clientHandshake
+	case "SERVER_HANDSHAKE_TRAFFIC_SECRET":
+		bit, into = loggedServerHandshake, &c.serverHandshake
 	case "CLIENT_TRAFFIC_SECRET_0":
-		c.clientSecret = secret
+		bit, into = loggedClientTraffic, &c.clientSecret
 	case "SERVER_TRAFFIC_SECRET_0":
-		c.serverSecret = secret
+		bit, into = loggedServerTraffic, &c.serverSecret
 	case "CLIENT_RANDOM":
-		c.master = secret
+		bit, into = loggedMaster, &c.master
+	default:
+		return
+	}
+	c.mu.Lock()
+	if c.logged&bit != 0 {
+		// crypto/tls logs each label once per connection: another
+		// connection has logged under this one's random, and which line
+		// is whose cannot be told. The first is kept, but none is used.
+		c.conflict = true
+	} else {
+		c.logged |= bit
+		*into = secret
 	}
 	c.mu.Unlock()
 }
@@ -265,12 +335,19 @@ func (t *layer) takeOver() bool {
 	}
 	defer c.release()
 	c.mu.Lock()
-	conflict, clientSecret, serverSecret, master := c.conflict, c.clientSecret, c.serverSecret, c.master
+	conflict, logged, master := c.conflict, c.logged, c.master
+	clientHandshake, serverHandshake := c.clientHandshake, c.serverHandshake
+	clientSecret, serverSecret := c.clientSecret, c.serverSecret
 	c.mu.Unlock()
 	if conflict {
 		return false
 	}
 	state := t.conn.ConnectionState()
+	if state.ECHAccepted {
+		// crypto/tls logs under the inner ClientHello's random, which is not
+		// the one the connection was filed under.
+		return false
+	}
 	s, ok := lookupSuite(state.Version, state.CipherSuite)
 	if !ok {
 		return false
@@ -278,7 +355,7 @@ func (t *layer) takeOver() bool {
 	var client, server *recordKeys
 	var err error
 	if state.Version == stdtls.VersionTLS13 {
-		if clientSecret == nil || serverSecret == nil {
+		if logged != logged13 {
 			return false
 		}
 		if client, err = newKeys13(s, s.hash, clientSecret); err != nil {
@@ -287,18 +364,35 @@ func (t *layer) takeOver() bool {
 		if server, err = newKeys13(s, s.hash, serverSecret); err != nil {
 			return false
 		}
-	} else {
-		serverHello := c.written
+		var clientHS, serverHS *recordKeys
+		if clientHS, err = newKeys13(s, s.hash, clientHandshake); err != nil {
+			return false
+		}
+		if serverHS, err = newKeys13(s, s.hash, serverHandshake); err != nil {
+			return false
+		}
+		rx, tx, rxHS, txHS := client, server, clientHS, serverHS
 		if c.client {
-			serverHello = c.read
+			rx, tx, rxHS, txHS = server, client, serverHS, clientHS
 		}
-		serverRandom, ok := helloRandom(serverHello, 2)
-		if master == nil || !ok {
+		var rxOK, txOK bool
+		rx.seq, rxOK = sealedCount13(c.read, rxHS, rx)
+		tx.seq, txOK = sealedCount13(c.written, txHS, tx)
+		if !rxOK || !txOK {
 			return false
 		}
-		if client, server, err = newKeysFromMaster(state.Version, s, master, c.random[:], serverRandom[:]); err != nil {
-			return false
-		}
+		return t.leave(state, rx, tx)
+	}
+	serverHello := c.written
+	if c.client {
+		serverHello = c.read
+	}
+	serverRandom, ok := helloRandom(serverHello, 2)
+	if logged != loggedMaster || !ok {
+		return false
+	}
+	if client, server, err = newKeysFromMaster(state.Version, s, master, c.random[:], serverRandom[:]); err != nil {
+		return false
 	}
 	rx, tx := client, server
 	if c.client {
@@ -306,11 +400,16 @@ func (t *layer) takeOver() bool {
 	}
 	rx.seq = sealedCount(c.read, rx)
 	tx.seq = sealedCount(c.written, tx)
-	if !rx.tls13() && (rx.seq != 1 || tx.seq != 1) {
+	if rx.seq != 1 || tx.seq != 1 {
 		// Each side's Finished, and nothing else, goes under the keys a TLS
 		// 1.2 or 1.1 handshake ends with.
 		return false
 	}
+	return t.leave(state, rx, tx)
+}
+
+// leave moves the connection off crypto/tls onto rx and tx.
+func (t *layer) leave(state stdtls.ConnectionState, rx, tx *recordKeys) bool {
 	// TLSUnique points into the Conn, which it would keep alive.
 	state.TLSUnique = bytes.Clone(state.TLSUnique)
 	t.state = &state
@@ -325,7 +424,8 @@ func (t *layer) takeOver() bool {
 // sealedCount is how many of the records in stream, in order, authenticate
 // under k at the sequence numbers that follow from zero. For TLS 1.2 only the
 // records after the ChangeCipherSpec are candidates, for TLS 1.3 only those
-// that look like application data, which every protected record does.
+// that look like application data, which every protected record does; a TLS
+// 1.3 handshake is checked more closely, by sealedCount13.
 func sealedCount(stream []byte, k *recordKeys) uint64 {
 	var n uint64
 	changed := false
@@ -349,6 +449,38 @@ func sealedCount(stream []byte, k *recordKeys) uint64 {
 		}
 	}
 	return n
+}
+
+// sealedCount13 checks that every protected record in a TLS 1.3 stream, in
+// order, authenticates: first at least one under hs, the keys of the
+// handshake, then any under traffic, each at the sequence numbers that follow
+// from zero; and reports how many came under traffic. A record that does
+// neither, or one cut short, means the keys are not the connection's.
+func sealedCount13(stream []byte, hs, traffic *recordKeys) (uint64, bool) {
+	var handshake, n uint64
+	for len(stream) > 0 {
+		if len(stream) < recordHeaderLen {
+			return 0, false
+		}
+		size := recordHeaderLen + int(binary.BigEndian.Uint16(stream[3:5]))
+		if size > len(stream) {
+			return 0, false
+		}
+		record := stream[:size]
+		stream = stream[size:]
+		if record[0] != recordTypeApplicationData {
+			continue
+		}
+		switch {
+		case n == 0 && hs.authenticates(record, handshake):
+			handshake++
+		case handshake > 0 && traffic.authenticates(record, n):
+			n++
+		default:
+			return 0, false
+		}
+	}
+	return n, handshake > 0
 }
 
 // droppedConn, set by tests, sees each Conn a connection leaves.

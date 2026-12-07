@@ -64,6 +64,9 @@ const (
 	DefaultDHTRetryInterval   = time.Minute
 	DefaultLSDInterval        = 5 * time.Minute
 	DefaultEventQueue         = 4096
+	// DefaultUTPMaxConns is the least bound on the uTP socket's
+	// connections, dials and incoming ones together, open or closing.
+	DefaultUTPMaxConns = 512
 )
 
 // Config configures a Client. Its zero value is a working client that
@@ -92,6 +95,10 @@ type Config struct {
 	// MaxConns bounds the client's peer connections, MaxConnsPerTorrent
 	// a torrent's, MaxHalfOpen the dials in flight, and DialsPerTick the
 	// new dials a torrent starts each second; their Defaults when zero.
+	// Incoming connections count against MaxConns while they handshake,
+	// as dials do, and at most the first MaxHalfOpen (fixed when the
+	// client starts) handshake at once: past those a peer's connection is
+	// closed as it arrives.
 	// These, the rates, UploadSlots, SeedRatio and SeedTime are the
 	// client's first Limits, which Client.SetLimits changes while it runs
 	// and AddOptions.Limits overrides per torrent.
@@ -134,6 +141,11 @@ type Config struct {
 	// MinAnnounceInterval is the least time between a torrent's announces
 	// to its trackers, whatever their interval; one second when zero.
 	MinAnnounceInterval time.Duration
+	// UTPMaxConns bounds the connections of the uTP socket, dials and
+	// incoming ones, open or closing (utp.Config.MaxConns): a SYN past it
+	// is dropped. When zero, DefaultUTPMaxConns or twice MaxConns and
+	// MaxHalfOpen, whichever is more.
+	UTPMaxConns int
 	// UTPDialTimeout bounds a uTP dial before TCP is tried; three times it
 	// when TCP is disabled. DefaultUTPDialTimeout when zero.
 	UTPDialTimeout time.Duration
@@ -207,6 +219,7 @@ func (cfg *Config) setDefaults() {
 	def(&cfg.DialsPerTick, DefaultDialsPerTick)
 	def(&cfg.UploadSlots, DefaultUploadSlots)
 	def(&cfg.EventQueue, DefaultEventQueue)
+	def(&cfg.UTPMaxConns, max(DefaultUTPMaxConns, 2*(cfg.MaxConns+cfg.MaxHalfOpen)))
 	if cfg.MinAnnounceInterval <= 0 {
 		cfg.MinAnnounceInterval = time.Second
 	}
@@ -309,6 +322,8 @@ func NewClient(cfg Config) (*Client, error) {
 		PeerID:     c.peerID,
 		DHT:        !cfg.DisableDHT,
 		Encryption: cfg.Encryption.policy(),
+		// Incoming connections handshaking are half-open, as dials are.
+		MaxHandshaking: cfg.MaxHalfOpen,
 	})
 	if err := c.listen(); err != nil {
 		c.shutdown()
@@ -401,7 +416,7 @@ func (c *Client) listen() error {
 		return i, addrs[0].(*net.TCPAddr).Port, nil
 	}
 	addUDP := func(p int) (*utp.Socket, int, error) {
-		ucfg := utp.Config{}
+		ucfg := utp.Config{MaxConns: c.cfg.UTPMaxConns}
 		if c.cfg.DisableUTP {
 			ucfg.AcceptBacklog = -1
 		}
@@ -473,9 +488,34 @@ func (c *Client) listen() error {
 	})
 	c.trackers.UDP = c.udpTracker
 	if !c.cfg.DisableUTP {
-		go func() { _ = c.server.Serve(c.utp) }()
+		go c.serveUTP()
 	}
 	return nil
+}
+
+// serveUTP serves the connections peers start over uTP, as peer.Server's
+// Serve, but closes one at once while the client's connections, its dials
+// in flight and the incoming connections handshaking reach MaxConns:
+// each costs goroutines and buffers before its handshake says which
+// torrent it is for.
+func (c *Client) serveUTP() {
+	for {
+		conn, err := c.utp.Accept()
+		if err != nil {
+			return
+		}
+		if c.connsFull() {
+			_ = conn.Close()
+			continue
+		}
+		c.server.ServeConn(conn)
+	}
+}
+
+// connsFull reports the client's connections, dials and incoming
+// handshakes at its MaxConns.
+func (c *Client) connsFull() bool {
+	return int(c.conns.Load()+c.halfOpen.Load())+c.server.Handshaking() >= c.lim().MaxConns
 }
 
 // onUDP takes the datagrams of the shared port that are not uTP: a

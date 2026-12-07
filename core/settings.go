@@ -50,6 +50,7 @@ type Settings struct {
 	BalanceReusePort         bool
 	AcceptPlacement          string
 	UDPIdleTimeout           time.Duration
+	MaxUDPPeers              int
 	LogStatus                bool
 	LogSettings              bool
 
@@ -101,6 +102,7 @@ func (e *Engine) Settings() Settings {
 		BalanceReusePort:         c.BalanceReusePort,
 		AcceptPlacement:          c.AcceptPlacement.String(),
 		UDPIdleTimeout:           udpIdleTimeout(c.UDPIdleTimeout),
+		MaxUDPPeers:              maxUDPPeers(c.MaxUDPPeers),
 		LogStatus:                c.LogStatus,
 		LogSettings:              c.LogSettings,
 		custom:                   e.configCustom,
@@ -123,8 +125,8 @@ func (s Settings) String() string {
 	}
 	fmt.Fprintf(&b, "splitEventLoops=%t eventLoopCount=%d eventLoops=%d engineLoop=%t reusePort=%t balanceReusePort=%t ",
 		s.SplitEventLoops, s.EventLoopCount, s.EventLoops, s.EngineLoop, s.ReusePort, s.BalanceReusePort)
-	fmt.Fprintf(&b, "accept=%s coalesceWrites=%t useWritev=%t socketSyscalls=%t blockingWait=%t udpIdleTimeout=%s logStatus=%t logSettings=%t",
-		s.AcceptPlacement, s.CoalesceWrites, s.UseWritev, s.SocketSyscalls, s.BlockingWait, s.UDPIdleTimeout, s.LogStatus, s.LogSettings)
+	fmt.Fprintf(&b, "accept=%s coalesceWrites=%t useWritev=%t socketSyscalls=%t blockingWait=%t udpIdleTimeout=%s maxUDPPeers=%d logStatus=%t logSettings=%t",
+		s.AcceptPlacement, s.CoalesceWrites, s.UseWritev, s.SocketSyscalls, s.BlockingWait, s.UDPIdleTimeout, s.MaxUDPPeers, s.LogStatus, s.LogSettings)
 	return b.String()
 }
 
@@ -185,6 +187,7 @@ func (s Settings) Parameters() []Parameter {
 		{"balanceReusePort", boolValue(s.BalanceReusePort), source("balanceReusePort"), "hand reuseport connections out round-robin with eBPF"},
 		{"accept", s.AcceptPlacement, source("accept"), "which poller serves a connection accepted on a poller's own socket"},
 		{"udpIdleTimeout", s.UDPIdleTimeout.String(), source("udpIdleTimeout"), "close a UDP peer silent this long; zero means the default"},
+		{"maxUDPPeers", intValue(int64(s.MaxUDPPeers)), source("maxUDPPeers"), "peers each UDP socket keeps open; a datagram from a new address past it is dropped; zero means no cap"},
 		{"logStatus", boolValue(s.LogStatus), source("logStatus"), "log the engine started line when it starts"},
 		{"logSettings", boolValue(s.LogSettings), source("logSettings"), "log this setting list when the engine starts"},
 	}
@@ -302,6 +305,7 @@ func customConfig(c Config) map[string]bool {
 	set("balanceReusePort", c.BalanceReusePort != base.BalanceReusePort)
 	set("accept", c.AcceptPlacement != 0 && c.AcceptPlacement != base.AcceptPlacement)
 	set("udpIdleTimeout", c.UDPIdleTimeout != 0)
+	set("maxUDPPeers", c.MaxUDPPeers != 0)
 	set("logStatus", c.LogStatus != base.LogStatus)
 	set("logSettings", c.LogSettings != base.LogSettings)
 	return custom

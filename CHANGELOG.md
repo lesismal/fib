@@ -2,6 +2,46 @@
 
 ## Unreleased (v1.13.0)
 
+### Security: fixes for defects a remote peer could trigger
+
+- **http3**: a QPACK encoder-stream integer too long for 64 bits was taken as a complete capacity
+  of zero that consumed nothing, so `encoderInstructions` looped forever on the goroutine that
+  received it; ten bytes on a unidirectional stream, after the handshake, hung a loop or worker,
+  server or client, in the default config. It is now a `QPACK_ENCODER_STREAM_ERROR`.
+- **http3/quic**: before the handshake was confirmed, a client could move the server's connection
+  to a spoofed address with no path validation, and a Handshake packet arriving there lifted the
+  3x amplification limit, making the server a reflector. A Handshake packet now validates the
+  client's address only on the path the server's Initial went to (or one a PATH_RESPONSE proved),
+  a rebind before confirmation is a migration with a PATH_CHALLENGE, and a PATH_RESPONSE
+  validates the address (RFC 9000 sections 8 and 9).
+- **media/amf**: nested containers each pre-allocated their declared count, checked only against
+  the bytes left, so ~64 KB of AMF allocated 60-130 MB; RTMP decodes commands before any
+  authorization, so one message could take gigabytes. All the counts of a message now share one
+  budget, its length.
+- **bittorrent**: a BEP 52 hash request's `ProofLayers` was not checked, so one message allocated
+  up to ~128 GiB; a request past the tree's height is now rejected. A peer that never read made
+  the send queue grow without bound, with metadata and hash replies amplifying its requests up to
+  ~5000x: peer connections now have `peer.Config.MaxWriteQueueBytes` (`DefaultMaxWriteQueueBytes`,
+  8 MiB; past it the connection closes with `fib.ErrSendQueueFull`), and metadata and hash
+  requests are rejected while `Conn.Backlogged()`; `Congested` now also covers hashes and extended
+  messages. A uTP SYN flood opened connections without bound: the client's uTP socket is capped by
+  `Config.UTPMaxConns` (`DefaultUTPMaxConns`, 512), incoming handshakes by
+  `peer.Config.MaxHandshaking` (`DefaultMaxHandshaking`, 128; the client sets its `MaxHalfOpen`)
+  with `Server.Handshaking()`, and incoming handshakes count against `MaxConns`. `ServeConn`
+  returns nil for a connection it closes at the cap.
+- **tls**: on the crypto/tls takeover path (`Handler.Blocking`, and configs only crypto/tls
+  serves), a connection that sent its ClientHello in records under 43 bytes was never registered,
+  and with a victim's client random could file its key-log secrets into the victim's capture; a
+  TLS 1.3 victim was then taken over with keys the attacker knew. The random is now found across
+  records, a key-log label logged twice under one random marks a conflict, a TLS 1.3 takeover
+  requires the captured keys to open the connection's own records, and ECH connections are not
+  taken over.
+- **core**: a UDP socket opened a Connection, and ran `OnOpen`, for every new source address, with
+  no cap; spoofed sources exhausted memory on any UDP binding (HTTP/3, TURN, WebRTC, KCP, uTP).
+  `Config.MaxUDPPeers` (`DefaultMaxUDPPeers`, 16384 per socket; negative for no cap) now bounds
+  them: a datagram from a new address past it is dropped before any handler or Filter hears of
+  it, and counted in `Stats.UDPPeersRefused`. Peers `OpenUDPPeer` opens are counted, not refused.
+
 ### Added: post-quantum key exchange in fib's own TLS handshakes
 
 - The TLS 1.3 client and server handshakes that run without a goroutine (TCP and QUIC) now do the

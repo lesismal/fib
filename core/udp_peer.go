@@ -11,7 +11,9 @@ import (
 // UDP binding at index binding, opening one if the socket has none: the
 // connection the peer's first datagram would have opened, with the binding's
 // handler and its OnOpen, so that what the peer sends back arrives there.
-// It is for a protocol that speaks first, from the port it listens on, to an
+// It opens the peer without asking the binding's Filter, and even when the
+// socket has Config.MaxUDPPeers open already, which bound only the peers
+// datagrams bring. It is for a protocol that speaks first, from the port it listens on, to an
 // address that has sent it nothing: ICE, which checks every address a peer
 // may be reached at from the one socket, and asks a STUN or TURN server from
 // it what the socket looks like from outside.
@@ -55,7 +57,7 @@ func (e *Engine) OpenUDPPeer(binding int, addr netip.AddrPort) (*Connection, err
 					err = errUDPPeerAddr
 					return
 				}
-				if c = o.udpPeerAt(l, key, zone, nil); c == nil {
+				if c = o.udpPeerAt(l, key, zone, false); c == nil {
 					err = errPeerClosed
 				}
 				return

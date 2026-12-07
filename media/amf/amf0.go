@@ -480,10 +480,15 @@ func (d *Decoder) value(depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Every element takes at least a byte, which bounds what a count
-		// may make the decoder allocate.
+		// Every element takes at least a byte, so no count may pass the
+		// bytes left.
 		if int64(n) > int64(len(d.b)-d.off) {
 			return nil, ErrShort
+		}
+		// Nor may all the message's counts together, nested ones
+		// included (see decoder3.claim).
+		if err := d.amf3.claim(n, len(d.b)); err != nil {
+			return nil, err
 		}
 		r := d.ref()
 		arr := make([]any, 0, n)

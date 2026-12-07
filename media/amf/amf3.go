@@ -58,6 +58,9 @@ type decoder3 struct {
 	strings []string
 	objects []any
 	traits  []*traits
+	// elems counts the container elements the message has made room for
+	// so far, AMF0's included; claim keeps it within the message's length.
+	elems int64
 }
 
 func (d *decoder3) reset() {
@@ -66,6 +69,22 @@ func (d *decoder3) reset() {
 	clear(d.objects)
 	d.objects = d.objects[:0]
 	d.traits = d.traits[:0]
+	d.elems = 0
+}
+
+// claim makes room for n more container elements in a message of size
+// bytes. Every element takes at least one byte of the message, its own and
+// no other element's, so a valid message never claims more elements than it
+// has bytes. Checking a count only against the bytes left is not enough:
+// nested containers each pass that check against nearly the same bytes, and
+// their allocations are live at once. Counting every claim against the
+// whole message bounds what one decode allocates by its input's length.
+func (d *decoder3) claim(n uint32, size int) error {
+	if d.elems+int64(n) > int64(size) {
+		return ErrShort
+	}
+	d.elems += int64(n)
+	return nil
 }
 
 func (d *decoder3) need(n int) ([]byte, error) {
@@ -231,6 +250,9 @@ func (d *decoder3) value(depth int) (any, error) {
 		if err := d.bounded(n, 2); err != nil {
 			return nil, err
 		}
+		if err := d.claim(n, len(d.b)); err != nil {
+			return nil, err
+		}
 		if _, err := d.need(1); err != nil { // weak keys
 			return nil, err
 		}
@@ -280,6 +302,9 @@ func (d *decoder3) array(depth int) (any, error) {
 	if err := d.bounded(n, 1); err != nil {
 		return nil, err
 	}
+	if err := d.claim(n, len(d.b)); err != nil {
+		return nil, err
+	}
 	dense := make([]any, 0, n)
 	for range n {
 		v, err := d.value(depth + 1)
@@ -326,6 +351,9 @@ func (d *decoder3) object(depth int) (any, error) {
 		if err := d.bounded(n, 1); err != nil {
 			return nil, err
 		}
+		if err := d.claim(n, len(d.b)); err != nil {
+			return nil, err
+		}
 		t.sealed = make([]string, 0, n)
 		for range n {
 			s, err := d.str()
@@ -335,6 +363,12 @@ func (d *decoder3) object(depth int) (any, error) {
 			t.sealed = append(t.sealed, s)
 		}
 		d.traits = append(d.traits, t)
+	}
+	// An object of traits decoded before takes no count of its own, but
+	// each of its sealed members is a value of at least a byte, so it claims
+	// them like a container's elements.
+	if err := d.claim(uint32(len(t.sealed)), len(d.b)); err != nil {
+		return nil, err
 	}
 	r := d.reserve()
 	obj := make(Object, 0, len(t.sealed))
@@ -386,6 +420,9 @@ func (d *decoder3) vector(marker byte, depth int) (any, error) {
 		size = 8
 	}
 	if err := d.bounded(n, size); err != nil {
+		return nil, err
+	}
+	if err := d.claim(n, len(d.b)); err != nil {
 		return nil, err
 	}
 	if marker == marker3VectorObject {

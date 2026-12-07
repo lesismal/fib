@@ -263,8 +263,13 @@ func (u *uniStream) encoderInstructions(data []byte) error {
 			// Duplicate, none of which a table of no capacity can hold.
 			return connErr(ErrCodeQPACKEncoderStreamError, "QPACK insertion with a dynamic table capacity of zero")
 		}
-		capacity, n, ok := readPrefixedInt(u.head, 5)
-		if !ok {
+		capacity, n, err := readPrefixedInt(u.head, 5)
+		if err != nil {
+			// An integer too long for 64 bits can set no capacity, and
+			// taking it as complete would consume nothing and loop.
+			return connErr(ErrCodeQPACKEncoderStreamError, "QPACK integer overflow on the encoder stream")
+		}
+		if n == 0 {
 			// The instruction is not all here yet.
 			return nil
 		}
@@ -277,29 +282,33 @@ func (u *uniStream) encoderInstructions(data []byte) error {
 	return nil
 }
 
+// errIntegerOverflow reports a prefixed integer longer than 64 bits can hold.
+var errIntegerOverflow = errors.New("http3: prefixed integer overflow")
+
 // readPrefixedInt reads an integer with an n-bit prefix from the front of b
-// (RFC 7541 section 5.1), reporting how many bytes it took and whether all
-// of it was there.
-func readPrefixedInt(b []byte, n uint8) (uint64, int, bool) {
+// (RFC 7541 section 5.1), reporting how many bytes it took: zero when it is
+// not all there yet. An integer too long to hold is errIntegerOverflow, never
+// a complete value of zero bytes, so a caller cannot loop on it.
+func readPrefixedInt(b []byte, n uint8) (uint64, int, error) {
 	if len(b) == 0 {
-		return 0, 0, false
+		return 0, 0, nil
 	}
 	mask := uint64(1)<<n - 1
 	v := uint64(b[0]) & mask
 	if v < mask {
-		return v, 1, true
+		return v, 1, nil
 	}
 	var shift uint
 	for i := 1; i < len(b); i++ {
 		v += uint64(b[i]&0x7f) << shift
 		if b[i]&0x80 == 0 {
-			return v, i + 1, true
+			return v, i + 1, nil
 		}
 		if shift += 7; shift >= 56 {
-			return 0, 0, true
+			return 0, 0, errIntegerOverflow
 		}
 	}
-	return 0, 0, false
+	return 0, 0, nil
 }
 
 func (u *uniStream) controlFrame(typ uint64, payload []byte) error {

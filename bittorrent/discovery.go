@@ -111,7 +111,7 @@ func (t *Torrent) connectPeersLocked(now time.Time) {
 		if budget <= 0 || len(t.peers)+t.halfOpen >= maxConns {
 			return
 		}
-		if int(cl.conns.Load()+cl.halfOpen.Load()) >= cfg.MaxConns || int(cl.halfOpen.Load()) >= cfg.MaxHalfOpen {
+		if cl.connsFull() || int(cl.halfOpen.Load()) >= cfg.MaxHalfOpen {
 			return
 		}
 		if cand.connected || cand.dialing || cand.self || now.Before(cand.nextTry) {

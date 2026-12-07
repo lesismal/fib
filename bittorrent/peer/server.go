@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lesismal/fib"
@@ -26,6 +27,13 @@ const (
 	// DefaultMaxQueuedBytes is how much a Conn lets queue for its socket
 	// before it reports itself congested.
 	DefaultMaxQueuedBytes = 1 << 20
+	// DefaultMaxWriteQueueBytes is how much a Conn may have queued for its
+	// socket at most: a send past it closes the connection, so that a peer
+	// that never reads cannot grow the queue without bound.
+	DefaultMaxWriteQueueBytes = 8 << 20
+	// DefaultMaxHandshaking is how many incoming connections a Server
+	// lets handshake at once.
+	DefaultMaxHandshaking = 128
 	// DefaultVersion is the client name of the extended handshake.
 	DefaultVersion = "fib"
 )
@@ -75,6 +83,16 @@ type Config struct {
 	// message before the Conn is Congested; zero means
 	// DefaultMaxQueuedBytes.
 	MaxQueuedBytes int
+	// MaxWriteQueueBytes bounds what a Conn may have queued for its socket,
+	// whatever was sent: a send that would take the queue past it closes
+	// the connection with fib.ErrSendQueueFull, which OnClose hears. Zero
+	// means DefaultMaxWriteQueueBytes; it is raised to twice
+	// MaxQueuedBytes if lower, so that pacing by Congested comes first.
+	MaxWriteQueueBytes int
+	// MaxHandshaking bounds the incoming connections, over TCP or served
+	// with ServeConn, whose handshake is not done yet: past it a new one is
+	// closed at once. Zero means DefaultMaxHandshaking.
+	MaxHandshaking int
 }
 
 func duration(d, def time.Duration) time.Duration {
@@ -111,6 +129,13 @@ func (cfg *Config) setDefaults() {
 	}
 	if cfg.MaxQueuedBytes <= 0 {
 		cfg.MaxQueuedBytes = DefaultMaxQueuedBytes
+	}
+	if cfg.MaxWriteQueueBytes <= 0 {
+		cfg.MaxWriteQueueBytes = DefaultMaxWriteQueueBytes
+	}
+	cfg.MaxWriteQueueBytes = max(cfg.MaxWriteQueueBytes, 2*cfg.MaxQueuedBytes)
+	if cfg.MaxHandshaking <= 0 {
+		cfg.MaxHandshaking = DefaultMaxHandshaking
 	}
 }
 
@@ -153,6 +178,10 @@ type Server struct {
 	mu       sync.RWMutex
 	torrents map[[20]byte]*Torrent
 	keys     mse.KeyTable
+
+	// handshaking counts the incoming connections admitted and not yet
+	// handshaken or closed.
+	handshaking atomic.Int64
 }
 
 var _ fib.Handler = (*Server)(nil)
@@ -229,11 +258,35 @@ func (s *Server) lookup(ih [20]byte) *Torrent {
 	return t
 }
 
-// OnOpen implements fib.Handler for an accepted connection.
+// Handshaking reports how many incoming connections are handshaking: the
+// ones Config.MaxHandshaking bounds.
+func (s *Server) Handshaking() int { return int(s.handshaking.Load()) }
+
+// admit counts c, an incoming connection, as handshaking, unless as many
+// as Config.MaxHandshaking are already.
+func (s *Server) admit(c *Conn) bool {
+	for {
+		n := s.handshaking.Load()
+		if n >= int64(s.cfg.MaxHandshaking) {
+			return false
+		}
+		if s.handshaking.CompareAndSwap(n, n+1) {
+			c.admitted.Store(true)
+			return true
+		}
+	}
+}
+
+// OnOpen implements fib.Handler for an accepted connection. One past
+// Config.MaxHandshaking is closed at once.
 func (s *Server) OnOpen(fc *fib.Connection) {
 	c := s.newConn(false, nil, [20]byte{}, s.cfg.Encryption)
+	if !s.admit(c) {
+		_ = fc.Close()
+		return
+	}
 	fc.SetAttachment(c)
-	c.attach(newFibTransport(fc))
+	c.attach(newFibTransport(fc, int64(s.cfg.MaxWriteQueueBytes)))
 }
 
 // OnData implements fib.Handler.
@@ -310,7 +363,7 @@ type dialHandler struct{ c *Conn }
 
 func (h dialHandler) OnOpen(fc *fib.Connection) {
 	fc.SetAttachment(h.c)
-	h.c.attach(newFibTransport(fc))
+	h.c.attach(newFibTransport(fc, int64(h.c.s.cfg.MaxWriteQueueBytes)))
 }
 func (h dialHandler) OnData(_ *fib.Connection, data []byte)         { h.c.input(data) }
 func (h dialHandler) OnPriorityData(_ *fib.Connection, data []byte) { h.c.input(data) }
@@ -329,9 +382,14 @@ func (s *Server) Open(conn net.Conn, opts DialOptions) (*Conn, error) {
 }
 
 // ServeConn serves conn, accepted from a peer, as the TCP binding serves
-// the connections it accepts.
+// the connections it accepts. Past Config.MaxHandshaking it closes conn
+// and returns nil.
 func (s *Server) ServeConn(conn net.Conn) *Conn {
 	c := s.newConn(false, nil, [20]byte{}, s.cfg.Encryption)
+	if !s.admit(c) {
+		_ = conn.Close()
+		return nil
+	}
 	startNetTransport(c, conn)
 	return c
 }

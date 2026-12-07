@@ -77,27 +77,29 @@ func (c *Conn) migrateLocked(now time.Time, first int) {
 }
 
 // rebindHandshakeLocked moves a server's connection whose handshake is not
-// done to the path the Initial or Handshake packet being handled arrived on,
-// numbered above every one before it in its space: the client's address
-// changed under it, as a NAT rebinding changes it, before there were keys to
-// validate the new one with. The connection sends there from then on, as
-// it did on the first: the amplification limit still holds what it sends to
-// three times what arrived until the client's address is validated (RFC
-// 9000 section 8.1), and a copy of an earlier packet, sent from elsewhere,
-// moves nothing, as its number is not new. Callers hold c.mu.
+// confirmed to the path the Initial or Handshake packet being handled
+// arrived on, numbered above every one before it in its space: the client's
+// address changed under it, as a NAT rebinding changes it. A client may not
+// migrate before then (RFC 9000 section 9), and the packet proves nothing of
+// the new address: the client has every key it was sealed with wherever it
+// is, and could send it from an address it spoofs. So the move is a
+// migration like any other: the new path is challenged, sent to no more than
+// three times what arrived on it until the PATH_RESPONSE comes (RFC 9000
+// sections 8.2 and 9.3), and left for the one before it if none does; and no
+// Handshake packet arriving on it validates the client's address (see
+// handlePacket). A copy of an earlier packet, sent from elsewhere, moves
+// nothing, as its number is not new. Callers hold c.mu.
 func (c *Conn) rebindHandshakeLocked(now time.Time, first int) {
-	c.events = slices.Insert(c.events, first, event{kind: evPath})
-	c.giveUpLocked(c.pc)
-	if !sameHost(c.remote, c.rxRemote) {
-		c.rtt = newRTTStats()
-		c.cc.resetPath(now, maxDatagram)
-	}
-	c.pc, c.remote = c.rxPC, c.rxRemote
+	c.migrateLocked(now, first)
 }
 
 // pathValidLocked ends a validation the client answered: the connection
 // stays on the new path, and the one it left goes. Callers hold c.mu.
 func (c *Conn) pathValidLocked() {
+	// The answer to a challenge sent to the address proves it the client's
+	// (RFC 9000 section 8.2), which lifts the amplification limit as a
+	// Handshake packet on the first path would have.
+	c.addressValidated = true
 	if c.prevPC != nil {
 		c.giveUpLocked(c.prevPC)
 	}

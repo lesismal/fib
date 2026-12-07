@@ -1812,12 +1812,19 @@ func (c *Conn) handlePacket(pkt []byte, h header, now time.Time) bool {
 		c.dcid = bytes.Clone(h.scid)
 		c.peerCIDs[0] = peerCID{cid: c.dcid}
 	}
-	if !c.isClient && space == spaceHandshake && !c.spaces[spaceInitial].discarded {
-		// Only the client could have produced a Handshake packet, so its
-		// address is its own (RFC 9000 section 8.1), if a Retry has not
-		// shown it already.
-		c.addressValidated = true
-		c.discardSpace(spaceInitial)
+	if !c.isClient && space == spaceHandshake {
+		if !c.spaces[spaceInitial].discarded {
+			c.discardSpace(spaceInitial)
+		}
+		if !c.addressValidated && c.rxPC == c.pc && c.pathValidated {
+			// Only the client could have produced a Handshake packet, with
+			// keys from what this side sent to its address, so that address
+			// is its own (RFC 9000 section 8.1), if a Retry has not shown it
+			// already. Only on the path the server's Initial went to, or one
+			// a PATH_RESPONSE proved: the client has the keys wherever it
+			// is, and could send one from an address it spoofs.
+			c.addressValidated = true
+		}
 	}
 	if h.typ == packet1RTT && c.earlyRx != nil {
 		// A 1-RTT packet is the end of the client's early data

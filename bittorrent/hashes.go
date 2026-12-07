@@ -232,16 +232,25 @@ func (t *Torrent) onHashRequestLocked(pc *peerConn, m *peer.Message) {
 	reply := *m
 	reply.Type = peer.MsgHashReject
 	reply.Data = nil
-	if t.info == nil || !t.info.HasV2() || pc.hashing >= maxHashAnswers {
+	// A peer that does not read the answers it asked for gets rejects,
+	// no larger than its requests, while its connection is backlogged.
+	if t.info == nil || !t.info.HasV2() || pc.hashing >= maxHashAnswers || pc.c.Backlogged() {
 		_ = pc.c.Send(&reply)
 		return
 	}
 	// A layer, once kept, is never written to again.
 	layer, ok := t.layers[m.PiecesRoot]
 	base := t.pieceLayerIndex()
-	length, index := int(m.Length), int(m.Index)
-	if !ok || int(m.BaseLayer) != base || length < 1 || length > maxHashesServed || length&(length-1) != 0 ||
-		index%length != 0 || index+length > nextPow2(len(layer)/32) {
+	// The fields are uint32s: compared as int64s, none wraps on a 32-bit
+	// int, where 0xFFFFFFFF would be -1.
+	length, index, proof := int64(m.Length), int64(m.Index), int64(m.ProofLayers)
+	width := int64(nextPow2(len(layer) / 32))
+	// proof layers past the tree's height above the base layer, which
+	// has width nodes, name uncles that do not exist; such a request is
+	// rejected, as libtorrent rejects it, rather than answered with the
+	// proof clamped.
+	if !ok || int64(m.BaseLayer) != int64(base) || length < 1 || length > maxHashesServed || length&(length-1) != 0 ||
+		index%length != 0 || index+length > width || proof > int64(log2(width)) {
 		_ = pc.c.Send(&reply)
 		if !ok {
 			// A file had whole whose layer is not known yet (a hybrid
@@ -254,7 +263,7 @@ func (t *Torrent) onHashRequestLocked(pc *peerConn, m *peer.Message) {
 	pc.hashing++
 	t.c.disk.run(func() {
 		reply.Type = peer.MsgHashes
-		reply.Data = hashProof(layer, base, index, length, int(reply.ProofLayers))
+		reply.Data = hashProof(layer, base, int(index), int(length), int(proof))
 		_ = pc.c.Send(&reply)
 		t.mu.Lock()
 		pc.hashing--
@@ -264,10 +273,13 @@ func (t *Torrent) onHashRequestLocked(pc *peerConn, m *peer.Message) {
 
 // hashProof is the answer to a hash request of the piece layer layer,
 // whose index in the file's tree is base: length hashes from index, then
-// the uncles up to proofLayers above the base.
+// the uncles up to proofLayers above the base. proofLayers is clamped to
+// the tree's height above the base, past which there are no uncles, so
+// that what it allocates is bounded by the layer whatever it is asked.
 func hashProof(layer []byte, base, index, length, proofLayers int) []byte {
 	n := len(layer) / 32
 	width := nextPow2(n)
+	proofLayers = min(max(proofLayers, 0), log2(int64(width)))
 	pad := metainfo.PadHash(base)
 	nodes := make([][32]byte, width)
 	for i := range nodes {

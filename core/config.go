@@ -330,6 +330,13 @@ func (c *Config) SetPoolSizing(workerCount, maxEvents int) *Config {
 // connection is closed, when Config.UDPIdleTimeout is left at zero.
 const DefaultUDPIdleTimeout = 60 * time.Second
 
+// DefaultMaxUDPPeers is how many peers a UDP socket keeps open at once, when
+// Config.MaxUDPPeers is left at zero. A peer is opened by the first datagram
+// from an address, which anyone can forge, so the table is bounded by
+// default: each peer is a connection, holding up to a queue of datagrams,
+// until it has been silent for the idle timeout.
+const DefaultMaxUDPPeers = 16384
+
 // ErrUDPIdleTimeout is what OnClose receives for a UDP peer that neither sent
 // nor was sent anything for Config.UDPIdleTimeout.
 var ErrUDPIdleTimeout = errors.New("fib: udp peer idle timeout")
@@ -360,6 +367,30 @@ func udpIdleTimeout(configured time.Duration) time.Duration {
 		return 0
 	}
 	return configured
+}
+
+// maxUDPPeers reads Config.MaxUDPPeers: zero is the default, and a negative
+// value turns the cap off, which is reported as zero.
+func maxUDPPeers(configured int) int {
+	switch {
+	case configured == 0:
+		return DefaultMaxUDPPeers
+	case configured < 0:
+		return 0
+	}
+	return configured
+}
+
+// admitsUDPPeer reports whether a UDP socket with open peers may open another
+// for a datagram from a new address, or counts the datagram refused when
+// MaxUDPPeers are open on it already. A nil a, as an engine built without
+// New has, sets no cap.
+func (a *acceptedConns) admitsUDPPeer(open int) bool {
+	if a == nil || a.maxUDPPeers <= 0 || open < a.maxUDPPeers {
+		return true
+	}
+	a.udpRefused.Add(1)
+	return false
 }
 
 // udpSweepInterval is how often idle peers are looked for: often enough that

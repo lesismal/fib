@@ -143,6 +143,9 @@ func TestReExportsAreCore(t *testing.T) {
 	if DefaultUDPIdleTimeout != core.DefaultUDPIdleTimeout {
 		t.Errorf("DefaultUDPIdleTimeout = %v, core's is %v", DefaultUDPIdleTimeout, core.DefaultUDPIdleTimeout)
 	}
+	if DefaultMaxUDPPeers != core.DefaultMaxUDPPeers {
+		t.Errorf("DefaultMaxUDPPeers = %d, core's is %d", DefaultMaxUDPPeers, core.DefaultMaxUDPPeers)
+	}
 	if AcceptFDModulo != core.AcceptFDModulo || AcceptKernelHash != core.AcceptKernelHash {
 		t.Error("AcceptPlacement constants are not core's")
 	}

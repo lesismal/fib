@@ -123,7 +123,10 @@ func (t *Torrent) onMetadataLocked(pc *peerConn, mm *peer.MetadataMessage) {
 	switch mm.Type {
 	case peer.MetadataRequest:
 		reply := &peer.MetadataMessage{Type: peer.MetadataReject, Piece: mm.Piece}
-		if t.info != nil {
+		// A peer that does not read what it asked for is not sent more:
+		// while what waits to be sent is past MaxQueuedBytes, a
+		// request is rejected, the reject no larger than the request.
+		if t.info != nil && !pc.c.Backlogged() {
 			if piece, ok := peer.MetadataPiece(t.infoBytes, mm.Piece); ok {
 				reply = &peer.MetadataMessage{Type: peer.MetadataData, Piece: mm.Piece, TotalSize: len(t.infoBytes), Data: piece}
 			}

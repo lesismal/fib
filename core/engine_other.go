@@ -116,7 +116,7 @@ func newEngine(config Config, bindings []Binding) (*Engine, error) {
 		return nil, err
 	}
 	pool, releasePool := acquireTaskPool(config)
-	e := &Engine{accepted: acceptedConns{max: int64(config.MaxConns)}, name: engineName(config), logStatus: config.LogStatus, logSettings: config.LogSettings, acceptPlacement: config.AcceptPlacement, listeners: listeners, handler: handler, taskPool: pool, releaseTaskPool: releasePool, configCustom: custom,
+	e := &Engine{accepted: acceptedConns{max: int64(config.MaxConns), maxUDPPeers: maxUDPPeers(config.MaxUDPPeers)}, name: engineName(config), logStatus: config.LogStatus, logSettings: config.LogSettings, acceptPlacement: config.AcceptPlacement, listeners: listeners, handler: handler, taskPool: pool, releaseTaskPool: releasePool, configCustom: custom,
 		connections: make(map[*Connection]struct{}), stopped: make(chan struct{}), serveErr: make(chan error, 1),
 		udpListeners: udpListeners, udpIdleTimeout: udpIdleTimeout(config.UDPIdleTimeout)}
 	e.readBufferSize = config.ReadBufferSize
@@ -185,8 +185,8 @@ func (e *Engine) submit(c *Connection) bool {
 // there is no read interest for the server to pause and the counters stay at
 // zero. The method exists so that code written against either backend compiles
 // and runs on both.
-// OpenConns and ConnsRefused count against Config.MaxConns, as on the other
-// backends.
+// OpenConns and ConnsRefused count against Config.MaxConns, and
+// UDPPeersRefused against Config.MaxUDPPeers, as on the other backends.
 type Stats struct {
 	ReadsPausedByWatermark uint64
 	ReadsPausedByBudget    uint64
@@ -194,6 +194,7 @@ type Stats struct {
 	PendingBytes           int64
 	OpenConns              int64
 	ConnsRefused           uint64
+	UDPPeersRefused        uint64
 	HandQueued             int64
 	HandMaxQueued          int64
 	HandRejected           uint64
@@ -203,16 +204,23 @@ type Stats struct {
 func (e *Engine) Stats() Stats {
 	return Stats{
 		OpenConns: e.accepted.open.Load(), ConnsRefused: e.accepted.refused.Load(),
-		HandRejected: e.handRejected.Load(),
+		UDPPeersRefused: e.accepted.udpRefused.Load(),
+		HandRejected:    e.handRejected.Load(),
 	}
 }
 
 // acceptedConns counts the connections an engine's bindings accepted and
-// have not closed, against Config.MaxConns.
+// have not closed, against Config.MaxConns, and holds the cap its UDP sockets
+// put on their peers, Config.MaxUDPPeers.
 type acceptedConns struct {
 	max     int64
 	open    atomic.Int64
 	refused atomic.Uint64
+	// maxUDPPeers is Config.MaxUDPPeers as maxUDPPeers reads it, the cap on
+	// each UDP socket's open peers, and udpRefused counts the datagrams from
+	// new addresses dropped at it; see admitsUDPPeer.
+	maxUDPPeers int
+	udpRefused  atomic.Uint64
 }
 
 // take counts a connection just accepted, or reports false, and counts it
@@ -782,6 +790,12 @@ type Config struct {
 	// UDPIdleTimeout closes a silent UDP peer's connection. Zero means
 	// DefaultUDPIdleTimeout and a negative value keeps peers until closed.
 	UDPIdleTimeout time.Duration
+	// MaxUDPPeers caps the peers each UDP socket keeps open at once, as on
+	// the other backends: a datagram from a new address while the socket has
+	// this many is dropped, opening no connection, and counted in
+	// Stats.UDPPeersRefused. Engine.OpenUDPPeer is not refused. Zero means
+	// DefaultMaxUDPPeers and a negative value sets no cap.
+	MaxUDPPeers int
 	// MaxConns caps the connections the engine's bindings have accepted and
 	// not yet closed, as on the other backends: one accepted past it is
 	// closed at once and counted in Stats.ConnsRefused. Zero or less means
@@ -1553,7 +1567,7 @@ func (e *Engine) serveUDP(l *udpListener) error {
 			// A failed receive loses only its own datagram.
 			continue
 		}
-		if c := e.udpPeer(l, addr, l.filter); c != nil {
+		if c := e.udpPeer(l, addr, true); c != nil {
 			c.udpActive.Store(time.Now().UnixNano())
 			c.enqueueData(buf[:n])
 		}
@@ -1561,17 +1575,26 @@ func (e *Engine) serveUDP(l *udpListener) error {
 }
 
 // udpPeer returns the connection for the peer at addr, opening one if it has
-// none, unless the engine is stopping or draining, or filter, which is nil
-// for none, refuses the new peer.
-func (e *Engine) udpPeer(l *udpListener, addr netip.AddrPort, filter func(netip.AddrPort) bool) *Connection {
+// none, unless the engine is stopping or draining. A new peer a datagram
+// brings, admit, is also refused once the socket has Config.MaxUDPPeers
+// open, or when the binding's Filter refuses it; one OpenUDPPeer asks for is
+// not. Only the socket's reader opens peers for datagrams, so no other one
+// can take the place the count it checks leaves.
+func (e *Engine) udpPeer(l *udpListener, addr netip.AddrPort, admit bool) *Connection {
 	l.mu.Lock()
 	c := l.peers[addr]
+	open := len(l.peers)
 	l.mu.Unlock()
 	if c != nil {
 		return c
 	}
-	if filter != nil && refuses(filter, addr) {
-		return nil
+	if admit {
+		if !e.accepted.admitsUDPPeer(open) {
+			return nil
+		}
+		if l.filter != nil && refuses(l.filter, addr) {
+			return nil
+		}
 	}
 	c = &Connection{engine: e, handler: l.handler, conn: &udpPeerConn{l: l, addr: addr}, udp: true,
 		bindingID: int32(l.binding + 1)}
