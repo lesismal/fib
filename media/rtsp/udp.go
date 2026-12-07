@@ -102,19 +102,24 @@ func (s *Server) udpInfo() *serverUDP {
 	return s.udp
 }
 
-func (s *Server) addRoute(addr netip.AddrPort, r *udpRoute) {
+// addRoutes routes the datagrams from st's client addresses, and with
+// hasSSRC those of ssrc, to sess. It reports false, adding nothing, when
+// u is no longer the server's bindings: CloseUDP removed them.
+func (s *Server) addRoutes(u *serverUDP, sc *ServerConn, sess *session, st *stream, ssrc uint32, hasSSRC bool) bool {
 	s.mu.Lock()
-	s.routes[unmapAddr(addr)] = r
-	s.mu.Unlock()
-}
-
-func (s *Server) addSSRCRoute(ssrc uint32, r *udpRoute) {
-	s.mu.Lock()
-	if s.ssrcRoutes == nil {
-		s.ssrcRoutes = make(map[uint32]*udpRoute)
+	defer s.mu.Unlock()
+	if u == nil || s.udp != u {
+		return false
 	}
-	s.ssrcRoutes[ssrc] = r
-	s.mu.Unlock()
+	s.routes[unmapAddr(st.clientRTP)] = &udpRoute{sc: sc, sess: sess, st: st}
+	s.routes[unmapAddr(st.clientRTCP)] = &udpRoute{sc: sc, sess: sess, st: st, rtcp: true}
+	if hasSSRC {
+		if s.ssrcRoutes == nil {
+			s.ssrcRoutes = make(map[uint32]*udpRoute)
+		}
+		s.ssrcRoutes[ssrc] = &udpRoute{sc: sc, sess: sess, st: st}
+	}
+	return true
 }
 
 // removeRoutes removes the routes of a session.

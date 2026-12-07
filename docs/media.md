@@ -68,7 +68,7 @@ and what lets one session run its core under one mutex.
 
 | Glue | Runs on |
 | --- | --- |
-| `rtmp.Server`, `rtsp.Server` | a `fib.Handler` on a TCP binding; RTSP's UDP pair added with `Engine.AddBinding` by `ListenUDP` |
+| `rtmp.Server`, `rtsp.Server` | a `fib.Handler` on a TCP binding; RTSP's UDP pair added with `Engine.AddBinding` by `ListenUDP`, and removed by `CloseUDP`, which ends the sessions over UDP |
 | `srt.Server` | a `fib.Handler` on a UDP binding, where each peer address is a fib connection; one mutex and one timer per session, the datagrams of each call sent in one `SendDatagrams` batch |
 | `httpflv.Handler`, `hls.Handler`, `rtc.Server` | fib/http handlers, on any of HTTP/1.1, HTTP/2 or HTTP/3 |
 | `rtmp.Publish`/`Play`, `rtsp.Client` | dial through the engine (`DialWithHandler`), callback-driven |

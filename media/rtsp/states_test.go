@@ -299,7 +299,9 @@ func TestServerStateEdges(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.OnOpen(pc)
-	srv.addRoute(peer, &udpRoute{sc: &ServerConn{closed: true}})
+	srv.mu.Lock()
+	srv.routes[peer] = &udpRoute{sc: &ServerConn{closed: true}}
+	srv.mu.Unlock()
 	(&udpHandler{s: srv}).OnData(pc, rtpBytes(t, 1, 1, true, idrNAL))
 
 	// An ANNOUNCE with a Content-Base, and a UDP SETUP whose RTP port is

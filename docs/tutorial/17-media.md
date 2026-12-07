@@ -174,6 +174,9 @@ if err := rtspServer.ListenUDP(engine); err != nil {
 }
 ```
 
+`rtspServer.CloseUDP()` removes the UDP pair again, ending the sessions over UDP, after which
+`ListenUDP` may bind it anew, on the same ports.
+
 Publish with `ffmpeg -re -i in.mp4 -c copy -f rtsp -rtsp_transport tcp
 rtsp://127.0.0.1:8554/live/s` and play with `ffplay rtsp://127.0.0.1:8554/live/s` (add
 `-rtsp_transport udp` for UDP). `ServerConfig.Password` with `AuthMethods` turns on Digest

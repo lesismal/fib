@@ -125,7 +125,8 @@ type ServerConfig struct {
 
 // Server is a fib.Handler that serves RTSP 1.0 (RFC 2326) clients, playing
 // and recording through the hub; see the package documentation. Bind it to
-// a TCP address of an engine, and call ListenUDP to serve RTP over UDP too.
+// a TCP address of an engine, and call ListenUDP to serve RTP over UDP too,
+// and CloseUDP to stop.
 type Server struct {
 	config ServerConfig
 	auth   *authServer
@@ -194,12 +195,12 @@ type serverUDP struct {
 // RTP/AVP over UDP: the server sends a player's RTP from its RTP port and
 // takes a recorder's there, and its RTCP likewise, telling each session
 // apart by the client's address. It may be called before Run or while the
-// engine runs, once.
+// engine runs, and again only after CloseUDP.
 func (s *Server) ListenUDP(engine *fib.Engine) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.udp != nil {
-		return errors.New("rtsp: ListenUDP called twice")
+		return errors.New("rtsp: ListenUDP called twice without CloseUDP")
 	}
 	u := &serverUDP{engine: engine}
 	var err error
@@ -223,6 +224,47 @@ func (s *Server) UDPPorts() (rtp, rtcp int) {
 		return 0, 0
 	}
 	return s.udp.rtpPort, s.udp.rtcpPort
+}
+
+// CloseUDP undoes ListenUDP: it removes the server's RTP and RTCP bindings
+// from their engine, closing their sockets and the UDP peers sessions sent
+// from, and forgets the routes of the sessions set up over UDP. Those
+// sessions end, and their RTSP connections are closed, as Shutdown closes
+// them: a player reconnects, and its SETUP then gets RTP over TCP, or 461
+// Unsupported Transport for UDP alone, until ListenUDP is called again,
+// which it may be once CloseUDP returns. The server's TCP binding and its
+// sessions over TCP are left alone. CloseUDP without ListenUDP, or a second
+// time, does nothing and returns nil; otherwise it returns what removing
+// the bindings returned, such as an error for an engine that has stopped,
+// whose bindings are gone already.
+func (s *Server) CloseUDP() error {
+	s.mu.Lock()
+	u := s.udp
+	if u == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.udp = nil
+	ending := make(map[*ServerConn]*session)
+	for _, r := range s.routes {
+		ending[r.sc] = r.sess
+	}
+	for _, r := range s.ssrcRoutes {
+		ending[r.sc] = r.sess
+	}
+	clear(s.routes)
+	clear(s.ssrcRoutes)
+	s.mu.Unlock()
+	err := errors.Join(u.engine.RemoveBinding(u.rtp), u.engine.RemoveBinding(u.rtcp))
+	for sc, sess := range ending {
+		sc.mu.Lock()
+		if !sc.closed && sc.sess == sess {
+			sc.closeLocked()
+			_ = sc.c.Close()
+		}
+		sc.mu.Unlock()
+	}
+	return err
 }
 
 func bindingPort(e *fib.Engine, i int) int {

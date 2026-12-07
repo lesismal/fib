@@ -71,6 +71,8 @@ type stream struct {
 	// The UDP addresses of the client, and what sends to them.
 	clientRTP, clientRTCP netip.AddrPort
 	rtpOut, rtcpOut       *udpSender
+	// udp is the server's bindings rtpOut and rtcpOut send from.
+	udp *serverUDP
 
 	// pk sends a played stream; ts is its first RTP timestamp, and
 	// srSent says a sender report has gone, which a receiver needs to
@@ -133,6 +135,10 @@ func (s *session) prepare(st *stream, t Transport) (Transport, bool) {
 		return reply, ch <= 254
 	}
 	udp := s.sc.s.udpInfo()
+	if udp == nil {
+		// CloseUDP ran since pickTransport.
+		return reply, false
+	}
 	ip := s.sc.c.RemoteAddrPort().Addr().Unmap()
 	// pickTransport took only a client_port with an RTCP port.
 	rtcp := rtcpPort(t.ClientPort)
@@ -141,6 +147,7 @@ func (s *session) prepare(st *stream, t Transport) (Transport, bool) {
 	limit := int(s.sc.s.config.MaxQueuedBytes)
 	st.rtpOut = newUDPSender(udp.engine, udp.rtp, st.clientRTP, limit)
 	st.rtcpOut = newUDPSender(udp.engine, udp.rtcp, st.clientRTCP, 64<<10)
+	st.udp = udp
 	reply.ClientPort = [2]int{t.ClientPort[0], rtcp}
 	reply.ServerPort = [2]int{udp.rtpPort, udp.rtcpPort}
 	return reply, true
@@ -183,8 +190,10 @@ func (s *session) setupPlay(req *Request, transports []Transport, track int) *Re
 		return &Response{StatusCode: StatusUnsupportedTransport}
 	}
 	reply.SSRC, reply.HasSSRC = pk.SSRC(), true
+	if !s.addRoutes(st, Transport{}) {
+		return &Response{StatusCode: StatusUnsupportedTransport}
+	}
 	s.streams = append(s.streams, st)
-	s.addRoutes(st)
 	return &Response{StatusCode: StatusOK, Header: Header{{"Transport", reply.String()}, {"Session", s.header()}}}
 }
 
@@ -233,20 +242,27 @@ func (s *session) setupRecord(req *Request, transports []Transport) *Response {
 		st.reorder = rtpcodec.NewReorder(s.sc.s.config.ReorderSize, s.sc.s.config.ReorderDelay)
 	}
 	reply.Mode = "record"
-	s.streams = append(s.streams, st)
-	s.addRoutes(st)
-	if t.HasSSRC && !st.tcp {
-		s.sc.s.addSSRCRoute(t.SSRC, &udpRoute{sc: s.sc, sess: s, st: st})
+	if !s.addRoutes(st, t) {
+		return &Response{StatusCode: StatusUnsupportedTransport}
 	}
+	s.streams = append(s.streams, st)
 	return &Response{StatusCode: StatusOK, Header: Header{{"Transport", reply.String()}, {"Session", s.header()}}}
 }
 
-func (s *session) addRoutes(st *stream) {
+// addRoutes routes the datagrams of st, a stream over UDP, to the session:
+// from the client's RTP and RTCP addresses, and from the SSRC t declares.
+// It reports false, closing st's UDP peers, when the bindings st was
+// prepared on are gone, as CloseUDP removed them meanwhile.
+func (s *session) addRoutes(st *stream, t Transport) bool {
 	if st.tcp {
-		return
+		return true
 	}
-	s.sc.s.addRoute(st.clientRTP, &udpRoute{sc: s.sc, sess: s, st: st})
-	s.sc.s.addRoute(st.clientRTCP, &udpRoute{sc: s.sc, sess: s, st: st, rtcp: true})
+	if !s.sc.s.addRoutes(st.udp, s.sc, s, st, t.SSRC, t.HasSSRC) {
+		st.rtpOut.close()
+		st.rtcpOut.close()
+		return false
+	}
+	return true
 }
 
 // names reports whether path, the stream path of a PLAY or RECORD URL

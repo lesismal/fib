@@ -18,6 +18,10 @@
 //	engine, _ := fib.New(fib.DefaultConfig(), fib.Binding{Addr: ":8554", Handler: srv})
 //	_ = srv.ListenUDP(engine) // RTP/AVP over UDP too, on :8000 and :8001
 //
+// CloseUDP removes those UDP bindings again, ending the sessions over UDP,
+// and ListenUDP may then bind them anew, as a reload that restarts the
+// server on a shared engine does.
+//
 // rtsp://host:8554/live/cam plays or records the hub stream "live/cam".
 // The server answers OPTIONS, DESCRIBE (the SDP of the stream's tracks),
 // SETUP, PLAY (with Range and RTP-Info), PAUSE, TEARDOWN, GET_PARAMETER and

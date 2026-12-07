@@ -169,6 +169,9 @@ if err := rtspServer.ListenUDP(engine); err != nil {
 }
 ```
 
+`rtspServer.CloseUDP()` 再移除这对 UDP 端口，并结束走 UDP 的会话；之后可以再次调用
+`ListenUDP`，在同样的端口上重新绑定。
+
 用 `ffmpeg -re -i in.mp4 -c copy -f rtsp -rtsp_transport tcp
 rtsp://127.0.0.1:8554/live/s` 推流，用 `ffplay rtsp://127.0.0.1:8554/live/s` 播放（UDP 则加上
 `-rtsp_transport udp`）。`ServerConfig.Password` 配合 `AuthMethods` 开启

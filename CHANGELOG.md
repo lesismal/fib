@@ -130,6 +130,17 @@ in QUIC takes a second Initial packet. To keep the old groups, set `CurvePrefere
   Gemini, per project or per user; `check` reports blocking calls, buffered bodies, kept callback
   bytes and unpaired `Retain`s in fib handlers.
 
+### Added: `rtsp.Server.CloseUDP`
+
+Decision record: `.wd2law/decisions/D003-rtsp-server-closeudp-removes-the-server.md`.
+
+- `media/rtsp`: `Server.CloseUDP` undoes `ListenUDP`. It removes the RTP and RTCP bindings from
+  the engine, closing their sockets, forgets the routes of the sessions set up over UDP and ends
+  those sessions, closing their RTSP connections; sessions over TCP go on. `ListenUDP` may be
+  called again afterwards, on the same ports, so a server restarted on a shared engine (fit's
+  streaming role on a reload, request A61) no longer leaves two sockets bound. A SETUP that
+  `CloseUDP` overtakes is answered 461 Unsupported Transport.
+
 ### Changed: ModeAdaptive queues hold a task of every connection, and a full shard spills
 
 Decision record: `.wd2law/decisions/D002-modeadaptive-pools-spill-to-other-shards.md`.

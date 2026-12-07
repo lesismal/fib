@@ -59,7 +59,7 @@ fuzz，一个会话也可以在一把锁下驱动它的核心。
 
 | 胶水层 | 运行在 |
 | --- | --- |
-| `rtmp.Server`、`rtsp.Server` | TCP binding 上的 `fib.Handler`；RTSP 的 UDP 端口对由 `ListenUDP` 用 `Engine.AddBinding` 添加 |
+| `rtmp.Server`、`rtsp.Server` | TCP binding 上的 `fib.Handler`；RTSP 的 UDP 端口对由 `ListenUDP` 用 `Engine.AddBinding` 添加，由 `CloseUDP` 移除，同时结束走 UDP 的会话 |
 | `srt.Server` | UDP binding 上的 `fib.Handler`，每个对端地址是一个 fib 连接；每个会话一把锁、一个定时器，每次调用产生的数据报用一次 `SendDatagrams` 批量发出 |
 | `httpflv.Handler`、`hls.Handler`、`rtc.Server` | fib/http handler，HTTP/1.1、HTTP/2、HTTP/3 均可 |
 | `rtmp.Publish`/`Play`、`rtsp.Client` | 经 engine 拨号（`DialWithHandler`），回调驱动 |
