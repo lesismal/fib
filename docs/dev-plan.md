@@ -73,3 +73,6 @@ From the table, for benchmark tasks:
 - Benchmarked only in part: UDP batching and GSO, the HTTP/2 client, the HLS muxer.
 - Benchmarked but not (fully) optimized: TLS handshakes, permessage-deflate, arpc, SCTP, SRTP,
   bencode.
+- TLS 1.3 post-quantum: sizing fib's handshake buffers for the hybrid shares, handshakes per
+  second under load with HttpArena's TLS profiles, and QUIC and TCP handshakes with ML-DSA
+  certificate chains (see the row above and the roadmap's section 4).

@@ -65,3 +65,4 @@
 - 完全没有基准：KCP、STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
 - 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器。
 - 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode。
+- TLS 1.3 后量子：按混合组 share 的大小预先分配 fib 的握手缓冲区，用 HttpArena 的 TLS 场景测高负载下每秒握手数，以及 QUIC 和 TCP 上带 ML-DSA 证书链的握手（见上表那一行和 roadmap 第 4 节）。

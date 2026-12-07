@@ -64,6 +64,12 @@
 | BitTorrent 客户端：持久化 DHT 节点状态、快速续传文件 | 计划中 | `dht.Node.State` 与 `AddNodes` 能保存和恢复路由表，但客户端还没把它们存下来，每次启动都要从 router bootstrap；没有续传文件，每个加入的 torrent 都要做哈希校验，即把数据完整读一遍 | 各 S | 需要快速重启，或做种的 torrent 很多 |
 | BitTorrent 客户端：IPv6 的本地服务发现 | 有意不做 | fib 没有组播 binding，LSD 用标准库的 IPv4 `net.ListenMulticastUDP`；IPv6 LSD（ff15::efc0:988f）需要另一个 socket，实际部署也少 | S | 纯 IPv6 的局域网 |
 | WebSocket 广播的发送队列 | 已缓解 | 默认无上限（只有 `MaxWriteQueueBytes`／`SetWriteQueueLimit` 可开）；对端长期不读要靠应用层心跳断开 | — | 见 `guide.zh-CN.md` 的广播一节 |
+| TLS 1.3 后量子：按混合组 share 的大小预先分配握手缓冲区 | 计划中 | ML-KEM 混合组让每次客户端握手多分配约 46 KiB。其中 21.5 KiB 在 crypto/mlkem 里；约 24 KiB 是 fib 自己的握手缓冲区（`serverHS.flight`、`clientHS.certificate`、`builder.raw`、`appendRecord` 等），share 大了 1.2 KB，这些缓冲区因此跨到更大的尺寸档或要重新分配，可以预先按大小分配。测量结果见 `docs/dev-plan.zh-CN.md` | S–M | 压测任务做 TLS 握手时（热路径：改前改后都要测） |
+| TLS 1.3 后量子：高负载下和线路上的测量 | 计划中 | `BenchmarkPQ*` 的数字来自两端在同一进程里的测试。还没测：用 HttpArena 的 TLS 场景测高负载下每秒握手数；QUIC 配 ML-DSA 证书的握手，从 ML-DSA-44 起服务端第一轮数据就超过两个 Initial 包（约 2.4 KB）的 3 倍反放大上限（约 7.2 KB），应会多一个往返；TCP 上带 ML-DSA 中间证书的证书链，从 ML-DSA-65 起超过 10 个报文段的初始拥塞窗口。这两个往返都是推算，没实测 | M | 在压测机上做压测任务时；推荐 QUIC 用 ML-DSA 证书之前 |
+| SLH-DSA 证书（FIPS 205） | 有意不做 | 目前没有浏览器、CA 或 TLS 实现在 TLS 里协商 SLH-DSA；它的签名有 7.8–49 KB，服务端第一轮数据比 ML-DSA 还大；Go 标准库也没有实现（只有 `crypto/mldsa` 和 `crypto/mlkem`），要做就得加依赖 | M | Go 标准库加入它，或对端开始在 TLS 里协商它 |
+| DTLS（WebRTC）的后量子密钥交换 | 有意不做 | 混合组只为 TLS 1.3 和 DTLS 1.3 定义；fib 的 DTLS 是 1.2，这是 WebRTC 目前的要求（见第 5 节 DTLS 1.3 一行） | L | DTLS 1.3 做完，且浏览器在其中提供混合组 |
+| TLS 1.2 的后量子 | 有意不做 | 没有标准为 TLS 1.2 定义 ML-KEM 组或 ML-DSA 签名，crypto/tls 也都没有；TLS 1.2 握手仍用经典的组和签名 | — | 不重估：后量子走 TLS 1.3 |
+| BitTorrent DHT 条目的后量子签名 | 有意不做 | BEP 44 规定可变条目只用 Ed25519 的密钥和签名；换别的方案需要新的 BEP 并被其它客户端采用 | — | 有 BEP 为 DHT 条目定义后量子签名 |
 
 ## 5. WebRTC
 
