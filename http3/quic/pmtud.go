@@ -166,10 +166,25 @@ func (c *Conn) mtuProbeDue(now time.Time) int {
 	if !c.pathValidated || c.spaces[spaceApp].tx == nil || c.closeWhenDone != nil {
 		return 0
 	}
-	if c.cc.bytesInFlight+uint64(m.probe) > c.cc.cwnd || !c.paceAllows(now) {
+	if c.cc.bytesInFlight+uint64(m.probe) > c.cc.cwnd {
+		// An acknowledgement makes room, and every one sends a round.
+		return 0
+	}
+	if !c.paceAllows(now) {
+		// Nothing but the timer comes back for a probe pacing holds, on a
+		// connection that has nothing else to send (see mtuProbeWaiting).
+		c.paced = true
 		return 0
 	}
 	return m.probe
+}
+
+// mtuProbeWaiting reports whether a probe is due and not yet sent, which a
+// round that pacing stopped has the timer send once pacing allows it, as it
+// does what sendableLocked finds. Callers hold c.mu.
+func (c *Conn) mtuProbeWaiting(now time.Time) bool {
+	m := &c.mtu
+	return m.on && m.probe > 0 && !m.inFlight && (m.at.IsZero() || !now.Before(m.at))
 }
 
 // mtuProbeTimer is when a probe that waits for its time may go, or zero.

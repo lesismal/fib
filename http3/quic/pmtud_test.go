@@ -438,3 +438,51 @@ func TestMTUDiscoveryAfterRebinding(t *testing.T) {
 	waitDatagramSize(t, p.server, 1300-mtuSearchStep+1, 1300)
 	p.echo(t, string(bytes.Repeat([]byte("after"), 20<<10)))
 }
+
+// A probe that pacing holds back on a connection with nothing else to send
+// has the timer send it once pacing allows: no acknowledgement or write comes
+// to send it otherwise. It used to wait for whatever woke the connection
+// next, which on a quiet one could be nothing, leaving the search where it
+// was.
+func TestMTUProbeHeldByPacingIsSent(t *testing.T) {
+	p := newMTUPair(t, 1350, 0, nil)
+	c := p.client
+	waitDatagramSize(t, c, 1350-mtuSearchStep+1, 1350)
+
+	// The search is over and looks again in mtuRaiseInterval: make it due
+	// now, with the pacing budget spent, so that pacing alone holds it.
+	c.mu.Lock()
+	if !c.rtt.hasSample {
+		c.mu.Unlock()
+		t.Fatal("no round-trip sample: pacing would not hold anything")
+	}
+	if c.sending {
+		c.mu.Unlock()
+		t.Fatal("the client is sending")
+	}
+	now := c.now()
+	c.mtu.at = time.Time{}
+	c.paceBudget, c.paceLast = 0, now.Add(time.Millisecond)
+	c.wantFlush = true
+	c.sendLocked()
+	sendAt, inFlight := c.sendAt, c.mtu.inFlight
+	c.mu.Unlock()
+	if inFlight {
+		t.Fatal("the probe was sent with no pacing budget")
+	}
+	if sendAt.IsZero() {
+		t.Fatal("a probe held by pacing left no timer to send it")
+	}
+
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		c.mu.Lock()
+		sent := c.mtu.inFlight || c.mtu.fails > 0 || !c.mtu.at.IsZero()
+		c.mu.Unlock()
+		if sent {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the probe pacing held was never sent")
+		}
+	}
+}

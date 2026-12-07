@@ -170,7 +170,7 @@ func (c *Conn) sendRoundLocked() {
 		n++
 	}
 	c.flushDeadline, c.ackHold, c.rxPartial = time.Time{}, false, false
-	if c.paced && !c.wantFlush && c.sendableLocked() {
+	if c.paced && !c.wantFlush && (c.sendableLocked() || c.mtuProbeWaiting(now)) {
 		c.sendAt = c.paceNext(now)
 	}
 	if !c.closed {

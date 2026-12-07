@@ -22,6 +22,13 @@
   over HTTP/2 or HTTP/3. An application that sends messages larger than the default sets a larger
   value.
 
+### Fixed: a path MTU probe held by pacing waited for the next packet
+
+- **http3/quic**: a probe that pacing held back on a connection with nothing else to send set no
+  timer to send it once pacing allowed, so discovery stopped where it was until something else
+  woke the connection: an idle connection could stay at 1200-byte datagrams. A round that pacing
+  stops now has the timer send a probe that is due, as it does other data.
+
 ### Security: fixes for defects a remote peer could trigger
 
 - **http3**: a QPACK encoder-stream integer too long for 64 bits was taken as a complete capacity
