@@ -51,8 +51,8 @@
 | Bencode | `bittorrent/bencode` | 是（`BenchmarkMarshalStruct`、`BenchmarkUnmarshalStruct`） | 否 | 没有优化记录 |
 | uTP | `bittorrent/utp` | 否 | 否 | 对比 libutp 的吞吐和每包分配 |
 | SOCKS 中继 | `socks` | 否 | 否 | 中继吞吐和每连接分配 |
-| 发送队列缓冲按待发数据定大小（`queueHeadLocked`、`compactSendsLocked`） | `core` | 否 | 否 | 多流 HTTP/2（HttpArena json-h2c、static-h2）和 HTTP/1 pipelining 的吞吐，对比只用轮次大小的缓冲，以及每次写不动时那次复制的开销；4096 连接下的 RSS，对比 fit 在 json-h2c 上的 6.3G（2026-12-03）；归还的轮次缓冲有多少留在池的储备里 |
-| HTTP/2、HTTP/3 默认 `Date`（`internal/httpdate`、`Config.DisableDefaultDate`、`http3.Config.DisableDefaultDate`） | `http`、`http3`、`internal/httpdate` | 否 | 否 | HttpArena baseline-h3 及 HTTP/2 各项，默认带 `date` 对比 `DisableDefaultDate`（2026-12-04 之前 fib 在 HTTP/2、HTTP/3 上不发；与 akio 同轮 A/B，在客户端受限的 h2load 下该字段约占 baseline-h3 的 3%）；每秒一次的 QPACK 字段行缓存对比每个响应编码一次；HPACK 每秒把新 date 插入已满动态表的开销 |
+| 发送队列缓冲按待发数据定大小（`queueHeadLocked`、`compactSendsLocked`） | `core` | 部分（HttpArena json-h2c、static-h2，2026-12-07，M1-T03） | 否 | 2026-12-07 在 100.64.0.2（Ryzen 7 7800X3D，16 线程）测量（M1-T03）：HttpArena 的 fib 条目，8bd8e33 对比回退 2da86e5 的 8bd8e33（只用轮次大小的缓冲），quiet.sh 下交替 3 轮，沿用 harness 的 CPU 划分（服务端 0-3,8-11），取每轮 3 次中最好一次的中位数：json-h2c 1024c 752,885 -> 728,361 req/s（-3.3%），4096c 703,932 -> 671,280（-4.6%），定大小的每一轮都低于不定大小的每一轮；容器内存（docker stats）1024c 1.1 -> 0.82 GiB，4096c 3.9 -> 2.4 GiB（-38%）；static-h2 256c/1024c -0.0%/-0.1%，在波动（0.9%）之内。即定大小用 json-h2c 3-5% 的吞吐换来了它的内存，原因可能是每次写不动时的那次复制（未做 profile）。待测：json-h2c 4096c 下有无压缩的 CPU profile，找出这 3-5% 花在哪；HTTP/1 pipelining；归还的轮次缓冲有多少留在池的储备里。待优化：在不丢掉省下的内存的前提下拿回 json-h2c 的吞吐 |
+| HTTP/2、HTTP/3 默认 `Date`（`internal/httpdate`、`Config.DisableDefaultDate`、`http3.Config.DisableDefaultDate`） | `http`、`http3`、`internal/httpdate` | 部分（HttpArena json-h2c、static-h2、baseline-h3，2026-12-07，M1-T03） | 否 | 2026-12-07 在 100.64.0.2 测量（M1-T03）：HttpArena 的 fib 条目，8bd8e33 默认带 `date`，对比同一构建在 `http.Config` 和 `http3.Config` 上都设 `DisableDefaultDate`，quiet.sh 下交替 3 轮，取每轮 3 次中最好一次的中位数，默认对比关闭：json-h2c 1024c -0.7%，4096c -0.6%；static-h2 256c -0.6%，1024c -0.9%（除 json-h2c 1024c 外，带该字段的每一轮都低于不带的每一轮，波动不到 1%）；baseline-h3 1,986,739 -> 1,921,864 req/s（-3.3%；各轮 1.92M/1.77M/1.96M 对比 1.97M/2.00M/1.99M），服务端只用了 8 个 CPU 中的约 5 个，瓶颈在 h2load-h3 客户端（由其 docker 镜像运行，绑在 8-15），这部分开销很可能在客户端，与 akio 同轮 A/B 得到的 3% 一致。待测：每秒一次的 QPACK 字段行缓存对比每个响应编码一次；HPACK 每秒把新 date 插入已满动态表的开销；用不成瓶颈的客户端测 baseline-h3 |
 | 读缓冲起始大小（`Config.ReadBufferStartSize`、`readShrinkRounds`） | `core` | 否 | 否 | 增长与收缩统计的每轮开销（2026-12-02 起，什么也没读到的一轮不再计为小轮），以及高并发下每个空闲连接的内存，对比固定的 `ReadBufferSize` |
 | 转发节流（`Relay`、`HoldReadsFor`） | `core` | 部分（2026-11-29，在基准测试主机上通过 fit 的 L4 和 WebSocket 代理测量，见 fit 的 `bench/results/relay-2026-11-29.md`） | 否 | fib 自己的基准：目标低于和超过水位时每次读的 `Forward` 开销，对比手写的配对；splice 转发（`RelayConfig.Splice`）对比用户态转发 |
 | 2026-12-07 安全修复中落在热路径上的部分：UDP 对端上限（`Config.MaxUDPPeers`）、bittorrent 对端写队列上限与积压检查（`peer.Config.MaxWriteQueueBytes`、`Conn.Backlogged`）、TLS 1.3 接管时的密钥校验（`sealedCount13`）、AMF 元素预算 | `core`、`bittorrent/peer`、`tls`、`media/amf` | 否 | 否 | UDP socket 达到对端上限、被新地址洪泛时每个数据报的开销，与修改前对比；bittorrent 对端经 TCP 和 uTP 上传的吞吐与分配，以及发送大量扩展消息的连接上 `NotifyOutput` 的开销；经 `Handler.Blocking` 的 TLS 1.3 每秒握手数与分配（crypto/tls 接管现在要推导握手密钥并打开每条受保护的握手记录）；`amf.Decode` 解 RTMP connect 命令和 `onMetaData` 标签（预期不变） |
@@ -65,6 +65,7 @@
 根据上表，留给压测任务的：
 
 - 完全没有基准：KCP、STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
-- 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器。
+- 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器、发送队列缓冲定大小和默认 `Date`
+  （只有 HttpArena，2026-12-07）。
 - 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode。
 - TLS 1.3 后量子：按混合组 share 的大小预先分配 fib 的握手缓冲区，用 HttpArena 的 TLS 场景测高负载下每秒握手数，以及 QUIC 和 TCP 上带 ML-DSA 证书链的握手（见上表那一行和 roadmap 第 4 节）。
