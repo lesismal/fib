@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-07T22:21:09+08:00"
+created_at: "2026-12-07T22:26:06+08:00"
 created_by: lesismal
 actor: agent:claude-code
 branch: main
-commit: 695ec26
-note: 'Design note docs/quic-datagram-endpoint.md (+zh-CN): DATAGRAM (A50) and endpoint package (A54) design, API sketch, costs (~6.5d), risks, task breakdown; roadmap rows link it. No code.'
+commit: 282282c
+note: Intermittent CI failures of this week fixed or explained; 20-green-runs acceptance awaits the batched CI run
 sessions:
     - S20261207-220442
 ---
