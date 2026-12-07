@@ -98,13 +98,6 @@ type Binding struct {
 	Filter func(peer netip.AddrPort) bool
 }
 
-// refuses reports whether filter, a Binding.Filter, refuses peer. Callers
-// check that filter is not nil first, so a binding without one pays only
-// that check.
-func refuses(filter func(netip.AddrPort) bool, peer netip.AddrPort) bool {
-	return !filter(netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port()))
-}
-
 // errNoBinding is what BindingAddrs reports for an index that names none of
 // the engine's bindings.
 var errNoBinding = errors.New("fib: engine has no such binding")

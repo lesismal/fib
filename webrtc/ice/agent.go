@@ -20,6 +20,9 @@ var (
 	ErrCredentials  = errors.New("ice: ufrag or password is malformed")
 	ErrNotBinding   = errors.New("ice: not a STUN Binding message")
 	ErrLiteRelaying = errors.New("ice: a lite agent has only host candidates")
+	// ErrTooManyCandidates is what AddRemoteCandidate returns once the
+	// agent holds Config.MaxRemoteCandidates remote candidates.
+	ErrTooManyCandidates = errors.New("ice: too many remote candidates")
 )
 
 // State is the agent's connectivity as RTCIceConnectionState reports it.
@@ -138,6 +141,17 @@ type Config struct {
 	FailedTimeout time.Duration
 	// MaxPairs bounds the checklist (RFC 8445 section 6.1.2.5). Default 100.
 	MaxPairs int
+	// MaxRemoteCandidates bounds the remote candidates the agent holds,
+	// those the peer signaled and the peer-reflexive ones its checks
+	// reveal, so a peer that knows the password cannot grow the agent
+	// without limit by checking from ever new ports. At the limit a new
+	// candidate takes the place of a peer-reflexive one left without a
+	// pair (MaxPairs pruned its pairs); when there is none, a signaled
+	// candidate is refused with ErrTooManyCandidates, and a check from a
+	// new address is answered but its address is not learned: no
+	// candidate and no pair come of it, while the pairs already known,
+	// the selected one among them, keep working. Default 2*MaxPairs.
+	MaxRemoteCandidates int
 	// Software, if set, is sent as SOFTWARE in requests.
 	Software string
 	// Rand is where tie-breakers, transaction IDs and credentials come
@@ -164,6 +178,9 @@ func (c *Config) setDefaults() {
 	}
 	if c.MaxPairs <= 0 {
 		c.MaxPairs = 100
+	}
+	if c.MaxRemoteCandidates <= 0 {
+		c.MaxRemoteCandidates = 2 * c.MaxPairs
 	}
 	if c.Rand == nil {
 		c.Rand = rand.Reader
@@ -248,6 +265,8 @@ type Agent struct {
 
 	locals      []*Candidate
 	remotes     []*Candidate
+	remoteIndex map[netip.AddrPort]*Candidate
+	paired      map[*Candidate]struct{} // scratch for roomForRemote
 	remoteEnded bool
 	prflxCount  int
 
@@ -282,6 +301,7 @@ func NewAgent(config Config) (*Agent, error) {
 		cfg:         config,
 		controlling: config.Controlling && !config.Lite,
 		pairIndex:   make(map[pairKey]*pair),
+		remoteIndex: make(map[netip.AddrPort]*Candidate),
 		txs:         make(map[[stun.TransactionIDSize]byte]*pending),
 	}
 	if err := a.setLocalCredentials(config.Ufrag, config.Pwd); err != nil {
@@ -609,10 +629,7 @@ func (a *Agent) AddRemoteCandidate(c Candidate, now time.Time) error {
 	c.Address = c.Address.Unmap()
 	c.LocalID = 0
 	addr := c.AddrPort()
-	for _, r := range a.remotes {
-		if r.AddrPort() != addr {
-			continue
-		}
+	if r := a.remoteIndex[addr]; r != nil {
 		if r.Type == PeerReflexive && c.Type != PeerReflexive {
 			// The check that revealed the address came before its
 			// signaling: the candidate takes the signaled identity, and
@@ -627,8 +644,11 @@ func (a *Agent) AddRemoteCandidate(c Candidate, now time.Time) error {
 		}
 		return nil
 	}
+	if !a.roomForRemote() {
+		return ErrTooManyCandidates
+	}
 	rc := &c
-	a.remotes = append(a.remotes, rc)
+	a.addRemote(rc)
 	before := len(a.pairIndex)
 	for _, l := range a.locals {
 		if l.Type == Host || l.Type == Relay {
@@ -690,6 +710,7 @@ func (a *Agent) resetChecks() {
 		a.consentPaused = true
 	}
 	a.remotes = nil
+	clear(a.remoteIndex)
 	a.pairs = nil
 	clear(a.pairIndex)
 	a.triggered = nil

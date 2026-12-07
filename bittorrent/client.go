@@ -1032,6 +1032,7 @@ func (t *Torrent) tick(now time.Time, dt time.Duration) {
 			delete(t.early, c)
 		}
 	}
+	t.tickMetadataLocked(now)
 	for _, pc := range t.peers {
 		if len(pc.pending) > 0 && now.Sub(pc.lastBlock) > snubTimeout {
 			// Snubbed: its requests go to others.

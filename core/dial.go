@@ -184,7 +184,7 @@ func (d *dialRequest) fail(err error) {
 		closeDialSocket(d.socket)
 	}
 	if d.done != nil {
-		d.done(nil, d.opError(err))
+		dialDone(d.done, nil, d.opError(err))
 	}
 }
 
@@ -328,9 +328,9 @@ func (e *Engine) completeDial(c *Connection) {
 	if d.timer != nil {
 		d.timer.Stop()
 	}
-	c.handler.OnOpen(c)
+	openConnection(c)
 	if d.done != nil {
-		d.done(c, nil)
+		dialDone(d.done, c, nil)
 	}
 }
 
@@ -345,6 +345,7 @@ func (e *Engine) failDial(c *Connection, err error) {
 	c.mu.Lock()
 	c.closing = true
 	c.closed = true
+	c.flags.set(flagClosing, true)
 	c.mu.Unlock()
 	e.detach(c)
 	d.fail(err)

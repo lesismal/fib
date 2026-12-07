@@ -33,6 +33,12 @@
 // fib.Engine.HandlerPool of the connection's engine, unless
 // Handler.SetTaskPool names another. Once the pool stops taking work, which it
 // does after its engines close, a handler runs where the connection is read.
+// The reader never waits for room in the default pool, nor in another with a
+// TryGo that turns work away (see Handler.SetTaskPool): a request the pool's
+// full queue turns away gets the error response ErrServerBusy, and a Stream
+// an EOF. A connection has at most Handler.MaxConcurrentRequests requests on the
+// pool and Handler.MaxConcurrentStreams Streams the peer opened; past those,
+// a request gets ErrTooManyRequests and a Stream an EOF.
 //
 // # Differences from github.com/lesismal/arpc
 //

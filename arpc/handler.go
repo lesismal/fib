@@ -65,6 +65,8 @@ type Handler struct {
 	asyncResponse     bool
 	streamQueueSize   int
 	maxBodyLen        int
+	maxStreams        int
+	maxRequests       int
 	maxReconnectTimes int
 	reconnectInterval time.Duration
 
@@ -87,19 +89,30 @@ type Handler struct {
 	pool fib.TaskPool
 }
 
+// DefaultMaxConcurrentStreams is Handler.MaxConcurrentStreams unless
+// SetMaxConcurrentStreams sets another.
+const DefaultMaxConcurrentStreams = 100
+
+// DefaultMaxConcurrentRequests is Handler.MaxConcurrentRequests unless
+// SetMaxConcurrentRequests sets another.
+const DefaultMaxConcurrentRequests = 1024
+
 // DefaultHandler is what NewServer and NewClient clone for a Server or Client
 // given no Handler.
 var DefaultHandler = NewHandler()
 
 // NewHandler returns a Handler with the defaults: handlers run on the task
 // pool, a Stream holds 4 messages its handler has not received, a message may
-// be DefaultMaxBodyLen long, and a Client reconnects once a second for as long
-// as it takes.
+// be DefaultMaxBodyLen long, a connection may have DefaultMaxConcurrentStreams
+// Streams the peer opened and DefaultMaxConcurrentRequests requests on the
+// task pool, and a Client reconnects once a second for as long as it takes.
 func NewHandler() *Handler {
 	return &Handler{
 		asyncResponse:     true,
 		streamQueueSize:   4,
 		maxBodyLen:        DefaultMaxBodyLen,
+		maxStreams:        DefaultMaxConcurrentStreams,
+		maxRequests:       DefaultMaxConcurrentRequests,
 		reconnectInterval: time.Second,
 	}
 }
@@ -205,8 +218,15 @@ func (h *Handler) TaskPool() fib.TaskPool { return h.pool }
 // also hands the callbacks to that must not run on an event loop: connected,
 // disconnected, and those of asynchronous calls that end without a response.
 // Nil, the default, means fib.Engine.HandlerPool of the connection's engine,
-// the pool fib's HTTP/2 and HTTP/3 handlers run on. A task the pool turns
-// away runs on the goroutine that submitted it.
+// the pool fib's HTTP/2 and HTTP/3 handlers run on. A task a pool that has
+// stopped turns away runs on the goroutine that submitted it.
+//
+// Requests and Streams are handed to the pool by the goroutine that reads
+// their connection, which must not wait for room in the pool's queue: a pool
+// with a TryGo(func()) bool method, as *taskpool.TaskPool has, is given them
+// with it, and one it turns away while it runs is refused, a request with the
+// error response ErrServerBusy and a Stream with an EOF. A pool without TryGo
+// is given them with GoTask, and must not wait in it.
 func (h *Handler) SetTaskPool(pool fib.TaskPool) { h.pool = pool }
 
 // SetAsyncExecutor is SetTaskPool with a function that runs what it is given,
@@ -252,6 +272,52 @@ func (h *Handler) MaxBodyLen() int { return h.maxBodyLen }
 // closed. A message's buffer grows as its body arrives, so a header that
 // announces a long body costs only what the peer actually sends.
 func (h *Handler) SetMaxBodyLen(l int) { h.maxBodyLen = l }
+
+// MaxConcurrentStreams returns how many Streams the peer opened a connection
+// may have open at once.
+func (h *Handler) MaxConcurrentStreams() int {
+	if h.maxStreams <= 0 {
+		return DefaultMaxConcurrentStreams
+	}
+	return h.maxStreams
+}
+
+// SetMaxConcurrentStreams sets how many Streams the peer opened a connection
+// may have open at once, as HTTP/2's SETTINGS_MAX_CONCURRENT_STREAMS does;
+// zero or less restores DefaultMaxConcurrentStreams. A Stream stays open
+// until both its halves are closed. One the peer opens past the limit is
+// refused: the peer's receiving half gets an EOF at once, and its handler
+// does not run. Each open Stream may hold StreamQueueSize messages of up to
+// MaxBodyLen, so the three together bound what one connection's Streams hold.
+func (h *Handler) SetMaxConcurrentStreams(n int) {
+	if n <= 0 {
+		n = DefaultMaxConcurrentStreams
+	}
+	h.maxStreams = n
+}
+
+// MaxConcurrentRequests returns how many requests and notifies of one
+// connection may be on the task pool at once, queued or running.
+func (h *Handler) MaxConcurrentRequests() int {
+	if h.maxRequests <= 0 {
+		return DefaultMaxConcurrentRequests
+	}
+	return h.maxRequests
+}
+
+// SetMaxConcurrentRequests sets how many requests and notifies of one
+// connection may be on the task pool at once, queued or running; zero or less
+// restores DefaultMaxConcurrentRequests. Past it a request gets the error
+// response ErrTooManyRequests and a notify is dropped, so a peer that floods
+// a slow method holds no more than this many of the pool's workers and
+// queue slots. Methods run where the connection is read are not counted:
+// that connection reads nothing more until they return.
+func (h *Handler) SetMaxConcurrentRequests(n int) {
+	if n <= 0 {
+		n = DefaultMaxConcurrentRequests
+	}
+	h.maxRequests = n
+}
 
 // Malloc returns a buffer for a message, from make unless HandleMalloc or
 // EnablePool says otherwise.
@@ -570,10 +636,20 @@ func (h *Handler) onMessage(c *Client, msg *Message) {
 			}
 		}
 		ctx := newContext(c, msg, r.handlers)
-		if r.async {
-			c.runTask(ctx)
-		} else {
+		if !r.async {
 			ctx.run()
+			return
+		}
+		if c.inflight.Add(1) > int64(h.MaxConcurrentRequests()) {
+			c.inflight.Add(-1)
+			ctx.refuse(ErrTooManyRequests)
+			return
+		}
+		ctx.counted = true
+		if !c.submit(ctx, ctx.runFn) {
+			ctx.counted = false
+			c.inflight.Add(-1)
+			ctx.refuse(ErrServerBusy)
 		}
 	case CmdResponse:
 		c.onResponse(msg)

@@ -20,6 +20,25 @@ func appendSeconds(b []byte, d time.Duration) []byte {
 // duration of any segment that came out longer (a keyframe interval longer
 // than the target makes them so); it never goes down while the Muxer lives.
 func (m *Muxer) MediaPlaylist(dst []byte) ([]byte, bool) {
+	return m.mediaPlaylist(dst, "")
+}
+
+// appendQuery appends "?" and query to the URI b ends with, when query is
+// not empty.
+func appendQuery(b []byte, query string) []byte {
+	if query == "" {
+		return b
+	}
+	b = append(b, '?')
+	return append(b, query...)
+}
+
+// mediaPlaylist is MediaPlaylist with query, when not empty, after the
+// URI of every initialization section, segment and part the playlist
+// names, so that a player requesting them sends it again: the Handler
+// carries a playlist request's query, where tokens travel, to the requests
+// it leads to.
+func (m *Muxer) mediaPlaylist(dst []byte, query string) ([]byte, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.segs) == 0 {
@@ -59,21 +78,21 @@ func (m *Muxer) MediaPlaylist(dst []byte) ([]byte, bool) {
 	mapped := -1
 	var keyed *epochKey
 	for i, s := range m.segs[first:] {
-		b = m.appendSegmentHead(b, s, &mapped, &keyed)
+		b = m.appendSegmentHead(b, s, &mapped, &keyed, query)
 		if first+i >= partsFrom {
-			b = m.appendParts(b, s)
+			b = m.appendParts(b, s, query)
 		}
 		b = append(b, "#EXTINF:"...)
 		b = appendSeconds(b, s.dur)
 		b = append(b, ",\n"...)
-		b = m.segName(b, s.msn)
+		b = appendQuery(m.segName(b, s.msn), query)
 		b = append(b, '\n')
 	}
 	f := m.frontier()
 	if ll && f != nil && f.pubParts > 0 {
 		// The open segment's tags go before its first part.
-		b = m.appendSegmentHead(b, f, &mapped, &keyed)
-		b = m.appendParts(b, f)
+		b = m.appendSegmentHead(b, f, &mapped, &keyed, query)
+		b = m.appendParts(b, f, query)
 	}
 	if m.ended {
 		if m.settled() {
@@ -97,11 +116,11 @@ func (m *Muxer) MediaPlaylist(dst []byte) ([]byte, bool) {
 			if f != nil {
 				next.disc, next.init = f.disc, f.init
 			}
-			b = m.appendSegmentHead(b, &next, &mapped, &keyed)
+			b = m.appendSegmentHead(b, &next, &mapped, &keyed, query)
 		}
 		msn, i := m.hinted()
 		b = append(b, "#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\""...)
-		b = m.partName(b, msn, i)
+		b = appendQuery(m.partName(b, msn, i), query)
 		b = append(b, "\"\n"...)
 	}
 	return b, true
@@ -127,7 +146,7 @@ func (m *Muxer) partsFrom(first int) int {
 // EXT-X-MAP when its initialization section is not the one before it, and
 // EXT-X-KEY when its key is not the one before it. Initialization sections
 // stay clear: an EXT-X-MAP after a key has METHOD=NONE before it.
-func (m *Muxer) appendSegmentHead(b []byte, s *segment, mapped *int, keyed **epochKey) []byte {
+func (m *Muxer) appendSegmentHead(b []byte, s *segment, mapped *int, keyed **epochKey, query string) []byte {
 	if s.disc {
 		b = append(b, "#EXT-X-DISCONTINUITY\n"...)
 	}
@@ -137,7 +156,7 @@ func (m *Muxer) appendSegmentHead(b []byte, s *segment, mapped *int, keyed **epo
 			*keyed = nil
 		}
 		b = append(b, "#EXT-X-MAP:URI=\""...)
-		b = m.initName(b, s.init)
+		b = appendQuery(m.initName(b, s.init), query)
 		b = append(b, "\"\n"...)
 		*mapped = s.init
 	}
@@ -154,12 +173,12 @@ func (m *Muxer) appendSegmentHead(b []byte, s *segment, mapped *int, keyed **epo
 	return b
 }
 
-func (m *Muxer) appendParts(b []byte, s *segment) []byte {
+func (m *Muxer) appendParts(b []byte, s *segment, query string) []byte {
 	for i, p := range s.parts[:s.pubParts] {
 		b = append(b, "#EXT-X-PART:DURATION="...)
 		b = appendSeconds(b, p.dur)
 		b = append(b, ",URI=\""...)
-		b = m.partName(b, s.msn, i)
+		b = appendQuery(m.partName(b, s.msn, i), query)
 		b = append(b, '"')
 		if p.independent {
 			b = append(b, ",INDEPENDENT=YES"...)

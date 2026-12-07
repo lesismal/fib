@@ -220,7 +220,7 @@ func (t *Torrent) startCheckLocked() {
 
 func (t *Torrent) check(info *metainfo.Info) {
 	n := info.PieceCount()
-	buf := make([]byte, info.PieceLength)
+	buf := make([]byte, info.MaxPieceSize())
 	var plan []int8
 	if st, _, done := t.useStorage(); st != nil {
 		plan = t.resumePlan(st, info)

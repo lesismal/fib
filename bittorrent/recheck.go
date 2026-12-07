@@ -175,7 +175,7 @@ func (t *Torrent) endRecheck(interrupted bool) {
 // recheck runs a Recheck: each piece's check queued on the disk pool in
 // turn, then its end.
 func (t *Torrent) recheck(info *metainfo.Info) {
-	buf := make([]byte, info.PieceLength)
+	buf := make([]byte, info.MaxPieceSize())
 	done := make(chan bool, 1)
 	interrupted := false
 	for i := range info.PieceCount() {

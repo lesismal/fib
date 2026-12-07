@@ -73,6 +73,9 @@ type Client struct {
 	conn atomic.Pointer[fib.Connection]
 	// enginePool is the HandlerPool of conn's engine.
 	enginePool atomic.Pointer[taskpool.TaskPool]
+	// inflight counts the requests of the peer on the task pool; see
+	// Handler.SetMaxConcurrentRequests.
+	inflight atomic.Int64
 	// chClose is closed when the Client stops.
 	chClose  chan struct{}
 	finished atomic.Bool
@@ -862,13 +865,44 @@ func (c *Client) taskPool() fib.TaskPool {
 	return nil
 }
 
-// runTask runs a handler on the task pool, or here if there is none or it
-// turns the task away.
-func (c *Client) runTask(task taskpool.Task) {
-	if pool := c.taskPool(); pool != nil && pool.GoTask(task) {
-		return
+// tryPool is a task pool that can turn a task away when its queue is full,
+// rather than wait for room, as *taskpool.TaskPool's TryGo does.
+type tryPool interface {
+	TryGo(f func()) bool
+}
+
+// stoppablePool is a task pool that tells whether it has stopped, as
+// *taskpool.TaskPool does.
+type stoppablePool interface {
+	Stopped() bool
+}
+
+// submit runs a handler, task or fn, which is task.RunTask, on the task pool
+// without waiting for room in its queue, since the caller is the goroutine
+// that reads the connection, often a worker of that same pool. It runs it
+// here if there is no pool or the pool has stopped, as the engine closing
+// stops it. It reports false, and runs nothing, when the pool's queue is full.
+// A pool with no TryGo is given the task with GoTask, and must not wait.
+func (c *Client) submit(task taskpool.Task, fn func()) bool {
+	pool := c.taskPool()
+	if pool == nil {
+		fn()
+		return true
 	}
-	task.RunTask()
+	if tp, ok := pool.(tryPool); ok {
+		if tp.TryGo(fn) {
+			return true
+		}
+		if sp, ok := pool.(stoppablePool); ok && sp.Stopped() {
+			fn()
+			return true
+		}
+		return false
+	}
+	if !pool.GoTask(task) {
+		fn()
+	}
+	return true
 }
 
 // goFunc runs a callback on the task pool, or on a goroutine of its own if

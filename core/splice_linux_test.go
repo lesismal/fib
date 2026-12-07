@@ -159,7 +159,7 @@ func (r *spliceRig) state() string {
 	src, dst := r.src, r.dst
 	src.mu.Lock()
 	s := fmt.Sprintf("src flags=%#x paused=%v stalled=%v scheduled=%v pending=%#x deferred=%v",
-		src.flags.bits.Load()&0xffff, src.readPaused, src.readStalled, src.scheduled, src.pendingEvents, src.readDeferred)
+		src.flags.bits.Load()&(attachSeq-1), src.readPaused, src.readStalled, src.scheduled, src.pendingEvents, src.readDeferred)
 	var j *spliceJob
 	if d := src.deadlines; d != nil {
 		j = d.spliceOut

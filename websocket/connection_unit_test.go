@@ -316,6 +316,9 @@ func TestValidateMinimalHandshake(t *testing.T) {
 		{"bad subprotocol", minimalHandshake + "Sec-WebSocket-Protocol: b@d, chat\r\n\r\n", ErrProtocol},
 		{"no upgrade token", strings.Replace(minimalHandshake, "Connection: Upgrade", "Connection: keep-alive", 1) + "\r\n", ErrProtocol},
 		{"short key", strings.Replace(minimalHandshake, "MDEyMzQ1Njc4OWFiY2RlZg==", "MDEy", 1) + "\r\n", ErrProtocol},
+		// A key longer than 24 characters that is valid base64 once made
+		// Decode write past the 16-byte array and panic.
+		{"long key", strings.Replace(minimalHandshake, "MDEyMzQ1Njc4OWFiY2RlZg==", strings.Repeat("A", 36), 1) + "\r\n", ErrProtocol},
 	} {
 		if _, _, _, _, err := h.validateMinimalHandshake([]byte(tc.data)); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
@@ -342,6 +345,14 @@ func TestSelectSubprotocol(t *testing.T) {
 	if _, err := h.validateHandshakeRequest(&stdhttp.Request{Method: stdhttp.MethodPost, ProtoMajor: 1,
 		ProtoMinor: 1}); !errors.Is(err, ErrProtocol) {
 		t.Fatalf("POST: %v", err)
+	}
+	for _, key := range []string{strings.Repeat("A", 36), strings.Repeat("A", 28), "MDEy"} {
+		header := stdhttp.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"},
+			"Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key}}
+		if _, err := h.validateHandshakeRequest(&stdhttp.Request{Method: stdhttp.MethodGet, ProtoMajor: 1,
+			ProtoMinor: 1, Header: header}); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("key of %d characters: %v", len(key), err)
+		}
 	}
 }
 

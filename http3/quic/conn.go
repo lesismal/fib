@@ -2409,7 +2409,7 @@ const minClosingPeriod = time.Second
 // off, at least minClosingPeriod, and no longer than its idle timeout, past
 // which the peer has given up on the connection anyway.
 func (c *Conn) closingPeriod() time.Duration {
-	d := max(3*(c.rtt.pto()<<c.ptoCount), minClosingPeriod)
+	d := max(3*ptoBackoff(c.rtt.pto(), c.ptoCount), minClosingPeriod)
 	if c.idleTimeout > 0 {
 		d = min(d, c.idleTimeout)
 	}

@@ -16,6 +16,17 @@ const (
 	// maxHandshakeSpeedups is how many times a server sends its Initial
 	// data again ahead of its probe timeout (see speedUpHandshakeLocked).
 	maxHandshakeSpeedups = 4
+	// maxRTT is the largest RTT sample, and ack delay, taken: a minute is
+	// far past any real path, and with it the smoothed RTT, its variation
+	// and every deadline worked out from them stay bounded whatever a peer
+	// puts in its acknowledgements.
+	maxRTT = 60 * time.Second
+	// maxPTO is the largest probe timeout before backoff, and
+	// maxPTOBackoff the largest after it: the idle timeout's floor of three
+	// probe timeouts, the closing period and the path validation deadline
+	// stay within minutes.
+	maxPTO        = 2 * maxRTT
+	maxPTOBackoff = 10 * time.Minute
 )
 
 // initialWindow is the initial congestion window, in bytes, of a connection
@@ -171,7 +182,12 @@ func newRTTStats() rttStats {
 	return rttStats{smoothed: initialRTT, rttvar: initialRTT / 2}
 }
 
+// update takes an RTT sample and the ack delay the peer reported for it,
+// both held to [0, maxRTT], so that no value from the peer can push the
+// estimates, or the deadlines worked out from them, out of range.
 func (r *rttStats) update(latest, ackDelay time.Duration) {
+	latest = min(max(latest, 0), maxRTT)
+	ackDelay = min(max(ackDelay, 0), maxRTT)
 	r.latest = latest
 	if !r.hasSample {
 		r.hasSample = true
@@ -182,7 +198,7 @@ func (r *rttStats) update(latest, ackDelay time.Duration) {
 	}
 	r.min = min(r.min, latest)
 	adjusted := latest
-	if latest >= r.min+ackDelay {
+	if latest-r.min >= ackDelay {
 		adjusted = latest - ackDelay
 	}
 	diff := r.smoothed - adjusted
@@ -193,9 +209,22 @@ func (r *rttStats) update(latest, ackDelay time.Duration) {
 	r.smoothed = (7*r.smoothed + adjusted) / 8
 }
 
-// pto is the probe timeout before backoff, without the peer's ack delay.
+// pto is the probe timeout before backoff, without the peer's ack delay,
+// no longer than maxPTO.
 func (r *rttStats) pto() time.Duration {
-	return r.smoothed + max(4*r.rttvar, timerGranularity)
+	return min(r.smoothed+max(4*r.rttvar, timerGranularity), maxPTO)
+}
+
+// ptoBackoff is d doubled n times, as a probe timeout backs off, saturating
+// at maxPTOBackoff rather than overflowing.
+func ptoBackoff(d time.Duration, n int) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	if n >= 63 || d > maxPTOBackoff>>n {
+		return maxPTOBackoff
+	}
+	return d << n
 }
 
 // peerMaxAckDelay is how long the peer may hold back an acknowledgement.
@@ -287,6 +316,8 @@ func (c *Conn) onAckReceived(space int, ranges []pnRange, ackDelay time.Duration
 		if space == spaceInitial {
 			ackDelay = 0
 		} else if c.handshakeConfirmed {
+			// RFC 9002 section 5.3: once the handshake is confirmed, the
+			// ack delay taken is at most the peer's max_ack_delay.
 			ackDelay = min(ackDelay, c.peerMaxAckDelay())
 		}
 		if !c.rtt.hasSample {
@@ -552,7 +583,7 @@ func (c *Conn) ackElicitingInFlight() bool {
 
 // ptoTimeSpace is when the probe timeout fires and for which space.
 func (c *Conn) ptoTimeSpace(now time.Time) (time.Time, int) {
-	duration := c.rtt.pto() << c.ptoCount
+	duration := ptoBackoff(c.rtt.pto(), c.ptoCount)
 	if !c.ackElicitingInFlight() {
 		if c.spaces[spaceHandshake].tx != nil {
 			return now.Add(duration), spaceHandshake
@@ -576,7 +607,7 @@ func (c *Conn) ptoTimeSpace(now time.Time) (time.Time, int) {
 				break
 			}
 			if c.handshakeConfirmed {
-				d += c.peerMaxAckDelay() << c.ptoCount
+				d += ptoBackoff(c.peerMaxAckDelay(), c.ptoCount)
 			}
 		}
 		if pt := s.lastAckElicitingSent.Add(d); t.IsZero() || pt.Before(t) {

@@ -145,9 +145,12 @@ func (s *Server) OnData(c *fib.Connection, b []byte) {
 			sess.handle(c, b)
 			return
 		}
-		// The caller started again from the same address with a new
-		// socket: the old session is gone.
-		sess.Close()
+		// A handshake of another socket from the session's address: the
+		// caller may have started again with a new socket, or someone may
+		// be spoofing its address. The session is kept until a conclusion
+		// carrying the SYN cookie sent to that address is accepted, which
+		// handshake then puts in its place: an induction needs no cookie,
+		// so a single forged datagram must not end a session.
 	}
 	s.handshake(c, remote, b)
 }
@@ -243,6 +246,12 @@ func (s *Server) accept(req *Request) (Config, error) {
 	}
 	s.mu.Lock()
 	n, closed := len(s.sessions), s.closed
+	old := s.sessions[req.Remote]
+	if old != nil {
+		// The session this caller's replaces does not count against
+		// MaxConns.
+		n--
+	}
 	s.mu.Unlock()
 	switch {
 	case closed:
@@ -251,6 +260,13 @@ func (s *Server) accept(req *Request) (Config, error) {
 		return Config{}, RejectOverload
 	case id.Mode == ModeBidirectional && s.cfg.OnSession == nil:
 		return Config{}, RejectBadMode
+	}
+	if old != nil {
+		// The caller started again from the address of a session with a
+		// new socket, and its conclusion carried the SYN cookie sent to
+		// that address: the old socket is gone. Its session ends now, so
+		// that the path it published or played is free for the new one.
+		old.Close()
 	}
 	sess := newSession(req.Remote, s.cfg.MaxSendBacklog)
 	sess.id = id

@@ -959,7 +959,7 @@ func (e *Engine) noteEvent(c *Connection, events uint32) *Connection {
 	c.mu.Unlock()
 	if hangup {
 		if h, ok := handler.(HangupHandler); ok {
-			h.OnHangup(c)
+			hangupConnection(h, c)
 		}
 	}
 	if !submit {
@@ -1124,6 +1124,7 @@ func (e *Engine) closeConnection(c *Connection, closeErr error, callback bool) {
 func (e *Engine) markClosedLocked(c *Connection, closeErr error) {
 	c.closed = true
 	c.closing = true
+	c.flags.set(flagClosing, true)
 	c.wakeOutputWaitLocked()
 	// Record why, so a Read or Write that comes back to the connection is
 	// told what happened rather than only that it is closed, and drop the
@@ -1793,7 +1794,7 @@ func (e *Engine) udpPeerAt(l *udpListener, key netip.AddrPort, zone uint32, admi
 	c.initUDPPeer()
 	c.udp.lastActive.Store(time.Now().UnixNano())
 	l.peers[key] = c
-	c.handler.OnOpen(c)
+	openConnection(c)
 	return c
 }
 

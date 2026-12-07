@@ -5,13 +5,19 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/lesismal/fib"
 	"github.com/lesismal/fib/bufferpool"
 )
 
-// DefaultAcceptBacklog is ServerConfig.AcceptBacklog when zero.
-const DefaultAcceptBacklog = 128
+// Defaults of a ServerConfig.
+const (
+	// DefaultAcceptBacklog is ServerConfig.AcceptBacklog when zero.
+	DefaultAcceptBacklog = 128
+	// DefaultReplaceAfter is ServerConfig.ReplaceAfter when zero.
+	DefaultReplaceAfter = 5 * time.Second
+)
 
 // ServerConfig configures a Server.
 type ServerConfig struct {
@@ -30,6 +36,18 @@ type ServerConfig struct {
 	// past it is dropped, for the peer to send again.
 	// DefaultAcceptBacklog when zero.
 	AcceptBacklog int
+	// ReplaceAfter is how long a session must have gone without a valid
+	// segment from its peer (one of its conversation that its KCP took)
+	// before a new conversation from the same address may replace it.
+	// KCP has no handshake, so without Crypt anyone who can send from
+	// the peer's address could otherwise close a live session with one
+	// datagram; with ReplaceAfter they can only take over one that has
+	// been quiet that long. A client that restarts on the same address
+	// gets its new session once the old one has been quiet that long,
+	// as its KCP retransmits the conversation's first segment, or once
+	// the old one closes on its idle timeout. DefaultReplaceAfter when
+	// zero; when negative, a session is never replaced while it is open.
+	ReplaceAfter time.Duration
 }
 
 // Server serves KCP on fib UDP bindings: a fib.Handler whose peers each
@@ -37,8 +55,11 @@ type ServerConfig struct {
 // datagram from an address without one starts a session when its first
 // segment is the first of a conversation (data with sequence number 0); a
 // peer that starts another conversation that way from the same address
-// replaces its session. It is a net.Listener of its sessions, too, when
-// ServerConfig.OnSession is not set.
+// replaces its session, closed with ErrReplaced, once that session has
+// heard nothing valid for ServerConfig.ReplaceAfter (until then the new
+// conversation's datagrams are dropped, for its KCP to send again). It is
+// a net.Listener of its sessions, too, when ServerConfig.OnSession is not
+// set.
 //
 //	srv, _ := kcp.NewServer(kcp.ServerConfig{})
 //	engine, _ := fib.New(fib.DefaultConfig(),
@@ -74,6 +95,9 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	if cfg.AcceptBacklog <= 0 {
 		cfg.AcceptBacklog = DefaultAcceptBacklog
+	}
+	if cfg.ReplaceAfter == 0 {
+		cfg.ReplaceAfter = DefaultReplaceAfter
 	}
 	return &Server{
 		cfg:      cfg,
@@ -176,6 +200,13 @@ func (s *Server) OnData(c *fib.Connection, b []byte) { s.OnDatagrams(c, [][]byte
 
 // OnDatagrams reads the datagrams of a peer, together.
 func (s *Server) OnDatagrams(c *fib.Connection, dgrams [][]byte) {
+	// The datagrams go back to the pool however this returns, a panic of
+	// a session's OnMessage included.
+	defer func() {
+		for _, d := range dgrams {
+			bufferpool.Put(d)
+		}
+	}()
 	remote := c.RemoteAddrPort()
 	s.mu.Lock()
 	sess := s.sessions[remote]
@@ -191,8 +222,11 @@ func (s *Server) OnDatagrams(c *fib.Connection, dgrams [][]byte) {
 			batch = append(batch, o)
 			continue
 		}
-		if !ok || cmd != cmdPush || sn != 0 {
+		if !ok || cmd != cmdPush || sn != 0 || !wellFormed(o) {
 			continue // not a conversation's start: the peer's session is gone
+		}
+		if sess != nil && !sess.replaceable(s.cfg.ReplaceAfter) {
+			continue // the peer's session is live: an off-path spoofer's
 		}
 		if sess != nil {
 			sess.input(c, batch...)
@@ -205,9 +239,6 @@ func (s *Server) OnDatagrams(c *fib.Connection, dgrams [][]byte) {
 	}
 	if sess != nil && len(batch) > 0 {
 		sess.input(c, batch...)
-	}
-	for _, d := range dgrams {
-		bufferpool.Put(d)
 	}
 }
 
@@ -301,8 +332,14 @@ func (s *Session) connClosed(c *fib.Connection, err error) {
 // first segment of an opened datagram, and false for one that carries
 // none: a parity shard, kcp-go's out-of-band data, or one too short.
 func peekConv(b []byte) (conv uint32, cmd uint8, sn uint32, ok bool) {
+	if len(b) < fecHeaderSize {
+		return 0, 0, 0, false
+	}
 	switch binary.LittleEndian.Uint16(b[4:]) {
 	case typeData:
+		if len(b) < fecHeaderSizePlus2 {
+			return 0, 0, 0, false
+		}
 		b = b[fecHeaderSizePlus2:]
 	case typeParity, typeOOB:
 		return 0, 0, 0, false
@@ -311,6 +348,16 @@ func peekConv(b []byte) (conv uint32, cmd uint8, sn uint32, ok bool) {
 		return 0, 0, 0, false
 	}
 	return binary.LittleEndian.Uint32(b), b[4], binary.LittleEndian.Uint32(b[snOffset:]), true
+}
+
+// wellFormed reports whether the KCP segment an opened datagram starts
+// with, its FEC header skipped, is whole: the length it gives fits. peekConv
+// has found it there.
+func wellFormed(b []byte) bool {
+	if binary.LittleEndian.Uint16(b[4:]) == typeData {
+		b = b[fecHeaderSizePlus2:]
+	}
+	return uint64(binary.LittleEndian.Uint32(b[20:])) <= uint64(len(b)-Overhead)
 }
 
 var (

@@ -477,3 +477,60 @@ func TestServerOnSession(t *testing.T) {
 		t.Fatal("OnSession not called")
 	}
 }
+
+// A datagram whose FEC header says data but that ends before the size
+// field, or before a whole segment, carries no conversation, and does not
+// disturb the session of its address.
+func TestServerShortFECDatagram(t *testing.T) {
+	for _, b := range [][]byte{
+		{0, 0, 0, 0, 0xf1, 0},
+		{0, 0, 0, 0, 0xf1, 0, 0},
+		{0, 0, 0, 0, 0xf1, 0, 0, 0},
+		{0, 0, 0, 0, 0xf2, 0, 0},
+		{1, 2, 3},
+	} {
+		if _, _, _, ok := peekConv(b); ok {
+			t.Fatalf("a conversation in % x", b)
+		}
+	}
+	e := startEngine(t)
+	srv := echoServer(t, e, ServerConfig{})
+	c := dialAndWrite(t, e, srv.Addr().String())
+	until(t, "the session", func() bool { return len(srv.Sessions()) == 1 })
+	s := srv.Sessions()[0]
+	fc := sessionConn(s)
+	srv.OnDatagrams(fc, [][]byte{{0, 0, 0, 0, 0xf1, 0}, {0, 0, 0, 0, 0xf1, 0, 0}})
+	srv.OnData(fc, []byte{0, 0, 0, 0, 0xf1, 0})
+	clientHandler{c}.OnData(sessionConn(c), []byte{0, 0, 0, 0, 0xf1, 0, 0})
+	if ss := srv.Sessions(); len(ss) != 1 || ss[0] != s {
+		t.Fatalf("sessions %v", ss)
+	}
+	// Both ends still talk.
+	buf := make([]byte, 5)
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "hello" {
+		t.Fatalf("echo %q: %v", buf, err)
+	}
+}
+
+// A conversation's start whose segment claims more data than it carries
+// does not start a session.
+func TestServerMalformedStart(t *testing.T) {
+	e := startEngine(t)
+	srv := echoServer(t, e, ServerConfig{})
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	p := peerPackets(t, 5, []byte("x"))[0]
+	binary.LittleEndian.PutUint32(p[20:], 1000)
+	if _, err := pc.WriteToUDP(p, srv.Addr().(*net.UDPAddr)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(srv.Sessions()); n != 0 {
+		t.Fatalf("%d sessions from a malformed start", n)
+	}
+	converse(t, srv, pc, 5)
+}

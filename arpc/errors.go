@@ -48,6 +48,15 @@ var (
 	// closed gets.
 	ErrStreamClosedSend = errors.New("arpc: stream has closed send")
 
+	// ErrTooManyRequests is the error response to a request that finds its
+	// connection already running Handler.MaxConcurrentRequests requests on
+	// the task pool.
+	ErrTooManyRequests = errors.New("arpc: too many concurrent requests on the connection")
+	// ErrServerBusy is the error response to a request that finds the task
+	// pool's queue full: the request is refused rather than holding up the
+	// connection's reader until there is room.
+	ErrServerBusy = errors.New("arpc: task pool busy")
+
 	// ErrTimeout is what an asynchronous call's handler gets when no response
 	// arrived in time, and what Server.Shutdown gets when its context ends
 	// first.

@@ -23,3 +23,8 @@ func stopListeningFD(fd int) {
 	_ = syscall.Dup2(placeholder, fd)
 	_ = syscall.Close(placeholder)
 }
+
+// acceptRetryable reports whether an accept failed for the one connection it
+// took, leaving the rest of the backlog to be accepted: ECONNABORTED, a
+// client that reset while queued.
+func acceptRetryable(err error) bool { return err == syscall.ECONNABORTED }

@@ -5,6 +5,7 @@ package http
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	stdhttp "net/http"
 	"runtime/debug"
@@ -490,6 +491,151 @@ type ResponseStream struct {
 	// preCredited counts what of chunks has been credited already, when
 	// hooks.Credit paces the sender.
 	preCredited int64
+	// coding decodes a body that arrives in a transfer coding besides
+	// chunked, which only an HTTP/1 response has; nil for any other.
+	coding *streamCoding
+}
+
+// streamCoding is the decoding of a ResponseStream whose body arrives in a
+// transfer coding. Its chunks then hold the coded bytes as they arrived, and
+// buffered counts those: the body is decoded as it is taken, a piece at a
+// time, never ahead of its reader (see transfer_coding.go). What waits is the
+// coded body, which holds the connection's reads as any body does, so a body
+// that inflates a thousandfold costs no more than its coded size until it is
+// read, and each read costs no more than the piece it takes.
+type streamCoding struct {
+	kind transferCoding
+	dec  *codingDecoder
+	// limit bounds what the body decodes to (MaxStreamedBodyBytes), zero
+	// leaving it unbounded, and inflated counts it.
+	limit    int64
+	inflated int64
+	// more says the last decode filled the room it was given, so the
+	// decoder may have more to give without more input; done that the coded
+	// body has ended, decoded and checked whole.
+	more, done bool
+}
+
+// setCoding has the stream decode its body from coding, within limit.
+func (s *ResponseStream) setCoding(coding transferCoding, limit int64) {
+	s.coding = &streamCoding{kind: coding, dec: newCodingDecoder(coding), limit: limit}
+}
+
+// pendingLocked reports whether anything waits for a reader: body, or, for
+// a coded one, what the decoder still owes it.
+func (s *ResponseStream) pendingLocked() bool {
+	if c := s.coding; c != nil {
+		return s.buffered > 0 || c.more || s.ended && !c.done
+	}
+	return s.buffered > 0
+}
+
+// decodeLocked decodes what waits of a coded body into dst, taking the coded
+// bytes it uses off chunks, and reports how much it wrote and how much of
+// what it used the sender is owed window for. Once the body has ended, the
+// last of it is checked for a complete coded stream. A body that is not in
+// its coding, or that decodes past the limit, fails.
+func (s *ResponseStream) decodeLocked(dst []byte) (n int, credit int64, err error) {
+	c := s.coding
+	for n < len(dst) {
+		var src []byte
+		if len(s.chunks) > 0 {
+			src = s.chunks[0][s.off:]
+		}
+		final := s.ended && len(s.chunks) <= 1
+		if len(src) == 0 && !final && !c.more {
+			break
+		}
+		k, used, done, derr := c.dec.decode(dst[n:], src, final)
+		n += k
+		if used > 0 {
+			s.off += used
+			s.buffered -= used
+			credit += s.takeLocked(used)
+			if s.off == len(s.chunks[0]) {
+				_, chunk := s.popLocked()
+				bufferpool.Put(chunk)
+			}
+		}
+		c.more = n == len(dst)
+		switch {
+		case derr != nil:
+			return n, credit, fmt.Errorf("%w: %s transfer coding: %v", ErrMalformedResponse, c.kind, derr)
+		case final && done:
+			c.done, c.more = true, false
+		case k == 0 && used == 0 && len(src) > 0:
+			// A decoder given input and room uses one or the other.
+			return n, credit, fmt.Errorf("%w: %s transfer coding: %v", ErrMalformedResponse, c.kind, io.ErrNoProgress)
+		}
+		if c.done || k == 0 && used == 0 {
+			break
+		}
+	}
+	c.inflated += int64(n)
+	if c.limit > 0 && c.inflated > c.limit {
+		return n, credit, ErrResponseBodyTooLarge
+	}
+	return n, credit, nil
+}
+
+// decodeWholeLocked decodes a coded body that has ended before the callback
+// ran, without taking it off chunks, and reports it if it decodes to no
+// more than the threshold, when it is delivered as one that arrived whole.
+// One that decodes to more streams, as a larger body does, rather than be
+// buffered: fits is false, and nothing past the threshold was decoded.
+func (s *ResponseStream) decodeWholeLocked() (body []byte, fits bool, err error) {
+	c := s.coding
+	coded := make([]byte, 0, s.buffered)
+	for i, chunk := range s.chunks {
+		if i == 0 {
+			chunk = chunk[s.off:]
+		}
+		coded = append(coded, chunk...)
+	}
+	room := int(min(max(s.threshold, 0), int64(maxPooledResponseBody)))
+	dec := newCodingDecoder(c.kind)
+	out := make([]byte, min(room, max(4*len(coded), 512)))
+	n := 0
+	for {
+		k, used, done, derr := dec.decode(out[n:], coded, true)
+		n += k
+		coded = coded[used:]
+		switch {
+		case derr != nil:
+			return nil, false, fmt.Errorf("%w: %s transfer coding: %v", ErrMalformedResponse, c.kind, derr)
+		case done:
+			if c.limit > 0 && int64(n) > c.limit {
+				return nil, false, ErrResponseBodyTooLarge
+			}
+			return out[:n], true, nil
+		case n < len(out):
+			// Given all of the input, the decoder ends or fails before it
+			// leaves room unused.
+			return nil, false, fmt.Errorf("%w: %s transfer coding: %v", ErrMalformedResponse, c.kind, io.ErrUnexpectedEOF)
+		case len(out) >= room:
+			return nil, false, nil
+		}
+		grown := make([]byte, min(2*len(out), room))
+		copy(grown, out)
+		out = grown
+	}
+}
+
+// codingFailed ends a coded body that failed to decode with err: the body
+// waiting is thrown away, the request fails and its exchange is abandoned,
+// and fn hears of err. It is entered with s.mu held, and leaves it released.
+func (s *ResponseStream) codingFailed(err error, credit int64) {
+	if s.err == nil && !s.finSent {
+		s.err = err
+	}
+	credit += s.takeLocked(s.buffered)
+	s.dropLocked()
+	s.unholdLocked()
+	s.mu.Unlock()
+	s.give(credit)
+	// The request may have been settled already, its body all arrived; then
+	// this does nothing, and fn still hears of err from s.err.
+	s.hooks.Abort(err)
 }
 
 // pushLocked adds b to the body waiting, filling the last chunk first.
@@ -623,7 +769,7 @@ func (s *ResponseStream) Data(b []byte) {
 		}
 		return
 	}
-	if s.fn != nil && s.fired && !s.inCallback && !s.delivering && s.buffered == 0 && !s.detached && !s.paused {
+	if s.fn != nil && s.fired && !s.inCallback && !s.delivering && s.buffered == 0 && !s.detached && !s.paused && s.coding == nil {
 		// Nobody is behind: hand it over from where it was read.
 		fn := s.fn
 		s.delivering = true
@@ -650,12 +796,18 @@ func (s *ResponseStream) Data(b []byte) {
 	if !fire {
 		s.holdLocked()
 	}
+	// A coded body is decoded as fn takes it, from the chunks: nobody may
+	// be behind, and then this goroutine hands it on.
+	decode := !fire && s.coding != nil && s.fired
 	s.mu.Unlock()
 	s.give(early)
-	if fire {
+	switch {
+	case fire:
 		s.fire()
-	} else if s.detached {
+	case s.detached:
 		s.kick()
+	case decode:
+		s.drain()
 	}
 }
 
@@ -663,6 +815,39 @@ func (s *ResponseStream) Data(b []byte) {
 // callback does so now, as one that arrived whole.
 func (s *ResponseStream) End() {
 	s.mu.Lock()
+	if !s.fired && s.coding != nil {
+		body, fits, err := s.decodeWholeLocked()
+		switch {
+		case err != nil:
+			s.ended = true
+			// Unfired, the request fails as one that arrived whole would.
+			s.codingFailed(err, 0)
+			return
+		case fits:
+			s.ended = true
+			s.trailer = s.cr.Response.Trailer
+			s.unholdLocked()
+			c := s.takeLocked(s.buffered)
+			s.dropLocked()
+			s.mu.Unlock()
+			s.give(c)
+			s.whole(body)
+			return
+		}
+		// It decodes to more than the threshold: it streams, decoded as
+		// it is taken, and ends once the callback has had it.
+		s.mu.Unlock()
+		s.fire()
+		s.mu.Lock()
+		if !s.fired {
+			// The request had ended already.
+			s.ended = true
+			s.dropLocked()
+			s.unholdLocked()
+			s.mu.Unlock()
+			return
+		}
+	}
 	s.ended = true
 	s.trailer = s.cr.Response.Trailer
 	s.unholdLocked()
@@ -680,23 +865,29 @@ func (s *ResponseStream) End() {
 		}
 		s.dropLocked()
 		s.mu.Unlock()
-		resp := s.cr.Response
-		if len(body) == 0 {
-			resp.Body = stdhttp.NoBody
-		} else {
-			resp.Body = &bufferedBody{data: body}
-		}
-		if s.hooks.Credit != nil && resp.ContentLength < 0 && s.req.Method != stdhttp.MethodHead {
-			// What an HTTP/2 response that arrived whole reports.
-			resp.ContentLength = int64(len(body))
-		}
-		s.hooks.Whole(resp)
+		s.whole(body)
 		return
 	}
 	s.mu.Unlock()
 	if s.hooks.Done() {
 		s.deliver()
 	}
+}
+
+// whole delivers the response, whose body, body, ended before the callback
+// ran, as one that arrived whole.
+func (s *ResponseStream) whole(body []byte) {
+	resp := s.cr.Response
+	if len(body) == 0 {
+		resp.Body = stdhttp.NoBody
+	} else {
+		resp.Body = &bufferedBody{data: body}
+	}
+	if s.hooks.Credit != nil && resp.ContentLength < 0 && s.req.Method != stdhttp.MethodHead {
+		// What an HTTP/2 response that arrived whole reports.
+		resp.ContentLength = int64(len(body))
+	}
+	s.hooks.Whole(resp)
 }
 
 // fail ends the body with err, which fn hears of and Read reports.
@@ -819,6 +1010,25 @@ func (s *ResponseStream) drainLocked() {
 	for {
 		fn := s.fn
 		switch {
+		case s.coding != nil && s.err == nil && !s.paused && s.pendingLocked():
+			// One piece decoded at a time, and handed over before the next.
+			piece := bufferpool.Get(codingPiece)
+			n, c, err := s.decodeLocked(piece)
+			if err != nil {
+				bufferpool.Put(piece)
+				s.codingFailed(err, c)
+				s.mu.Lock()
+				continue
+			}
+			s.consumed += int64(n)
+			s.mu.Unlock()
+			if n > 0 {
+				fn(piece[:n], false, nil)
+			}
+			bufferpool.Put(piece)
+			s.give(c)
+			s.mu.Lock()
+			continue
 		case s.buffered > 0 && s.err == nil && !s.paused:
 			data, chunk := s.popLocked()
 			s.consumed += int64(len(data))
@@ -909,6 +1119,9 @@ func (b *streamBody) Read(p []byte) (int, error) {
 		return 0, ErrResponseAbandoned
 	}
 	s.touched = true
+	if s.coding != nil {
+		return b.readCoded(p)
+	}
 	if s.buffered > 0 {
 		n := 0
 		for n < len(p) && s.buffered > 0 {
@@ -937,6 +1150,37 @@ func (b *streamBody) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	return 0, ErrWouldBlock
+}
+
+// readCoded is Read for a coded body, which it decodes straight into p.
+// It is entered with s.mu held, and leaves it released.
+func (b *streamBody) readCoded(p []byte) (int, error) {
+	s := b.s
+	var n int
+	var credit int64
+	if s.err == nil && len(p) > 0 && s.pendingLocked() {
+		var err error
+		n, credit, err = s.decodeLocked(p)
+		if err != nil {
+			s.codingFailed(err, credit)
+			return 0, err
+		}
+		s.consumed += int64(n)
+		s.holdLocked()
+	}
+	var err error
+	switch {
+	case n > 0:
+	case s.err != nil:
+		err = s.err
+	case s.ended && s.coding.done:
+		err = io.EOF
+	default:
+		err = ErrWouldBlock
+	}
+	s.mu.Unlock()
+	s.give(credit)
+	return n, err
 }
 
 func (b *streamBody) Close() error { return nil }

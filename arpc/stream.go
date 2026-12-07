@@ -83,13 +83,22 @@ func (c *Client) onStreamMessage(msg *Message) {
 		return
 	}
 	sr, ok := c.Handler.streams[msg.method()]
+	if ok && !local {
+		c.mu.Lock()
+		full := len(c.streamRemote) >= c.Handler.MaxConcurrentStreams()
+		c.mu.Unlock()
+		if full {
+			// Past MaxConcurrentStreams: refused as a Stream of no method
+			// is, but quietly, since a peer may keep opening them.
+			c.refuseStream(msg)
+			return
+		}
+	}
 	if !ok || local {
 		logger().Warn("arpc: no stream handler for method", "method", msg.Method(), "remote", c.remoteAddr())
 		if !local {
-			// End the opener's receiving half, or its Recv would wait for
-			// good. The EOF goes without the local bit, so the opener
-			// takes it for its own Stream and never answers it.
-			_ = c.sendData(header{cmd: CmdStream | HeaderStreamEOFBit, method: msg.method(), seq: id}, nil, nil)
+			c.refuseStream(msg)
+			return
 		}
 		c.Handler.OnMessageDone(c, msg)
 		return
@@ -100,10 +109,39 @@ func (c *Client) onStreamMessage(msg *Message) {
 		s.CloseRecv()
 	}
 	task := &streamTask{handler: sr.handler, stream: s}
-	if sr.async {
-		c.runTask(task)
-	} else {
+	if !sr.async {
 		task.RunTask()
+		return
+	}
+	if !c.submit(task, task.RunTask) {
+		// The pool's queue is full: the Stream is refused rather than the
+		// reader waiting for room.
+		s.refuse()
+	}
+}
+
+// refuseStream ends the receiving half of the Stream the peer opens with
+// msg, which this side does not take, so that the opener's Recv does not
+// wait for good. The EOF goes without the local bit, so the opener takes it
+// for its own Stream and never answers it.
+func (c *Client) refuseStream(msg *Message) {
+	_ = c.sendData(header{cmd: CmdStream | HeaderStreamEOFBit, method: msg.method(), seq: msg.Seq()}, nil, nil)
+	c.Handler.OnMessageDone(c, msg)
+}
+
+// refuse closes a Stream the peer opened whose handler will not run: the
+// peer's receiving half gets an EOF, and the messages queued are dropped.
+func (s *Stream) refuse() {
+	s.CloseSend()
+	s.CloseRecv()
+	c := s.cli
+	for {
+		select {
+		case msg := <-s.chData:
+			c.Handler.OnMessageDone(c, msg)
+		default:
+			return
+		}
 	}
 }
 

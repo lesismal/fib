@@ -186,10 +186,22 @@ type Torrent struct {
 	early    map[*peer.Conn]earlyClose
 	halfOpen int
 
-	meta       *peer.MetadataAssembler
-	metaReqs   map[int]time.Time
-	hashReqs   map[hashKey]hashReq
-	layerParts map[[32]byte]*layerFetch
+	// meta is the info dictionary assembled from peers (extended.go),
+	// metaReqs its pieces asked for, and metaFrom who sent each (by ban
+	// address) and its SHA-1.
+	// metaSingle has one peer, metaSource, send every piece, after a
+	// mismatch of pieces of several; metaRecords are what they sent, to
+	// ban those whose was wrong. metaDead is metadata that hashed to the
+	// info hash but was no info dictionary.
+	meta        *peer.MetadataAssembler
+	metaReqs    map[int]metaReq
+	metaFrom    []blockRecord
+	metaSingle  bool
+	metaSource  *peerConn
+	metaRecords map[metaKey][]blockRecord
+	metaDead    bool
+	hashReqs    map[hashKey]hashReq
+	layerParts  map[[32]byte]*layerFetch
 
 	banRecords map[blockKey][]blockRecord
 	hashFails  int
@@ -259,7 +271,7 @@ func newTorrent(c *Client, ih metainfo.InfoHash, ih2 metainfo.InfoHashV2, opts A
 		pool:        map[netip.AddrPort]*candidate{},
 		dials:       map[*peer.Conn]*dialAttempt{},
 		early:       map[*peer.Conn]earlyClose{},
-		metaReqs:    map[int]time.Time{},
+		metaReqs:    map[int]metaReq{},
 		hashReqs:    map[hashKey]hashReq{},
 		layerParts:  map[[32]byte]*layerFetch{},
 		trustChecks: map[int]chan struct{}{},

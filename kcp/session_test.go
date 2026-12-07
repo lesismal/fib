@@ -216,46 +216,109 @@ func TestIdleTimeoutAndDeadline(t *testing.T) {
 	}
 }
 
+// converse starts conversation conv with srv from pc, a client on the
+// same address each time, and waits for its echo.
+func converse(t *testing.T, srv *Server, pc *net.UDPConn, conv uint32) {
+	t.Helper()
+	raddr := srv.Addr().(*net.UDPAddr)
+	k := New(conv, func(p []byte) { _, _ = pc.WriteToUDP(p, raddr) })
+	_ = k.Send([]byte("hi"))
+	k.Flush(0)
+	buf := make([]byte, 1500)
+	_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for k.PeekSize() < 0 {
+		n, _, err := pc.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = k.Input(buf[:n], 1)
+	}
+	ss := srv.Sessions()
+	if len(ss) != 1 || ss[0].Conv() != conv {
+		t.Fatalf("conv %d: sessions %v", conv, ss)
+	}
+}
+
+// spoofStart sends, from pc, the first segment of conversation conv, as an
+// off-path spoofer of pc's address would, and gives the server time for
+// it.
+func spoofStart(t *testing.T, srv *Server, pc *net.UDPConn, conv uint32) {
+	t.Helper()
+	raddr := srv.Addr().(*net.UDPAddr)
+	for _, p := range peerPackets(t, conv, []byte("spoofed")) {
+		if _, err := pc.WriteToUDP(p, raddr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+}
+
 func TestReplacedConversation(t *testing.T) {
 	e := startEngine(t)
 	var mu sync.Mutex
 	var reasons []error
-	srv := echoServer(t, e, ServerConfig{Config: Config{OnClose: func(s *Session, err error) {
-		mu.Lock()
-		reasons = append(reasons, err)
-		mu.Unlock()
-	}}})
+	srv := echoServer(t, e, ServerConfig{
+		Config: Config{OnClose: func(s *Session, err error) {
+			mu.Lock()
+			reasons = append(reasons, err)
+			mu.Unlock()
+		}},
+		ReplaceAfter: time.Second,
+	})
 	// Two conversations from one address: a client restarting on its port.
 	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer pc.Close()
-	raddr := srv.Addr().(*net.UDPAddr)
-	for conv := uint32(1); conv <= 2; conv++ {
-		k := New(conv, func(p []byte) { _, _ = pc.WriteToUDP(p, raddr) })
-		_ = k.Send([]byte("hi"))
-		k.Flush(0)
-		buf := make([]byte, 1500)
-		_ = pc.SetReadDeadline(time.Now().Add(5 * time.Second))
-		for k.PeekSize() < 0 {
-			n, _, err := pc.ReadFromUDP(buf)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = k.Input(buf[:n], 1)
-		}
-		ss := srv.Sessions()
-		if len(ss) != 1 || ss[0].Conv() != conv {
-			t.Fatalf("conv %d: sessions %v", conv, ss)
-		}
+	converse(t, srv, pc, 1)
+	first := srv.Sessions()[0]
+
+	// The session has just heard its peer: another conversation's start
+	// does not replace it.
+	spoofStart(t, srv, pc, 2)
+	if ss := srv.Sessions(); len(ss) != 1 || ss[0] != first {
+		t.Fatalf("a live session was replaced: %v", ss)
 	}
+	mu.Lock()
+	if len(reasons) != 0 {
+		t.Fatalf("a live session closed: %v", reasons)
+	}
+	mu.Unlock()
+
+	// Once it has been quiet for ReplaceAfter, it is.
+	time.Sleep(time.Second)
+	converse(t, srv, pc, 2)
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
 	if len(reasons) != 1 || reasons[0] != ErrReplaced {
 		t.Fatalf("closes %v", reasons)
 	}
+}
+
+func TestReplaceNever(t *testing.T) {
+	e := startEngine(t)
+	srv := echoServer(t, e, ServerConfig{ReplaceAfter: -1})
+	pc, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	converse(t, srv, pc, 1)
+	first := srv.Sessions()[0]
+	time.Sleep(100 * time.Millisecond)
+	spoofStart(t, srv, pc, 2)
+	if ss := srv.Sessions(); len(ss) != 1 || ss[0] != first {
+		t.Fatalf("a session replaced while open: %v", ss)
+	}
+	// A closed session's peer starts another conversation.
+	_ = first.Close()
+	until(t, "the closed session to go", func() bool { return len(srv.Sessions()) == 0 })
+	if !first.replaceable(-1) {
+		t.Fatal("a closed session is not replaceable")
+	}
+	converse(t, srv, pc, 2)
 }
 
 func TestServerClose(t *testing.T) {

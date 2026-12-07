@@ -1,13 +1,14 @@
 package hls
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lesismal/fib/media/av"
@@ -213,7 +214,12 @@ type Muxer struct {
 	encryptFn func()    // m.encrypt, made once
 }
 
-var sessions atomic.Uint64
+// newSession returns a Muxer session: 128 bits from crypto/rand, in hex.
+func newSession() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails: it crashes the program instead
+	return hex.EncodeToString(b[:])
+}
 
 // NewMuxer returns a Muxer.
 func NewMuxer(config Config) *Muxer {
@@ -226,8 +232,10 @@ func NewMuxer(config Config) *Muxer {
 		m.encryptFn = m.encrypt
 	}
 	// Every Muxer names its files apart, so that a cache holding a segment
-	// of a stream served before does not answer for this one's.
-	m.session = strconv.FormatInt(time.Now().UnixNano()/int64(time.Millisecond), 36) + strconv.FormatUint(sessions.Add(1), 36)
+	// of a stream served before does not answer for this one's, and
+	// unguessably: 128 random bits, so that a file name is known only to
+	// whoever was given a playlist naming it.
+	m.session = newSession()
 	m.target = int(math.Ceil(config.TargetDuration.Seconds()))
 	return m
 }

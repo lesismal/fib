@@ -438,6 +438,18 @@ func (st *stream) goLive(tracks []*av.Track) {
 	}
 }
 
+// Authorize asks Config.OnSubscribe whether the play of path info
+// describes may go on, as Subscribe does before it subscribes, and returns
+// its refusal; nil when there is no hook. It is for protocols whose
+// players come back request after request over one subscription, such as
+// HLS, which ask it for each request the subscription serves.
+func (h *Hub) Authorize(path string, info SubscribeInfo) error {
+	if h.cfg.OnSubscribe != nil {
+		return h.cfg.OnSubscribe(path, info)
+	}
+	return nil
+}
+
 // Subscribe adds sink to the subscribers of path. When the stream has a
 // publisher, sink hears OnTracks and the cached GOP before Subscribe
 // returns, under the stream's mutex, so nothing the publisher writes

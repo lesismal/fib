@@ -593,6 +593,11 @@ func (p *countingPool) GoTask(task taskpool.Task) bool {
 	return p.TaskPool.GoTask(task)
 }
 
+func (p *countingPool) TryGo(f func()) bool {
+	p.n.Add(1)
+	return p.TaskPool.TryGo(f)
+}
+
 func TestReconnect(t *testing.T) {
 	s := NewServer()
 	s.Handler.Handle("/echo", func(ctx *Context) { ctx.Write(ctx.Body()) })

@@ -78,23 +78,22 @@ type responseParser struct {
 	// continued records that a 100 (Continue) response has been skipped,
 	// for the client to send a body it held back for it.
 	continued bool
-	// coding decodes a body sent in a transfer coding besides chunked (see
-	// splitTransferCodings); codingDec is its decoder and piece what it
-	// decodes into for the sink. codings is the Transfer-Encoding as it was
-	// listed, which the response reports as net/http reports chunked, and
-	// inflated counts what the body decoded to, which maxBody or maxStreamed
-	// bounds as they bound what arrived.
-	coding     transferCoding
-	codingDec  *codingDecoder
-	codings    []string
-	inflated   int64
-	codingDone bool
-	piece      []byte
+	// coding is a transfer coding besides chunked that the body was sent in
+	// (see splitTransferCodings), and codings the Transfer-Encoding as it
+	// was listed, which the response reports as net/http reports chunked. A
+	// body buffered whole is decoded here, within maxBody; one that streams
+	// goes to the sink as it arrived, coded, and the sink decodes it as its
+	// reader takes it (see ResponseStream), so that what the parser hands on
+	// in one read is never more than what that read brought.
+	coding  transferCoding
+	codings []string
 }
 
 // bodySink is where a streamed response body goes: start once its header is
 // known, data for each piece of the body in order, and end when it is
-// complete. data is only valid for the duration of the call.
+// complete. data is only valid for the duration of the call. A body sent in a
+// transfer coding besides chunked (the parser's coding) comes as it arrived,
+// still coded, for the sink to decode no faster than it is read.
 type bodySink interface {
 	bodyStart(head *stdhttp.Response)
 	bodyData(data []byte)
@@ -111,13 +110,9 @@ func (p *responseParser) reset() {
 	p.chunks = chunkScan{}
 	p.continued = false
 	p.remaining, p.passed = 0, 0
-	p.coding, p.codingDec, p.codings = "", nil, nil
-	p.inflated, p.codingDone = 0, false
+	p.coding, p.codings = "", nil
 	if cap(p.scratch) > maxRetainedBuffer {
 		p.scratch = nil
-	}
-	if cap(p.piece) > maxRetainedBuffer {
-		p.piece = nil
 	}
 }
 
@@ -188,16 +183,14 @@ func (p *responseParser) feed(data []byte, req *stdhttp.Request) (*stdhttp.Respo
 
 // finish is called when the server closes the connection. A body delimited by
 // the close is complete at that point; anything else is cut short, and finish
-// returns nothing. A coded body is decoded here when it was buffered whole,
-// and checked for a complete coded stream when it was not.
+// returns nothing. A coded body is decoded here when it was buffered whole;
+// one that streamed is checked for a complete coded stream by the sink, as it
+// decodes it.
 func (p *responseParser) finish() (*stdhttp.Response, error) {
 	if !p.untilClose() {
 		return nil, nil
 	}
 	if p.streaming {
-		if err := p.finishCoding(); err != nil {
-			return nil, err
-		}
 		return p.endStream(nil), nil
 	}
 	body := p.buffer[p.headerEnd:]
@@ -247,17 +240,14 @@ func (p *responseParser) feedStream() (*stdhttp.Response, error) {
 		if err != nil {
 			return nil, clientParseError(err)
 		}
-		if len(out) > 0 || done {
-			if err := p.passBody(out, done); err != nil {
+		if len(out) > 0 {
+			if err := p.pass(out); err != nil {
 				return nil, err
 			}
 		}
 		p.consume(used)
 		if !done {
 			return nil, nil
-		}
-		if err := p.finishCoding(); err != nil {
-			return nil, err
 		}
 		fields, err := parseTrailer(trailer)
 		if err != nil {
@@ -266,7 +256,7 @@ func (p *responseParser) feedStream() (*stdhttp.Response, error) {
 		return p.endStream(fields), nil
 	default:
 		if len(p.buffer) > 0 {
-			if err := p.passBody(p.buffer, false); err != nil {
+			if err := p.pass(p.buffer); err != nil {
 				return nil, err
 			}
 			p.consume(len(p.buffer))
@@ -296,55 +286,8 @@ func (p *responseParser) feedLength(data []byte) *stdhttp.Response {
 	return p.endStream(nil)
 }
 
-// passBody gives the sink a piece of the body, decoding it first when it
-// arrived in a transfer coding. final says it is the last of the coded body.
-func (p *responseParser) passBody(data []byte, final bool) error {
-	if p.coding == "" {
-		if len(data) == 0 {
-			return nil
-		}
-		return p.pass(data)
-	}
-	for {
-		n, used, done, err := p.codingDec.decode(p.piece, data, final)
-		data = data[used:]
-		p.inflated += int64(n)
-		p.codingDone = done
-		if n > 0 {
-			if err := p.pass(p.piece[:n]); err != nil {
-				return err
-			}
-		}
-		switch {
-		case err != nil:
-			return fmt.Errorf("%w: %s transfer coding: %v", ErrMalformedResponse, p.coding, err)
-		case p.maxStreamed > 0 && p.inflated > p.maxStreamed:
-			return ErrResponseBodyTooLarge
-		case done:
-			return nil
-		case n == 0 && used == 0:
-			// The rest of the coded body has not arrived.
-			return nil
-		}
-	}
-}
-
-// finishCoding checks that a coded body that streams has ended in a complete
-// coded stream, as its framing or the connection's close said it had.
-func (p *responseParser) finishCoding() error {
-	if p.coding == "" || p.codingDone {
-		return nil
-	}
-	if err := p.passBody(nil, true); err != nil {
-		return err
-	}
-	if !p.codingDone {
-		return fmt.Errorf("%w: %s transfer coding: %v", ErrMalformedResponse, p.coding, io.ErrUnexpectedEOF)
-	}
-	return nil
-}
-
-// pass gives the sink a piece of the body, within the limit on streamed ones.
+// pass gives the sink a piece of the body, within the limit on streamed ones:
+// a coded body's coded bytes, which the sink bounds again as it decodes them.
 func (p *responseParser) pass(data []byte) error {
 	p.passed += int64(len(data))
 	if p.maxStreamed > 0 && p.passed > p.maxStreamed {
@@ -454,10 +397,7 @@ func (p *responseParser) parseHead(req *stdhttp.Request) (bool, error) {
 	default:
 		p.framing = framingUntilClose
 	}
-	if coding != "" {
-		p.coding, p.codingDec = coding, newCodingDecoder(coding)
-		p.piece = make([]byte, codingPiece)
-	}
+	p.coding = coding
 	p.streaming = p.sink != nil && p.streamOK && p.framing != framingNone &&
 		!(p.framing == framingLength && head.ContentLength <= max(p.threshold, 0))
 	if p.framing == framingLength {

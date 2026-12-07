@@ -255,14 +255,26 @@ const (
 	// apart so that a relay letting go of its hold never lifts the
 	// application's, and the other way round. Either holds the reads.
 	flagRelayHeld
+	// flagClosing mirrors closing, set under mu with it, so that the read
+	// loop sees a close in the same load that tells it of a hold, and hands
+	// OnData nothing more once the connection is closing.
+	flagClosing
 )
 
 // flagsHeld are the holds, any one of which pauses the reads.
 const flagsHeld = flagReadHeld | flagRelayHeld
 
-// attachSeq is the unit of the sequence count kept in the upper half of
+// flagsStopRead are the flags any one of which keeps the read loop from
+// reading for OnData: a closing connection, a shut read side, a splice that
+// has the reads, or a hold. The loop tests them with one load per read.
+const flagsStopRead = flagClosing | flagReadShut | flagSplicing | flagsHeld
+
+// attachSeq is the unit of the sequence count kept above the flags in
 // connFlags, which is odd while SetAttachment is writing the attachment.
-const attachSeq = 1 << 16
+const attachSeq = 1 << 17
+
+// The flags have to stay below the sequence count.
+const _ = attachSeq - 1 - flagClosing
 
 // connFlags are the flags of a connection that are read without its mutex,
 // packed into one atomic word rather than an atomic.Bool of four bytes apiece.
@@ -530,7 +542,10 @@ func (c *Connection) lingerOver() bool {
 func (c *Connection) closeWithError(err error) {
 	c.mu.Lock()
 	request := !c.closing && !c.closed
-	c.closing = true
+	if !c.closing {
+		c.closing = true
+		c.flags.set(flagClosing, true)
+	}
 	if request && err != nil {
 		c.setCloseReasonLocked(err)
 		c.flags.set(flagCloseReason, true)
@@ -2187,20 +2202,24 @@ func (c *Connection) readLoop() error {
 	// roundFlushBytes.
 	read := 0
 	for {
-		if c.flags.has(flagReadShut) {
-			// CloseRead, perhaps from inside OnData, ended input.
-			return nil
-		}
-		if c.flags.has(flagSplicing) {
-			// A splice has the reads, perhaps since OnData's last call: it
-			// takes what arrives until it has all it is to move, and the
-			// round reads for OnData again from the byte after.
-			if more, err := c.spliceRound(); !more || err != nil {
-				return err
+		// One load tells the loop whether anything stops it reading for
+		// OnData; the read hot path pays only that and a branch.
+		if bits := c.flags.bits.Load(); bits&uint32(flagsStopRead) != 0 {
+			if bits&uint32(flagClosing|flagReadShut) != 0 {
+				// The connection is closing, perhaps from inside OnData or
+				// by a deadline, and nothing more is read for it; or
+				// CloseRead ended input. The close waits for the round.
+				return nil
 			}
-			continue
-		}
-		if c.flags.has(flagsHeld) {
+			if bits&uint32(flagSplicing) != 0 {
+				// A splice has the reads, perhaps since OnData's last call:
+				// it takes what arrives until it has all it is to move, and
+				// the round reads for OnData again from the byte after.
+				if more, err := c.spliceRound(); !more || err != nil {
+					return err
+				}
+				continue
+			}
 			// The application is holding reads until it has worked through
 			// what it already has. Leave the rest in the socket, where TCP
 			// flow control slows the peer down instead of this side growing:

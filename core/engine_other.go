@@ -413,9 +413,9 @@ func (e *Engine) adoptWith(conn net.Conn, handler Handler, done func(*Connection
 	e.connections[c] = struct{}{}
 	e.readers.Add(1)
 	e.mu.Unlock()
-	c.handler.OnOpen(c)
+	openConnection(c)
 	if done != nil {
-		done(c, nil)
+		dialDone(done, c, nil)
 	}
 	go e.readConnection(c)
 	return true
@@ -466,7 +466,7 @@ func (e *Engine) DialWith(opts DialOptions, done func(*Connection, error)) error
 			err = &net.OpError{Op: "dial", Net: network, Addr: conn.RemoteAddr(), Err: net.ErrClosed}
 		}
 		if err != nil && done != nil {
-			done(nil, err)
+			dialDone(done, nil, err)
 		}
 	}()
 	return nil
@@ -1269,10 +1269,16 @@ func (c *Connection) process() {
 		event := c.events[0]
 		c.events[0] = portableEvent{}
 		c.events = c.events[1:]
+		closing := c.closing
 		c.mu.Unlock()
 		if event.closing {
 			c.engine.finishConnection(c, event.closeErr)
 			return
+		}
+		if closing {
+			// The connection closed, perhaps from inside OnData: what was
+			// read before is dropped, up to the close queued behind it.
+			continue
 		}
 		c.handler.OnData(c, event.data)
 	}
@@ -1610,7 +1616,7 @@ func (e *Engine) udpPeer(l *udpListener, addr netip.AddrPort, admit bool) *Conne
 	l.mu.Lock()
 	l.peers[addr] = c
 	l.mu.Unlock()
-	c.handler.OnOpen(c)
+	openConnection(c)
 	return c
 }
 

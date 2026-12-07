@@ -5,7 +5,6 @@ package hls
 import (
 	"errors"
 	stdhttp "net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,7 +64,8 @@ type HandlerConfig struct {
 	// time. Zero answers such a request 404 at once.
 	PlayWait time.Duration
 	// MaxPlayWaiters bounds the requests waiting for a publisher at once,
-	// over every stream; one past it is answered 503. Zero means
+	// over every stream, and the Muxers PlayWait started that have had no
+	// publisher yet; a request past either is answered 503. Zero means
 	// DefaultMaxPlayWaiters.
 	MaxPlayWaiters int
 	// AllowOrigin, when set, is the Access-Control-Allow-Origin of every
@@ -92,6 +92,17 @@ type HandlerConfig struct {
 //	                      audio and video, else the media playlist
 //	<Prefix>p/media.m3u8  the media playlist
 //	<Prefix>p/init-*, seg-*, part-*   what the playlists name
+//
+// Every request is put to the hub's OnSubscribe hook (hub.Hub.Authorize),
+// with protocol "hls" and the request's address and query, not only the
+// one that starts a Muxer: a request it refuses is 404, as for a stream
+// that is not there. So that the requests a playlist leads to carry what
+// it was authorized with, every URI in a playlist the Handler serves ends
+// with the playlist request's query, less the _HLS_ parameters of blocking
+// reloads (and format, for files); the file names of a Muxer are
+// unguessable too (Muxer.Session).
+// Media files are sent with a max-age (below): a shared cache in front of
+// the Handler serves them without asking it.
 //
 // A stream the hub has no publisher for is 404, unless PlayWait lets the
 // playlist request wait for one (MaxPlayWaiters of them at once). A
@@ -228,8 +239,10 @@ func (h *Handler) SessionMuxer(path, session string) *Muxer {
 	return nil
 }
 
-// muxer returns the entry of path in format, starting one.
-func (h *Handler) muxer(path string, format int, c *http.Context) (*entry, error) {
+// muxer returns the entry of path in format, starting one, and whether it
+// started it: the hub's OnSubscribe has been asked then, and is to be
+// asked (authorize) otherwise.
+func (h *Handler) muxer(path string, format int, c *http.Context) (*entry, bool, error) {
 	key := streamKey{path, format}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -242,29 +255,56 @@ func (h *Handler) muxer(path string, format int, c *http.Context) (*entry, error
 		e = nil
 	}
 	if e != nil {
-		e.last.Store(time.Now().UnixNano())
-		return e, nil
+		return e, false, nil
 	}
-	if h.closed || h.config.PlayWait <= 0 && !h.publishing(path) {
-		return nil, errNoStream
+	publishing := h.publishing(path)
+	if h.closed || h.config.PlayWait <= 0 && !publishing {
+		return nil, false, errNoStream
 	}
 	if h.config.MaxStreams > 0 && len(h.streams) >= h.config.MaxStreams {
-		return nil, hub.ErrLimit
+		return nil, false, hub.ErrLimit
 	}
-	if h.playWaiters.Load() >= int64(h.config.MaxPlayWaiters) && !h.publishing(path) {
-		// No Muxer for a request that could not wait for its publisher.
-		return nil, hub.ErrLimit
+	if !publishing && (h.playWaiters.Load() >= int64(h.config.MaxPlayWaiters) || h.unstarted() >= h.config.MaxPlayWaiters) {
+		// No Muxer for a request that could not wait for its publisher,
+		// nor past MaxPlayWaiters Muxers waiting for theirs: each lives
+		// IdleTimeout after its request has gone.
+		return nil, false, hub.ErrLimit
 	}
 	mc := h.config.Muxer
 	mc.Format = h.formats[format]
 	if h.config.Encrypt != nil {
 		enc, err := h.config.Encrypt(path)
 		if err != nil {
-			return nil, errEncrypt
+			return nil, false, errEncrypt
 		}
 		mc.Encryption = enc
 	}
 	m := NewMuxer(mc)
+	sub, err := h.config.Hub.Subscribe(path, m, hub.SubscribeOptions{Info: subscribeInfo(c), Wait: h.config.RepublishWait, StartWait: h.config.PlayWait})
+	if err != nil {
+		return nil, false, err
+	}
+	e = &entry{key: key, m: m, sub: sub}
+	e.last.Store(time.Now().UnixNano())
+	e.timer = time.AfterFunc(h.config.IdleTimeout, func() { h.idle(e) })
+	h.streams[key] = e
+	return e, true, nil
+}
+
+// unstarted counts the Muxers that have had no stream yet, with h.mu held.
+func (h *Handler) unstarted() int {
+	n := 0
+	for _, e := range h.streams {
+		if e.m.unstarted() {
+			n++
+		}
+	}
+	return n
+}
+
+// subscribeInfo describes the player of a request, for the hub's
+// OnSubscribe.
+func subscribeInfo(c *http.Context) hub.SubscribeInfo {
 	info := hub.SubscribeInfo{Protocol: "hls"}
 	if c.Conn != nil {
 		info.Remote = c.Conn.RemoteAddrPort()
@@ -272,15 +312,46 @@ func (h *Handler) muxer(path string, format int, c *http.Context) (*entry, error
 	if c.Request.URL != nil {
 		info.Query = c.Request.URL.RawQuery
 	}
-	sub, err := h.config.Hub.Subscribe(path, m, hub.SubscribeOptions{Info: info, Wait: h.config.RepublishWait, StartWait: h.config.PlayWait})
-	if err != nil {
-		return nil, err
+	return info
+}
+
+// carriedQuery returns what of a playlist request's query goes on to the
+// URIs its playlist names: all but the _HLS_ parameters, which ask for a
+// blocking reload of the playlist itself, and, for files, but format, which
+// only playlists heed; with any byte a URI may not hold (a quote ending a
+// playlist attribute, a line break) percent-encoded.
+func carriedQuery(raw string, files bool) string {
+	var b []byte
+	for raw != "" {
+		var kv string
+		kv, raw, _ = strings.Cut(raw, "&")
+		if kv == "" || strings.HasPrefix(kv, "_HLS_") || files && (kv == "format" || strings.HasPrefix(kv, "format=")) {
+			continue
+		}
+		if len(b) > 0 {
+			b = append(b, '&')
+		}
+		for i := 0; i < len(kv); i++ {
+			if c := kv[i]; uriByte(c) {
+				b = append(b, c)
+			} else {
+				b = append(b, '%', hexDigits[c>>4], hexDigits[c&15])
+			}
+		}
 	}
-	e = &entry{key: key, m: m, sub: sub}
-	e.last.Store(time.Now().UnixNano())
-	e.timer = time.AfterFunc(h.config.IdleTimeout, func() { h.idle(e) })
-	h.streams[key] = e
-	return e, nil
+	return string(b)
+}
+
+const hexDigits = "0123456789ABCDEF"
+
+// uriByte reports whether c may stand as itself in a URI's query (RFC 3986
+// section 3.4), '%' included for what is encoded already.
+func uriByte(c byte) bool {
+	switch {
+	case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9':
+		return true
+	}
+	return strings.IndexByte("-._~!$&'()*+,;=:@/?%", c) >= 0
 }
 
 // file returns the entry of path whose Muxer named the file name, in
@@ -291,7 +362,6 @@ func (h *Handler) file(path, name string) (*entry, error) {
 	for i := range h.formats {
 		if e := h.streams[streamKey{path, i}]; e != nil {
 			if kind, _, _ := e.m.parseName(name); kind != fileNone {
-				e.last.Store(time.Now().UnixNano())
 				return e, nil
 			}
 		}
@@ -347,15 +417,23 @@ func (h *Handler) ServeHTTP(c *http.Context) {
 	var e *entry
 	var err error
 	format := c.Query("format")
+	started := false
 	if playlist {
 		fi, ok := h.format(format)
 		if !ok {
 			h.notFound(c)
 			return
 		}
-		e, err = h.muxer(stream, fi, c)
+		e, started, err = h.muxer(stream, fi, c)
 	} else {
 		e, err = h.file(stream, name)
+	}
+	if err == nil && !started {
+		// The Muxer is another request's: this one is put to the hub's
+		// OnSubscribe too, before it counts as a request (IdleTimeout).
+		if err = h.config.Hub.Authorize(stream, subscribeInfo(c)); err == nil {
+			e.last.Store(time.Now().UnixNano())
+		}
 	}
 	switch {
 	case err == hub.ErrLimit, err == errEncrypt:
@@ -367,13 +445,14 @@ func (h *Handler) ServeHTTP(c *http.Context) {
 		return
 	}
 	if playlist {
-		media := "media.m3u8"
-		if format != "" {
-			// The format the player asked for goes on to the media
-			// playlist; segments and parts are found by name.
-			media += "?format=" + url.QueryEscape(format)
+		// The query goes on to the media playlist, the format the player
+		// asked for with it, and to the files, found by name.
+		var media, files string
+		if c.Request.URL != nil {
+			media = carriedQuery(c.Request.URL.RawQuery, false)
+			files = carriedQuery(c.Request.URL.RawQuery, true)
 		}
-		h.servePlaylist(c, e.m, name == "index.m3u8", media)
+		h.servePlaylist(c, e.m, name == "index.m3u8", media, files)
 		return
 	}
 	h.serveFile(c, e.m, name)
@@ -413,8 +492,9 @@ const (
 )
 
 // servePlaylist answers a playlist request, once what it waits for is
-// there.
-func (h *Handler) servePlaylist(c *http.Context, m *Muxer, index bool, media string) {
+// there, with mediaQuery after the media playlist's URI and fileQuery after
+// those of the files.
+func (h *Handler) servePlaylist(c *http.Context, m *Muxer, index bool, mediaQuery, fileQuery string) {
 	st := m.status()
 	msn, part := int64(-1), int64(-1)
 	if !index || !st.hasAV {
@@ -439,9 +519,9 @@ func (h *Handler) servePlaylist(c *http.Context, m *Muxer, index bool, media str
 		var body []byte
 		var ok bool
 		if index && m.status().hasAV {
-			body, ok = m.MultivariantPlaylist(nil, media)
+			body, ok = m.MultivariantPlaylist(nil, string(appendQuery([]byte("media.m3u8"), mediaQuery)))
 		} else {
-			body, ok = m.MediaPlaylist(nil)
+			body, ok = m.mediaPlaylist(nil, fileQuery)
 		}
 		if !ok {
 			if timedOut {

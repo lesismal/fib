@@ -65,6 +65,12 @@ func (h clientHandler) OnPriorityData(*fib.Connection, []byte) {}
 func (h clientHandler) OnData(c *fib.Connection, b []byte) { h.OnDatagrams(c, [][]byte{b}) }
 
 func (h clientHandler) OnDatagrams(c *fib.Connection, dgrams [][]byte) {
+	// The datagrams go back to the pool however this returns.
+	defer func() {
+		for _, d := range dgrams {
+			bufferpool.Put(d)
+		}
+	}()
 	if r := c.RemoteAddrPort(); r.Port() != h.s.remote.Port() || r.Addr().Unmap() != h.s.remote.Addr().Unmap() {
 		return
 	}
@@ -75,9 +81,6 @@ func (h clientHandler) OnDatagrams(c *fib.Connection, dgrams [][]byte) {
 		}
 	}
 	h.s.input(c, batch...)
-	for _, d := range dgrams {
-		bufferpool.Put(d)
-	}
 }
 
 func (h clientHandler) OnClose(c *fib.Connection, err error) { h.s.connClosed(c, err) }

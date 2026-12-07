@@ -748,9 +748,14 @@ func (h *ServerHandler) validateHandshakeRequest(request *stdhttp.Request) (stri
 		return "", ErrProtocol
 	}
 	key := request.Header.Get("Sec-Websocket-Key")
+	// The length is checked first: Decode writes past a destination too
+	// small for its input, so a longer key would panic.
 	var decodedKey [16]byte
+	if len(key) != base64.StdEncoding.EncodedLen(len(decodedKey)) {
+		return "", ErrProtocol
+	}
 	n, err := base64.StdEncoding.Decode(decodedKey[:], []byte(key))
-	if err != nil || len(key) != base64.StdEncoding.EncodedLen(len(decodedKey)) || n != len(decodedKey) {
+	if err != nil || n != len(decodedKey) {
 		return "", ErrProtocol
 	}
 	if !h.checkOrigin(request) {
@@ -863,10 +868,15 @@ func (h *ServerHandler) validateMinimalHandshake(data []byte) ([]byte, handshake
 			}
 		}
 	}
+	// The length is checked before decoding: Decode writes past a
+	// destination too small for its input, so a longer key would panic.
 	var decodedKey [16]byte
-	n, decodeErr := base64.StdEncoding.Decode(decodedKey[:], key)
+	n, decodeErr := 0, errMalformedHandshake
+	if len(key) == 24 {
+		n, decodeErr = base64.StdEncoding.Decode(decodedKey[:], key)
+	}
 	if !hostSeen || !connectionUpgrade || !upgradeWebsocket || !version13 ||
-		decodeErr != nil || len(key) != 24 || n != len(decodedKey) {
+		decodeErr != nil || n != len(decodedKey) {
 		return nil, handshakeResult{}, nil, false, ErrProtocol
 	}
 	// CheckOrigin is nil on this path: the default of CheckSameOrigin.

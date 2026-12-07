@@ -160,3 +160,64 @@ func TestCloseRunsOnClose(t *testing.T) {
 		_ = busy.Close()
 	}
 }
+
+// TestCloseFromOnDataStopsDelivery checks that a connection closed from
+// inside OnData is handed nothing more, however much its peer has sent: the
+// round that called OnData stops reading at once rather than reading on until
+// it next settles.
+func TestCloseFromOnDataStopsDelivery(t *testing.T) {
+	for _, pollers := range []int{0, 2} {
+		var mu sync.Mutex
+		calls, after := 0, 0
+		closed := make(chan struct{})
+		engine, addr, done := startShutdownEngine(t, pollers, HandlerFuncs{
+			Data: func(c *Connection, b []byte) {
+				mu.Lock()
+				calls++
+				first := calls == 1
+				if !first {
+					after += len(b)
+				}
+				mu.Unlock()
+				if first {
+					// Let the peer's burst fill the socket before the close,
+					// so that there is plenty left to read behind it.
+					time.Sleep(50 * time.Millisecond)
+					_ = c.Close()
+				}
+			},
+			Close: func(*Connection, error) { close(closed) },
+		})
+		client, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = client.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		go func() {
+			// The burst stops at the first error, once the server has closed.
+			chunk := make([]byte, 64<<10)
+			for i := 0; i < 64; i++ {
+				if _, err := client.Write(chunk); err != nil {
+					return
+				}
+			}
+		}()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("pollers %d: OnClose did not run after Close", pollers)
+		}
+		mu.Lock()
+		n, bytes := calls, after
+		mu.Unlock()
+		if n != 1 {
+			t.Errorf("pollers %d: OnData ran %d more times with %d bytes after Close", pollers, n-1, bytes)
+		}
+		_ = client.Close()
+		engine.Stop()
+		if err := <-done; err != nil {
+			t.Errorf("pollers %d: Run: %v", pollers, err)
+		}
+		_ = engine.Close()
+	}
+}

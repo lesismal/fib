@@ -126,16 +126,7 @@ func TestWireMetadata(t *testing.T) {
 	pexPeer.sendExt(clientPexID, pb)
 	waitFor(t, "peers from PEX", func() bool { return tor.Stats().Candidates >= 2 })
 
-	// The first piece, then a bad second: the whole is fetched again.
-	good.sendExt(clientMetadataID, metaData(0, len(raw), raw[:peer.MetadataPieceSize]))
-	bad2 := append([]byte(nil), raw[peer.MetadataPieceSize:]...)
-	bad2[0] ^= 0xff
-	good.sendExt(clientMetadataID, metaData(1, len(raw), bad2))
-	waitFor(t, "metadata fetched again", func() bool {
-		tor.mu.Lock()
-		defer tor.mu.Unlock()
-		return tor.meta != nil && len(tor.meta.Missing(nil)) == 2
-	})
+	// The peer asked sends both pieces (mismatches are poison_test.go's).
 	good.sendExt(clientMetadataID, metaData(0, len(raw), raw[:peer.MetadataPieceSize]))
 	good.sendExt(clientMetadataID, metaData(1, len(raw), raw[peer.MetadataPieceSize:]))
 	select {

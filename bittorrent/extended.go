@@ -1,7 +1,9 @@
 package bittorrent
 
 import (
+	"crypto/sha1"
 	"errors"
+	"fmt"
 	"net/netip"
 	"time"
 
@@ -74,49 +76,178 @@ func (t *Torrent) onExtHandshakeLocked(pc *peerConn) {
 	}
 }
 
-// startMetadataLocked begins fetching the info dictionary from pc, once
-// its extended handshake says how large it is.
+// The fetch of the info dictionary (BEP 9) from peers that each say how
+// large it is (metadata_size), which they may lie about, as they may about
+// its pieces:
+//
+//   - The size assembled is the one most peers able to serve it name; it
+//     changes when no peer naming it is left, and after a mismatch, so a
+//     peer naming a false size neither holds the fetch up nor shuts out
+//     those naming the true one.
+//   - A piece is taken only from the peer it was asked of, so a peer can
+//     neither overwrite what others sent nor send what was not asked.
+//   - Who sent each piece is kept. When the whole does not hash to the
+//     info hash, a peer that sent all of it is banned; when several did,
+//     what each sent is recorded, every piece is fetched again from one
+//     peer at a time, and once the dictionary is had, a peer whose piece
+//     was not its piece is banned (as smart ban does for pieces).
+//   - A request unanswered for metadataRetry is a strike against its
+//     peer; at maxMetadataStrikes it is no longer asked.
+
+const (
+	// maxMetadataStrikes is how many ut_metadata requests a peer may
+	// leave unanswered before it is no longer asked.
+	maxMetadataStrikes = 3
+	// maxMetadataRecords bounds the pieces of failed assemblies kept for
+	// the ban of peers that sent wrong ones.
+	maxMetadataRecords = 4096
+)
+
+// metaReq is a ut_metadata request in flight: whom it was sent to, and
+// when.
+type metaReq struct {
+	pc *peerConn
+	at time.Time
+}
+
+// metaKey is a piece of an info dictionary of a size.
+type metaKey struct{ size, piece int }
+
+// canServeMetadata reports pc a peer to ask for the info dictionary.
+func (pc *peerConn) canServeMetadata() bool {
+	return !pc.closed && !pc.noMetadata && pc.metaSize > 0 && pc.metaStrikes < maxMetadataStrikes
+}
+
+// startMetadataLocked notes the size of the info dictionary pc's extended
+// handshake gives, and begins fetching it.
 func (t *Torrent) startMetadataLocked(pc *peerConn, h *peer.ExtendedHandshake) {
-	if h.ID(peer.ExtMetadata) == 0 || h.MetadataSize <= 0 {
+	if h.ID(peer.ExtMetadata) == 0 || h.MetadataSize <= 0 || h.MetadataSize > peer.DefaultMaxMetadataSize ||
+		pc.metaSize != 0 && pc.metaSize != h.MetadataSize {
 		pc.noMetadata = true
 		return
 	}
-	if t.meta == nil {
-		a, err := peer.NewMetadataAssembler(h.MetadataSize, 0)
-		if err != nil {
-			pc.noMetadata = true
-			return
-		}
-		t.meta = a
-	} else if t.meta.Size() != h.MetadataSize {
-		pc.noMetadata = true
-		return
-	}
+	pc.metaSize = h.MetadataSize
+	t.pickMetadataLocked()
 	t.requestMetadataLocked(pc)
 }
 
-// requestMetadataLocked asks pc for the pieces of the info dictionary no
-// other peer was asked for lately.
-func (t *Torrent) requestMetadataLocked(pc *peerConn) {
-	if t.meta == nil || pc.noMetadata || t.info != nil {
+// pickMetadataLocked chooses the size of the info dictionary to assemble:
+// the current one while a peer naming it can serve it, else the one most
+// such peers name (the smaller of a tie).
+func (t *Torrent) pickMetadataLocked() {
+	if t.info != nil || t.metaDead {
 		return
+	}
+	cur := 0
+	if t.meta != nil {
+		cur = t.meta.Size()
+	}
+	counts := map[int]int{}
+	for _, pc := range t.peers {
+		if pc.canServeMetadata() {
+			if pc.metaSize == cur {
+				return
+			}
+			counts[pc.metaSize]++
+		}
+	}
+	best, n := 0, 0
+	for size, k := range counts {
+		if k > n || k == n && size < best {
+			best, n = size, k
+		}
+	}
+	if best == 0 {
+		return
+	}
+	a, err := peer.NewMetadataAssembler(best, 0)
+	if err != nil {
+		return
+	}
+	t.resetMetadataLocked(a)
+}
+
+// resetMetadataLocked starts the assembly over with a, nil for none.
+func (t *Torrent) resetMetadataLocked(a *peer.MetadataAssembler) {
+	t.meta = a
+	clear(t.metaReqs)
+	t.metaFrom = nil
+	if a != nil {
+		t.metaFrom = make([]blockRecord, a.Pieces())
+	}
+	t.metaSource = nil
+}
+
+// requestMetadataLocked asks pc for pieces of the info dictionary not
+// asked of anyone.
+func (t *Torrent) requestMetadataLocked(pc *peerConn) {
+	if t.meta == nil || t.info != nil || !pc.canServeMetadata() || pc.metaSize != t.meta.Size() {
+		return
+	}
+	if t.metaSingle {
+		// After a mismatch of pieces from several peers, one peer sends
+		// them all, so that the next mismatch names it.
+		if s := t.metaSource; s == nil || !s.canServeMetadata() || s.metaSize != t.meta.Size() {
+			t.meta.Reset()
+			clear(t.metaReqs)
+			clear(t.metaFrom)
+			t.metaSource = pc
+		} else if s != pc {
+			return
+		}
 	}
 	now := time.Now()
 	sent := 0
 	for _, i := range t.meta.Missing(nil) {
-		if at, ok := t.metaReqs[i]; ok && now.Sub(at) < metadataRetry {
+		if _, ok := t.metaReqs[i]; ok {
 			continue
 		}
 		b := peer.AppendMetadataMessage(nil, &peer.MetadataMessage{Type: peer.MetadataRequest, Piece: i})
 		if err := pc.c.SendExtended(peer.ExtMetadata, b); err != nil {
-			pc.noMetadata = true
+			t.noMetadataLocked(pc)
 			return
 		}
-		t.metaReqs[i] = now
+		t.metaReqs[i] = metaReq{pc: pc, at: now}
 		if sent++; sent >= 4 {
 			return
 		}
 	}
+}
+
+// noMetadataLocked stops asking pc for the info dictionary, and gives
+// what was asked of it to others.
+func (t *Torrent) noMetadataLocked(pc *peerConn) {
+	pc.noMetadata = true
+	t.dropMetadataReqsLocked(pc)
+}
+
+// dropMetadataReqsLocked forgets the ut_metadata requests sent to pc.
+func (t *Torrent) dropMetadataReqsLocked(pc *peerConn) {
+	for i, r := range t.metaReqs {
+		if r.pc == pc {
+			delete(t.metaReqs, i)
+		}
+	}
+}
+
+// tickMetadataLocked strikes the peers of requests unanswered for
+// metadataRetry, once a tick each, so that their pieces are asked of
+// others, and picks the size anew if no peer can serve this one.
+func (t *Torrent) tickMetadataLocked(now time.Time) {
+	if t.info != nil {
+		return
+	}
+	for i, r := range t.metaReqs {
+		if now.Sub(r.at) < metadataRetry {
+			continue
+		}
+		delete(t.metaReqs, i)
+		if !r.pc.metaStruck.Equal(now) {
+			r.pc.metaStruck = now
+			r.pc.metaStrikes++
+		}
+	}
+	t.pickMetadataLocked()
 }
 
 func (t *Torrent) onMetadataLocked(pc *peerConn, mm *peer.MetadataMessage) {
@@ -133,17 +264,22 @@ func (t *Torrent) onMetadataLocked(pc *peerConn, mm *peer.MetadataMessage) {
 		}
 		_ = pc.c.SendExtended(peer.ExtMetadata, peer.AppendMetadataMessage(nil, reply))
 	case peer.MetadataReject:
-		delete(t.metaReqs, mm.Piece)
-		pc.noMetadata = true
+		t.noMetadataLocked(pc)
 	case peer.MetadataData:
 		if t.meta == nil || t.info != nil {
 			return
 		}
-		delete(t.metaReqs, mm.Piece)
-		if err := t.meta.Add(mm); err != nil {
-			pc.noMetadata = true
+		if r, ok := t.metaReqs[mm.Piece]; !ok || r.pc != pc {
+			// Not asked of this peer (or no longer): dropped, so that no
+			// peer can overwrite what another sent.
 			return
 		}
+		delete(t.metaReqs, mm.Piece)
+		if err := t.meta.Add(mm); err != nil {
+			t.noMetadataLocked(pc)
+			return
+		}
+		t.metaFrom[mm.Piece] = blockRecord{from: banAddr(pc), sum: sha1.Sum(mm.Data)}
 		if !t.meta.Complete() {
 			t.requestMetadataLocked(pc)
 			return
@@ -151,16 +287,17 @@ func (t *Torrent) onMetadataLocked(pc *peerConn, mm *peer.MetadataMessage) {
 		info, err := t.meta.Info(t.ih, t.ih2)
 		if err != nil {
 			if errors.Is(err, peer.ErrMetadataHash) {
-				// Some peer sent a bad piece; which one is not known, so
-				// all of them are fetched again.
-				clear(t.metaReqs)
+				t.metadataMismatchLocked()
 			} else {
-				t.meta = nil
+				// It hashes to the info hash yet is no info dictionary:
+				// no peer can send a better one.
+				t.metaDead = true
+				t.resetMetadataLocked(nil)
 			}
 			return
 		}
-		t.meta = nil
-		clear(t.metaReqs)
+		t.metadataBanLocked(info.Bytes())
+		t.resetMetadataLocked(nil)
 		if err := t.setInfoLocked(info); err != nil {
 			return
 		}
@@ -176,6 +313,66 @@ func (t *Torrent) onMetadataLocked(pc *peerConn, mm *peer.MetadataMessage) {
 			}
 		}
 	}
+}
+
+// metadataMismatchLocked handles an info dictionary assembled that does
+// not hash to the info hash: a peer that sent it all is banned; pieces of
+// several peers are recorded, to be compared with the true ones, and
+// fetched again from one peer at a time. The assembly starts over, its
+// size chosen anew.
+func (t *Torrent) metadataMismatchLocked() {
+	size := t.meta.Size()
+	only, one := t.metaFrom[0].from, true
+	for _, f := range t.metaFrom[1:] {
+		if f.from != only {
+			one = false
+		}
+	}
+	if one && only.IsValid() {
+		for _, o := range t.peers {
+			if banAddr(o) == only {
+				t.noMetadataLocked(o)
+			}
+		}
+		t.c.ban(only, errors.New("sent metadata that does not match the info hash"))
+	} else {
+		if t.metaRecords == nil {
+			t.metaRecords = map[metaKey][]blockRecord{}
+		}
+		for i, f := range t.metaFrom {
+			k := metaKey{size, i}
+			recs, ok := t.metaRecords[k]
+			if len(recs) >= 8 || !ok && len(t.metaRecords) >= maxMetadataRecords {
+				continue
+			}
+			t.metaRecords[k] = append(recs, f)
+		}
+		t.metaSingle = true
+	}
+	t.resetMetadataLocked(nil)
+	t.pickMetadataLocked()
+	for _, o := range t.peers {
+		t.requestMetadataLocked(o)
+	}
+}
+
+// metadataBanLocked bans the peers that sent pieces of failed assemblies
+// other than those of raw, the true info dictionary.
+func (t *Torrent) metadataBanLocked(raw []byte) {
+	for k, recs := range t.metaRecords {
+		var good [20]byte
+		piece, ok := peer.MetadataPiece(raw, k.piece)
+		ok = ok && k.size == len(raw)
+		if ok {
+			good = sha1.Sum(piece)
+		}
+		for _, r := range recs {
+			if !ok || r.sum != good {
+				t.c.ban(r.from, fmt.Errorf("sent a bad piece %d of the metadata", k.piece))
+			}
+		}
+	}
+	t.metaRecords = nil
 }
 
 // sendPexLocked sends pc the peers connected since the last message, and

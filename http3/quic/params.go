@@ -2,6 +2,7 @@ package quic
 
 import (
 	"bytes"
+	"math"
 	"time"
 )
 
@@ -155,7 +156,10 @@ func parseParams(b []byte, isClient bool) (transportParams, error) {
 		case paramOriginalDCID:
 			p.originalDCID, p.hasOriginalDCID, serverOnly = bytes.Clone(v), true, true
 		case paramMaxIdleTimeout:
-			p.maxIdleTimeout = time.Duration(intValue()) * time.Millisecond
+			// Any varint of milliseconds; one past what a Duration holds
+			// saturates rather than wrapping to a negative or short one.
+			ms := intValue()
+			p.maxIdleTimeout = time.Duration(min(ms, uint64(math.MaxInt64/time.Millisecond))) * time.Millisecond
 		case paramStatelessResetToken:
 			if len(v) != statelessResetTokenLen {
 				vr.bad = true

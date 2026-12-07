@@ -67,7 +67,11 @@ var submitSites = []submitSite{
 	{"http/h2_server.go", "h2ServerConn.scheduleFlush", "sidepool.Flush().GoTask",
 		[]string{onEngine, onHandlers, onClient, onNotify, onGoroutine}, onFlush, true},
 	{"grpc/transport.go", "transport.run", "pool.GoTask", []string{onEngine}, onHandlers, true},
-	{"arpc/client.go", "Client.runTask", "pool.GoTask", []string{onEngine}, onHandlers, true},
+	// arpc tries the handler pool first, which never waits, refusing the
+	// request when it is full; a pool without TryGo is given the task, and
+	// must not wait in GoTask (see Client.SetTaskPool).
+	{"arpc/client.go", "Client.submit", "tp.TryGo", []string{onEngine}, onHandlers, false},
+	{"arpc/client.go", "Client.submit", "pool.GoTask", []string{onEngine}, onHandlers, true},
 
 	// The loop's own submissions for Hand.
 	{"core/hand.go", "offerHand", "tp.TryGo", []string{onLoop}, toAnyPool, false},

@@ -3,6 +3,7 @@ package ice
 import (
 	"errors"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -107,8 +108,14 @@ func (a *Agent) handleRequest(local LocalID, from netip.AddrPort, m *stun.Messag
 
 	a.sendSuccess(local, from, m)
 
-	r := a.remoteAt(from)
+	r := a.remoteIndex[from]
 	if r == nil {
+		if !a.roomForRemote() {
+			// Answered, but not learned: the remote candidates are
+			// bounded, so a peer checking from ever new ports cannot
+			// grow the agent (Config.MaxRemoteCandidates).
+			return nil
+		}
 		// A peer-reflexive candidate (RFC 8445 section 7.3.1.3): an
 		// address of the peer's no signaling named, such as a NAT's
 		// mapping toward this agent.
@@ -122,7 +129,7 @@ func (a *Agent) handleRequest(local LocalID, from netip.AddrPort, m *stun.Messag
 			Port:       from.Port(),
 			Type:       PeerReflexive,
 		}
-		a.remotes = append(a.remotes, r)
+		a.addRemote(r)
 	}
 	l := a.localFor(local, from)
 	if l == nil {
@@ -188,13 +195,48 @@ func (a *Agent) cancelChecks(p *pair) {
 	}
 }
 
-func (a *Agent) remoteAt(addr netip.AddrPort) *Candidate {
-	for _, r := range a.remotes {
-		if r.AddrPort() == addr {
-			return r
-		}
+// addRemote records the remote candidate r, whose address is not yet known.
+func (a *Agent) addRemote(r *Candidate) {
+	if a.remoteIndex == nil {
+		a.remoteIndex = make(map[netip.AddrPort]*Candidate)
 	}
-	return nil
+	a.remotes = append(a.remotes, r)
+	a.remoteIndex[r.AddrPort()] = r
+}
+
+// roomForRemote reports whether one more remote candidate may be added
+// under Config.MaxRemoteCandidates. At the limit it makes room by dropping
+// the oldest peer-reflexive candidate that no pair uses any longer, its
+// pairs pruned by MaxPairs; the peer checks from it again if it matters.
+// It costs O(pairs + remotes), and only at the limit.
+func (a *Agent) roomForRemote() bool {
+	if len(a.remotes) < a.cfg.MaxRemoteCandidates {
+		return true
+	}
+	if a.paired == nil {
+		a.paired = make(map[*Candidate]struct{})
+	}
+	clear(a.paired)
+	for _, p := range a.pairs {
+		a.paired[p.remote] = struct{}{}
+	}
+	if a.selected != nil {
+		a.paired[a.selected.remote] = struct{}{}
+	}
+	for i, r := range a.remotes {
+		if r.Type != PeerReflexive {
+			continue
+		}
+		if _, ok := a.paired[r]; ok {
+			continue
+		}
+		delete(a.remoteIndex, r.AddrPort())
+		a.remotes = slices.Delete(a.remotes, i, i+1)
+		clear(a.paired)
+		return true
+	}
+	clear(a.paired)
+	return false
 }
 
 func (a *Agent) sendSuccess(local LocalID, to netip.AddrPort, req *stun.Message) {

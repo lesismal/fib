@@ -76,6 +76,18 @@ func (h *HandlerFuncs) OnWritable(c *Conn) {
 type phase uint8
 
 const (
+	// maxAllowedFast bounds the pieces a peer may allow fast (BEP 6):
+	// clients allow some 10 (libtorrent 5); past the bound an allowed_fast
+	// message is ignored.
+	maxAllowedFast = 64
+	// maxExtensions bounds the extensions an extended handshake (BEP 10)
+	// may name, and those kept from all of a peer's handshakes together:
+	// a handshake naming more is a protocol error, and a later one adds
+	// what earlier ones named only up to the bound.
+	maxExtensions = 128
+)
+
+const (
 	phaseMSEInit phase = iota
 	phaseMSERecv
 	phaseHandshake
@@ -406,7 +418,9 @@ func (c *Conn) onMessage(m *Message) error {
 		if c.allowedFast == nil {
 			c.allowedFast = make(map[uint32]struct{})
 		}
-		c.allowedFast[m.Index] = struct{}{}
+		if len(c.allowedFast) < maxAllowedFast {
+			c.allowedFast[m.Index] = struct{}{}
+		}
 	case MsgExtended:
 		if !c.Extended() {
 			c.mu.Unlock()
@@ -418,9 +432,18 @@ func (c *Conn) onMessage(m *Message) error {
 				c.mu.Unlock()
 				return err
 			}
+			if len(h.M) > maxExtensions {
+				c.mu.Unlock()
+				return ErrProtocol
+			}
 			if c.remoteExt != nil && h.M != nil {
-				// A later handshake updates the extensions it names.
+				// A later handshake updates the extensions it names; the
+				// rest are kept, up to maxExtensions in all, so that
+				// handshakes of new names each do not pile up.
 				for k, v := range c.remoteExt.M {
+					if len(h.M) >= maxExtensions {
+						break
+					}
 					if _, ok := h.M[k]; !ok {
 						h.M[k] = v
 					}

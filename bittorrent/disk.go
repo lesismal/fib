@@ -164,7 +164,7 @@ func (d *diskPool) close() {
 // however many pieces are under way; a piece without one has each block
 // written as it comes. Called with t.mu held.
 func (c *Client) allocPieceBuf(t *Torrent, p *partial) {
-	n := t.info.PieceLength
+	n := t.info.MaxPieceSize()
 	if c.pieceBufs.Add(n) > c.cfg.DiskQueueBytes {
 		c.pieceBufs.Add(-n)
 		return

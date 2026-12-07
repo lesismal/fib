@@ -47,6 +47,12 @@ const (
 	// outstanding. Connections beyond them wait in the listen backlog, so this
 	// only bounds how many one completion round can admit.
 	acceptsPerListener = 32
+	// acceptRetryMin and acceptRetryMax bound how long an accept slot that
+	// could not be posted again, for want of a socket or because AcceptEx
+	// failed, waits before it is tried again: from the first, doubling with
+	// each failure in a row, up to the second.
+	acceptRetryMin = 10 * time.Millisecond
+	acceptRetryMax = time.Second
 	// closeDrainTimeout bounds how long Close waits for the kernel to report
 	// the operations it cancelled.
 	closeDrainTimeout = 5 * time.Second
@@ -102,6 +108,11 @@ type acceptOp struct {
 	socket   syscall.Handle
 	received uint32
 	addrs    [2 * acceptAddrLen]byte
+	// retry is how long the slot waited before its last attempt to post
+	// again, zero once one succeeds, and timer the wait for its next; see
+	// repostAccept. Event-loop ownership.
+	retry time.Duration
+	timer *time.Timer
 }
 
 const acceptAddrLen = int(unsafe.Sizeof(syscall.RawSockaddrAny{})) + 16
@@ -739,14 +750,45 @@ func (e *Engine) completeAccept(op *acceptOp, err error) {
 			e.accepted.leave()
 		}
 	}
-	// Keep the listener's accepts topped up. A client that resets between
-	// connecting and being accepted fails only its own AcceptEx, so one retry
-	// is worth making before the slot is given up.
+	e.repostAccept(op)
+}
+
+// repostAccept keeps the listener's accepts topped up by posting op again. A
+// client that resets between connecting and being accepted fails only its
+// own AcceptEx, so a second attempt is made at once. When that fails too,
+// say for want of sockets in a flood, the slot is not given up, which would
+// leave the listener, once every slot had gone the same way, accepting
+// nothing until the engine restarted: it is tried again after a wait that
+// doubles with each failure in a row. Callers run on the event loop.
+func (e *Engine) repostAccept(op *acceptOp) {
+	op.timer = nil
+	if e.stopping.Load() || op.listener.closed {
+		return
+	}
 	for attempt := 0; attempt < 2; attempt++ {
 		if e.postAccept(op) == nil {
+			op.retry = 0
 			return
 		}
 	}
+	op.retry = nextAcceptRetry(op.retry)
+	op.timer = time.AfterFunc(op.retry, func() {
+		// A loop that has closed its queue is gone, and the slot with it.
+		e.request(command{kind: commandRun, run: func() { e.repostAccept(op) }})
+	})
+}
+
+// nextAcceptRetry is how long an accept slot waits before its next attempt,
+// after waiting last before its previous one: acceptRetryMin first, then
+// twice the last wait, up to acceptRetryMax.
+func nextAcceptRetry(last time.Duration) time.Duration {
+	switch {
+	case last < acceptRetryMin:
+		return acceptRetryMin
+	case last >= acceptRetryMax/2:
+		return acceptRetryMax
+	}
+	return 2 * last
 }
 
 // acceptedPeer is the address of the peer an AcceptEx accepted, which it
@@ -790,7 +832,7 @@ func (e *Engine) adopt(l *winListener, s syscall.Handle) error {
 	c.readOp = ioOp{kind: opRead, conn: c}
 	c.writeOp = ioOp{kind: opWrite, conn: c}
 	e.conns[c] = struct{}{}
-	c.handler.OnOpen(c)
+	openConnection(c)
 	c.rearmRead()
 	return nil
 }

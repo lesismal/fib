@@ -42,6 +42,52 @@
   them: a datagram from a new address past it is dropped before any handler or Filter hears of
   it, and counted in `Stats.UDPPeersRefused`. Peers `OpenUDPPeer` opens are counted, not refused.
 
+### Security: medium-severity fixes from the same scan
+
+- **websocket**: a `Sec-WebSocket-Key` longer than 24 characters that was valid base64 panicked
+  the handshake (base64 decoded past a 16-byte array); the length is now checked first.
+- **http**: the HTTP/1 client decoded a transfer-coded response (`gzip, chunked`) whole on each
+  read, so ~32 KB of gzip delivered 16 MiB ahead of the reader. A streamed coded body is now kept
+  coded and decoded as it is taken, a 32 KiB piece per `OnBody` call or `len(p)` per `Read`, and
+  pacing counts its coded bytes. A malformed or oversized coded body now fails when the reader
+  reaches it, not when it arrives; the stream threshold compares coded bytes.
+- **http3/quic**: an ACK whose ack_delay overflowed once scaled made the RTT negative-adjusted to
+  years, so the idle timeout and `CloseWhenDone` never fired. The delay saturates, RTT samples are
+  held to 60s, PTO to 120s and its backoff to 10 minutes; the peer's max_idle_timeout saturates.
+- **kcp**: a 6- or 7-byte datagram panicked `peekConv`; and any datagram from a client's address
+  starting another conversation replaced its live session. `ServerConfig.ReplaceAfter`
+  (`DefaultReplaceAfter`, 5s; negative never) now lets a new conversation replace a session only
+  once it is closed or has received no valid segment for that long, so a client restarting on the
+  same address waits up to that long. Datagram buffers go back to the pool on every return.
+- **bittorrent**: `metainfo.MaxPieceLength` (64 MiB) caps a torrent's piece length, which could be
+  up to 2^60 and crashed or exhausted memory; buffers are sized by `Info.MaxPieceSize()`. Magnet
+  metadata can no longer be blocked or poisoned: sizes are tracked per peer, only pieces requested
+  from a peer are accepted from it, a mismatch bans the peer that sent it (or, with several, the
+  one whose piece proves wrong once the real info arrives), and peers that never answer stop being
+  asked. Early `have`s, `allowed_fast` (64) and extension names (128) are capped.
+- **media/hls**: `OnSubscribe` was asked only when a stream's muxer started, so anyone could then
+  fetch its playlists and segments. Every playlist and file request is now authorized through the
+  new `hub.Hub.Authorize`; playlists carry the request's query (minus `_HLS_*`, and `format` for
+  files) on the URIs they name, so a token reaches segment requests; segment session names come
+  from crypto/rand; muxers waiting for a publisher are capped at `MaxPlayWaiters`.
+- **media/srt**: a forged handshake from a session's address closed the session before any
+  cookie check; the old session now ends only when a cookie-verified caller replaces it.
+- **core**: `OnData` kept being called after `Close` for up to 256 KiB of the same read round; it
+  now stops at once. A panic in `OnOpen`, `OnHangup`, a dial's done callback or a binding's
+  `Filter` crashed the process; it now closes that connection or refuses that peer and is logged.
+  On Windows, a listener whose AcceptEx re-posts failed twice lost the slot for good; it now
+  retries with backoff. The Unix accept loop goes on past `ECONNABORTED` and Linux's pending
+  network errors.
+- **webrtc/ice**: peer-reflexive remote candidates grew without bound; `Config.MaxRemoteCandidates`
+  (default twice `MaxPairs`) caps all remote candidates, `AddRemoteCandidate` returns
+  `ErrTooManyCandidates` past it, and lookups use a map.
+- **arpc**: no per-connection limit on streams or in-flight async requests, and a full handler
+  pool stalled the reading worker. `Handler.SetMaxConcurrentStreams` (`DefaultMaxConcurrentStreams`,
+  100) and `SetMaxConcurrentRequests` (`DefaultMaxConcurrentRequests`, 1024) refuse the excess
+  (`ErrTooManyRequests`, EOF for a stream); dispatch uses the pool's `TryGo`, answering
+  `ErrServerBusy` when it is full instead of waiting. A custom pool that only overrides `GoTask`
+  no longer sees handler tasks when it also has `TryGo`.
+
 ### Added: post-quantum key exchange in fib's own TLS handshakes
 
 - The TLS 1.3 client and server handshakes that run without a goroutine (TCP and QUIC) now do the

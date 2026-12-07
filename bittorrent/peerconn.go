@@ -27,6 +27,9 @@ const (
 	// metadataRetry is how long a ut_metadata request waits before it is
 	// sent to another peer.
 	metadataRetry = 10 * time.Second
+	// maxEarlyHaves bounds the have messages kept of a peer before the
+	// info dictionary is known.
+	maxEarlyHaves = 1024
 )
 
 // peerConn is the torrent's side of a connection: what the peer has, what
@@ -45,8 +48,10 @@ type peerConn struct {
 	rawBits  []byte // a bitfield that came before the info dictionary
 	haveAll  bool
 	haveNone bool
-	haves    []uint32
-	seed     bool
+	// haves are the pieces of have messages that came before the info
+	// dictionary, at most maxEarlyHaves of them.
+	haves map[uint32]struct{}
+	seed  bool
 
 	pending map[peer.Request]time.Time
 	// owned are the pieces the peer reserved (partial.owner), and prioGen
@@ -60,12 +65,18 @@ type peerConn struct {
 	hashing   int             // its hash requests being answered on the disk pool
 	fastSet   map[uint32]bool // pieces this side allowed fast
 
-	down, up          rate
-	downTotal         int64
-	upTotal           int64
-	lastUnchoke       time.Time
-	pex               peer.PexState
-	noMetadata        bool
+	down, up    rate
+	downTotal   int64
+	upTotal     int64
+	lastUnchoke time.Time
+	pex         peer.PexState
+	noMetadata  bool
+	// metaSize is the info dictionary's size by the peer's extended
+	// handshake; metaStrikes its ut_metadata requests unanswered, the
+	// last struck at metaStruck.
+	metaSize          int
+	metaStrikes       int
+	metaStruck        time.Time
 	closed            bool
 	contributedBlocks int
 }
@@ -90,7 +101,7 @@ func (pc *peerConn) applyInfoLocked(n int) {
 	default:
 		pc.bits = peer.NewBitfield(n)
 	}
-	for _, i := range pc.haves {
+	for i := range pc.haves {
 		pc.bits.Set(int(i))
 	}
 	pc.rawBits, pc.haves = nil, nil
@@ -332,6 +343,7 @@ func (t *Torrent) OnClose(c *peer.Conn, err error) {
 			delete(t.hashReqs, k)
 		}
 	}
+	t.dropMetadataReqsLocked(pc)
 	if cand := t.pool[pc.listen]; cand != nil && cand.conn == pc {
 		cand.connected = false
 		cand.conn = nil
@@ -456,7 +468,15 @@ func (t *Torrent) OnMessage(c *peer.Conn, m *peer.Message) {
 
 func (t *Torrent) onHaveLocked(pc *peerConn, i int) {
 	if t.info == nil {
-		pc.haves = append(pc.haves, uint32(i))
+		// Kept for when the piece count is known: each piece once, and
+		// past maxEarlyHaves no more; a peer with more should have sent
+		// a bitfield, and what it said is only a hint until then.
+		if pc.haves == nil {
+			pc.haves = make(map[uint32]struct{})
+		}
+		if len(pc.haves) < maxEarlyHaves {
+			pc.haves[uint32(i)] = struct{}{}
+		}
 		return
 	}
 	if i < 0 || i >= len(t.pieces) {

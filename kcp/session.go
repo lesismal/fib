@@ -118,6 +118,10 @@ type Session struct {
 	epoch   time.Time
 	idle    time.Duration
 	heardAt time.Time
+	// validAt is when the peer last sent a segment the conversation's KCP
+	// took: what a Server goes by before it lets another conversation
+	// from the same address replace this one.
+	validAt time.Time
 
 	timer   *time.Timer
 	timerAt time.Time
@@ -170,6 +174,7 @@ func newSession(cfg Config, conv uint32, remote netip.AddrPort) (*Session, error
 		s.writeQueue = 2 * s.k.SendWindow()
 	}
 	s.heardAt = s.epoch
+	s.validAt = s.epoch
 	s.timer = time.AfterFunc(time.Hour, s.onTimer)
 	s.timer.Stop()
 	return s, nil
@@ -275,8 +280,16 @@ func (s *Session) input(fc *fib.Connection, dgrams ...[]byte) {
 	t, now := s.now()
 	s.heardAt = t
 	waited := s.k.WaitSend()
+	valid := false
 	for _, d := range dgrams {
-		s.fr.decode(d, func(p []byte) { _ = s.k.Input(p, now) })
+		s.fr.decode(d, func(p []byte) {
+			if s.k.Input(p, now) == nil {
+				valid = true
+			}
+		})
+	}
+	if valid {
+		s.validAt = t
 	}
 	if s.cfg.OnMessage != nil {
 		s.takeMessages()
@@ -480,6 +493,15 @@ func (s *Session) Close() error {
 	s.closeLocked(nil)
 	s.unlock()
 	return nil
+}
+
+// replaceable reports whether a new conversation from the peer's address
+// may replace the session: it is closed, or it has taken no valid segment
+// of its peer's for quiet (never, when quiet is negative).
+func (s *Session) replaceable(quiet time.Duration) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed || (quiet >= 0 && time.Since(s.validAt) >= quiet)
 }
 
 func (s *Session) closeWith(err error) {

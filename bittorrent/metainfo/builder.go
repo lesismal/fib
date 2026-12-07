@@ -38,7 +38,8 @@ type Builder struct {
 	Version Version
 	// PieceLength is the piece length; 0 picks the smallest power of two
 	// of at least 16 KiB that makes fewer than 2048 pieces, up to 16 MiB.
-	// A v2 or hybrid torrent needs a power of two of at least 16 KiB.
+	// A v2 or hybrid torrent needs a power of two of at least 16 KiB; no
+	// torrent may have one over MaxPieceLength.
 	PieceLength int64
 	// Name is the torrent's name; by default the base name of the file or
 	// directory.
@@ -148,6 +149,9 @@ func (b *Builder) BuildContext(ctx context.Context, fsys fs.FS, root string) (*M
 	pl := b.PieceLength
 	if pl == 0 {
 		pl = ChoosePieceLength(total)
+	}
+	if pl > MaxPieceLength {
+		return nil, fmt.Errorf("metainfo: piece length %d is over %d", pl, MaxPieceLength)
 	}
 	if pl <= 0 || b.Version != V1 && (pl < BlockSize || pl&(pl-1) != 0) {
 		return nil, fmt.Errorf("metainfo: piece length %d is not a power of two of at least 16 KiB", pl)

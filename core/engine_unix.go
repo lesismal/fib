@@ -795,6 +795,11 @@ func (e *Engine) acceptConnections(listenFD int) {
 		if err == syscall.EINTR {
 			continue
 		}
+		if err != nil && acceptRetryable(err) {
+			// The listener is edge-triggered: stopping here would leave
+			// the clients queued behind this one until the next arrives.
+			continue
+		}
 		if err != nil {
 			return
 		}
@@ -876,7 +881,7 @@ func (e *Engine) admit(c *Connection, fd int) {
 		return
 	}
 	e.trackConnection(fd, c)
-	c.handler.OnOpen(c)
+	openConnection(c)
 }
 
 // detach releases a closed connection's descriptor and its table slot.

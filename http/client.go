@@ -2409,6 +2409,11 @@ func newClientStream(cc *clientConn, r *clientRequest, head *stdhttp.Response, c
 		Buffer:    config.StreamResponseBodyBuffer,
 	}, hooks)
 	s.cr.block = r.block
+	if coding := cc.parser.coding; credit == nil && coding != "" {
+		// An HTTP/1 body the parser hands on coded; the stream decodes it as it
+		// is taken, within MaxStreamedBodyBytes.
+		s.setCoding(coding, config.MaxStreamedBodyBytes)
+	}
 	return s
 }
 

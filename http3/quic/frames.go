@@ -472,8 +472,21 @@ func (c *Conn) handleAckFrame(space int, r *reader, ecn bool, now time.Time) err
 	if c.peerParams != nil {
 		exp = c.peerParams.ackDelayExponent
 	}
-	ackDelay := time.Duration(delay<<exp) * time.Microsecond
-	return c.onAckReceived(space, ranges, ackDelay, now)
+	return c.onAckReceived(space, ranges, scaledAckDelay(delay, exp), now)
+}
+
+// scaledAckDelay is an ACK frame's ack_delay field scaled by the peer's
+// ack_delay_exponent (RFC 9000 section 19.3), saturating at maxRTT: the
+// field is any varint, and shifted and scaled to nanoseconds it would
+// overflow a Duration, to a negative delay or a wrapped one. No delay above
+// an RTT sample's ceiling can matter, since it is subtracted only from a
+// sample larger than it.
+func scaledAckDelay(delay, exp uint64) time.Duration {
+	const limit = uint64(maxRTT / time.Microsecond)
+	if exp >= 64 || delay > limit>>exp {
+		return maxRTT
+	}
+	return time.Duration(delay<<exp) * time.Microsecond
 }
 
 // handleAckFrequency takes the peer's request for how often this side

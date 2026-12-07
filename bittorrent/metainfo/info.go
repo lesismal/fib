@@ -116,6 +116,14 @@ var (
 // overflow.
 const maxLength = 1 << 60
 
+// MaxPieceLength is the largest piece length an info dictionary may have:
+// 64 MiB. A piece is held in memory whole while it is checked and
+// assembled, so a torrent (or a magnet link's metadata from an unknown
+// swarm) that names a larger one is refused rather than allowed to make a
+// client allocate it. Torrents of any size in use stay far below it;
+// Builder picks at most 16 MiB.
+const MaxPieceLength = 64 << 20
+
 // infoWire is the info dictionary as bencoded. Pointers tell a key that
 // is absent from one that is empty.
 type infoWire struct {
@@ -263,7 +271,7 @@ func (info *Info) check(hasLength bool) error {
 	if !validName(info.Name) {
 		return fmt.Errorf("metainfo: invalid name %q", info.Name)
 	}
-	if info.PieceLength <= 0 || info.PieceLength > maxLength {
+	if info.PieceLength <= 0 || info.PieceLength > MaxPieceLength {
 		return fmt.Errorf("metainfo: invalid piece length %d", info.PieceLength)
 	}
 	switch info.MetaVersion {
@@ -478,6 +486,11 @@ func (info *Info) PieceCount() int { return info.pieces }
 
 // PieceOffset returns where piece i starts in the torrent's data.
 func (info *Info) PieceOffset(i int) int64 { return int64(i) * info.PieceLength }
+
+// MaxPieceSize returns the length of the longest piece: the piece length,
+// or the torrent's total length when that is shorter. A buffer of this
+// size holds any piece of the torrent.
+func (info *Info) MaxPieceSize() int64 { return min(info.PieceLength, info.total) }
 
 // PieceSize returns the length of piece i: the piece length but for the
 // last piece, and in a v2-only torrent the last piece of each file. It is

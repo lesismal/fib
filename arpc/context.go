@@ -22,10 +22,19 @@ type Context struct {
 	index       int
 	handlers    []HandlerFunc
 	responseErr any
+	// counted says the Context is one of its Client's requests on the task
+	// pool, which run gives back once done.
+	counted bool
+	// runFn is RunTask as a func, made once for the Context and kept as it
+	// is pooled, for a pool that takes a func.
+	runFn func()
 }
 
 func newContext(c *Client, msg *Message, handlers []HandlerFunc) *Context {
 	ctx := contextPool.Get().(*Context)
+	if ctx.runFn == nil {
+		ctx.runFn = ctx.RunTask
+	}
 	ctx.Client = c
 	ctx.Message = msg
 	ctx.handlers = handlers
@@ -38,7 +47,8 @@ func (ctx *Context) Release() {
 	if ctx.Message != nil {
 		ctx.Message.Release()
 	}
-	*ctx = Context{}
+	runFn := ctx.runFn
+	*ctx = Context{runFn: runFn}
 	contextPool.Put(ctx)
 }
 
@@ -47,14 +57,27 @@ func (ctx *Context) RunTask() { ctx.run() }
 
 // run runs the chain, and then the context done callback.
 func (ctx *Context) run() {
-	handler := ctx.Client.Handler
+	c, counted := ctx.Client, ctx.counted
+	handler := c.Handler
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			recoverHandler("handler of "+ctx.Message.Method(), recovered)
 		}
 		handler.OnContextDone(ctx)
+		if counted {
+			c.inflight.Add(-1)
+		}
 	}()
 	ctx.Next()
+}
+
+// refuse answers a request its chain will not run for with the error
+// response err, drops a notify, and is done with the Context.
+func (ctx *Context) refuse(err error) {
+	if ctx.Message.Cmd() == CmdRequest {
+		_ = ctx.Error(err)
+	}
+	ctx.Client.Handler.OnContextDone(ctx)
 }
 
 // ResponseError returns what Error, or Write with an error, sent.
