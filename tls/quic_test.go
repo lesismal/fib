@@ -298,7 +298,8 @@ func TestQUICClientAgainstCryptoTLS(t *testing.T) {
 				}
 				quicCheck(t, cli, srv)
 				state := client.ConnectionState()
-				if state.Version != stdtls.VersionTLS13 || state.NegotiatedProtocol != "h3test" || len(state.PeerCertificates) != 1 {
+				if state.Version != stdtls.VersionTLS13 || state.NegotiatedProtocol != "h3test" || len(state.PeerCertificates) != 1 ||
+					state.CurveID != stdtls.X25519MLKEM768 {
 					t.Fatalf("state %+v", state)
 				}
 			})
@@ -318,7 +319,8 @@ func TestQUICServerAgainstCryptoTLS(t *testing.T) {
 				}
 				quicCheck(t, cli, srv)
 				state := server.ConnectionState()
-				if state.Version != stdtls.VersionTLS13 || state.NegotiatedProtocol != "h3test" || state.ServerName != "localhost" {
+				if state.Version != stdtls.VersionTLS13 || state.NegotiatedProtocol != "h3test" || state.ServerName != "localhost" ||
+					state.CurveID != stdtls.X25519MLKEM768 {
 					t.Fatalf("state %+v", state)
 				}
 			})

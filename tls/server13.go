@@ -68,15 +68,7 @@ func nativeServer(config *stdtls.Config) bool {
 			return false
 		}
 	}
-	if len(config.CurvePreferences) != 0 {
-		for _, id := range config.CurvePreferences {
-			if curveOf(id) != nil {
-				return true
-			}
-		}
-		return false
-	}
-	return true
+	return anyGroup(config)
 }
 
 // serverVersions are the versions a server with config can serve without a
@@ -249,15 +241,7 @@ func newServerHSFor(config *stdtls.Config, conn net.Conn, tickets *ticketKeys, q
 	if q != nil {
 		h.allow13, h.allow12 = true, false
 	}
-	h.groups = handshakeCurves
-	if len(config.CurvePreferences) != 0 {
-		h.groups = nil
-		for _, id := range config.CurvePreferences {
-			if curveOf(id) != nil && !slices.Contains(h.groups, id) {
-				h.groups = append(h.groups, id)
-			}
-		}
-	}
+	h.groups = configGroups(config)
 	return h
 }
 
@@ -996,21 +980,12 @@ func (h *serverHS) serve(ch *clientHelloMsg, share *keyShare, pskIndex int, out 
 			return herr
 		}
 	}
-	curve := curveOf(share.group)
-	peer, err := curve.NewPublicKey(share.data)
-	if err != nil {
-		return fail(alertIllegalParameter, "invalid client key share: %v", err)
-	}
-	key, err := curve.GenerateKey(h.rander())
-	if err != nil {
-		return fail(alertInternalError, "%v", err)
-	}
-	shared, err := key.ECDH(peer)
-	if err != nil {
-		return fail(alertIllegalParameter, "key exchange failed: %v", err)
+	shared, public, herr := serverShare(groupOf(share.group), h.rander(), share.data)
+	if herr != nil {
+		return herr
 	}
 	h.group = share.group
-	return h.flight(key, shared, pskIndex, out)
+	return h.flight(public, shared, pskIndex, out)
 }
 
 // earlyWindow is how far the age a client reports for its ticket may be from
@@ -1240,7 +1215,7 @@ func (h *serverHS) keyLog(label string, secret []byte) {
 // flight sends the ServerHello and, under the handshake keys, the rest of the
 // server's side: EncryptedExtensions, Certificate, CertificateVerify and
 // Finished.
-func (h *serverHS) flight(key *ecdh.PrivateKey, shared []byte, pskIndex int, out *[]byte) *hsError {
+func (h *serverHS) flight(public, shared []byte, pskIndex int, out *[]byte) *hsError {
 	f := h.suite.hash
 	var b builder
 	b.u8(hsServerHello)
@@ -1259,7 +1234,7 @@ func (h *serverHS) flight(key *ecdh.PrivateKey, shared []byte, pskIndex int, out
 		b.u16(extKeyShare)
 		b.vec16(func(b *builder) {
 			b.u16(uint16(h.group))
-			b.vec16(func(b *builder) { b.raw(key.PublicKey().Bytes()) })
+			b.vec16(func(b *builder) { b.raw(public) })
 		})
 		if h.resumed {
 			b.u16(extPreSharedKey)
@@ -1685,6 +1660,7 @@ func (h *serverHS) connectionState() stdtls.ConnectionState {
 		ServerName:                 h.ch.serverName,
 		PeerCertificates:           h.peerCerts,
 		VerifiedChains:             h.peerChains,
+		CurveID:                    h.group,
 	}
 }
 

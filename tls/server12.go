@@ -128,7 +128,7 @@ func (h *serverHS) plan12(ch *clientHelloMsg) (*plan12, *hsError) {
 		return nil, nil
 	}
 	for _, g := range h.groups {
-		if slices.Contains(ch.groups, g) {
+		if curveOf(g) != nil && slices.Contains(ch.groups, g) {
 			p.group = g
 			break
 		}
@@ -542,5 +542,6 @@ func (h *serverHS) connectionState12() stdtls.ConnectionState {
 		TLSUnique:                  bytes.Clone(unique),
 		PeerCertificates:           h.peerCerts,
 		VerifiedChains:             h.peerChains,
+		CurveID:                    h.group,
 	}
 }

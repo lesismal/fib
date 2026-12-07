@@ -229,10 +229,7 @@ func nativeQUICClient(config *stdtls.Config) bool {
 	if config.ClientSessionCache != nil || config.EncryptedClientHelloConfigList != nil {
 		return false
 	}
-	if len(config.CurvePreferences) != 0 {
-		return slices.ContainsFunc(config.CurvePreferences, func(id stdtls.CurveID) bool { return curveOf(id) != nil })
-	}
-	return true
+	return anyGroup(config)
 }
 
 // QUICConn is the TLS handshake of one QUIC connection, with the methods and

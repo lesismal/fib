@@ -2,6 +2,26 @@
 
 ## Unreleased (v1.13.0)
 
+### Added: post-quantum key exchange in fib's own TLS handshakes
+
+- The TLS 1.3 client and server handshakes that run without a goroutine (TCP and QUIC) now do the
+  ML-KEM hybrids X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024, and MLKEM1024 alone,
+  laid out on the wire as `crypto/tls` lays them out. Before, they did X25519, P-256 and P-384
+  only: a client that offered a hybrid and X25519, as browsers do, was answered with X25519, and a
+  hybrid in `CurvePreferences` beside a classical group was dropped without a word.
+- With no `CurvePreferences`, the groups and their order are `crypto/tls`'s defaults:
+  X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519, P-256, P-384. The client's first
+  ClientHello carries the hybrid's share and, made of the same X25519 key, one for X25519 alone,
+  so a server without ML-KEM needs no HelloRetryRequest. `GODEBUG=tlsmlkem=0` and
+  `tlssecpmlkem=0` in the environment leave the hybrids out, as in `crypto/tls`.
+- TLS 1.2 and DTLS have no ML-KEM: a client that offers no TLS 1.3 lists no hybrid, and a
+  server's TLS 1.2 handshake takes the first ECDHE group it prefers after them.
+- `ConnectionState().CurveID` now reports the group for handshakes fib runs itself; it was zero.
+
+**Upgrading.** A first ClientHello is about 1.2 KiB larger (a hybrid share is 1,216 bytes), which
+in QUIC takes a second Initial packet. To keep the old groups, set `CurvePreferences` or
+`GODEBUG=tlsmlkem=0`.
+
 ### Added: agent skills and `fibskills`
 
 - `skills/fib`: a skill that teaches coding agents to write fib code that does not block a worker

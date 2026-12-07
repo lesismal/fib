@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -269,6 +270,11 @@ func NewDTLSClient(config *stdtls.Config, opts DTLSOptions) (*DTLSConn, error) {
 		return nil, fmt.Errorf("%w: %v", ErrDTLSConfig, err)
 	}
 	c.cli.version = stdtls.VersionTLS12
+	// DTLS 1.2 has no group with ML-KEM in it.
+	c.cli.groups = slices.DeleteFunc(slices.Clone(c.cli.groups), isKEM)
+	if len(c.cli.groups) == 0 {
+		return nil, fmt.Errorf("%w: no DTLS key exchange group in Config.CurvePreferences", ErrDTLSConfig)
+	}
 	c.cli.suites12 = dtlsSuitesFor(config)
 	if len(c.cli.suites12) == 0 {
 		return nil, fmt.Errorf("%w: no DTLS cipher suite in Config.CipherSuites", ErrDTLSConfig)

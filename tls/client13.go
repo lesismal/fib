@@ -38,7 +38,8 @@ import (
 // It implements the client side of RFC 8446 and RFC 5246 for what a client of
 // this package's record layer needs: the AES-GCM and ChaCha20-Poly1305 suites
 // of TLS 1.3, and the ECDHE suites of TLS 1.2 that use them or AES-CBC; X25519,
-// P-256 and P-384 key exchange, a HelloRetryRequest, ALPN, SNI, the server's
+// P-256 and P-384 key exchange, and in TLS 1.3 their hybrids with ML-KEM and
+// ML-KEM-1024 alone (kex.go), a HelloRetryRequest, ALPN, SNI, the server's
 // certificate verified against Config.RootCAs (or not, with InsecureSkipVerify)
 // and its signature checked, and for a server that asks for one, the client's
 // own certificate, from Config.Certificates or GetClientCertificate (auth.go),
@@ -142,10 +143,8 @@ var clientSignatureAlgs12 = []uint16{
 	0x0807, // ed25519
 }
 
-// handshakeCurves are the key exchange groups, in the order they are offered
-// when the Config states no preference.
-var handshakeCurves = []stdtls.CurveID{stdtls.X25519, stdtls.CurveP256, stdtls.CurveP384}
-
+// curveOf is the elliptic curve of a TLS 1.2 ECDHE group, or nil if id is
+// not one the handshakes here run. TLS 1.3 has more; see groupOf.
 func curveOf(id stdtls.CurveID) ecdh.Curve {
 	switch id {
 	case stdtls.X25519:
@@ -224,15 +223,18 @@ func nativeClient(config *stdtls.Config) bool {
 	if len(versions) == 1 && versions[0] == stdtls.VersionTLS12 && len(suites12(config)) == 0 {
 		return false
 	}
-	if len(config.CurvePreferences) != 0 {
-		for _, id := range config.CurvePreferences {
-			if curveOf(id) != nil {
-				return true
-			}
-		}
-		return false
+	return len(clientGroups(config, versions)) != 0
+}
+
+// clientGroups are the groups a client handshake with config offers, most
+// preferred first, if it offers versions: configGroups, without those with
+// ML-KEM in them when TLS 1.3 is not offered, as crypto/tls has it.
+func clientGroups(config *stdtls.Config, versions []uint16) []stdtls.CurveID {
+	groups := configGroups(config)
+	if !slices.Contains(versions, stdtls.VersionTLS13) {
+		groups = slices.DeleteFunc(slices.Clone(groups), isKEM)
 	}
-	return true
+	return groups
 }
 
 // hsError is a handshake failure, and the alert to send the peer for it, or
@@ -276,9 +278,11 @@ type clientHS struct {
 	random    [32]byte
 	sessionID []byte
 	groups    []stdtls.CurveID
-	group     stdtls.CurveID
-	key       *ecdh.PrivateKey
-	cookie    []byte
+	// key is the private half of the key shares sent, and group the one the
+	// server chose, once it has.
+	key    *clientKey
+	group  stdtls.CurveID
+	cookie []byte
 	// versions are the versions offered, newest first, and suites and
 	// suites12 the TLS 1.3 and TLS 1.2 suites, which tests narrow.
 	versions []uint16
@@ -412,16 +416,11 @@ func newClientHSFor(config *stdtls.Config, q *quicCtx) (*clientHS, error) {
 			return nil, err
 		}
 	}
-	h.groups = handshakeCurves
-	if len(config.CurvePreferences) != 0 {
-		h.groups = nil
-		for _, id := range config.CurvePreferences {
-			if curveOf(id) != nil && !slices.Contains(h.groups, id) {
-				h.groups = append(h.groups, id)
-			}
-		}
+	h.groups = clientGroups(config, h.versions)
+	if len(h.groups) == 0 {
+		return nil, errors.New("tls: no key exchange group to offer")
 	}
-	if err := h.newKeyShare(h.groups[0]); err != nil {
+	if err := h.newKeyShare(h.groups[0], true); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -437,12 +436,17 @@ func (h *clientHS) rander() io.Reader {
 	return rand.Reader
 }
 
-func (h *clientHS) newKeyShare(group stdtls.CurveID) error {
-	key, err := curveOf(group).GenerateKey(h.rander())
+// newKeyShare makes the key share for group, and with second, for a hybrid
+// whose ECDH group alone is offered too, the one for that (see clientKey).
+// TLS 1.3 only uses them, but a ClientHello that offers 1.3 has them either
+// way.
+func (h *clientHS) newKeyShare(group stdtls.CurveID, second bool) error {
+	g := groupOf(group)
+	key, err := newClientKey(g, h.rander(), second && slices.Contains(h.groups, g.ecdhID))
 	if err != nil {
 		return err
 	}
-	h.group, h.key = group, key
+	h.key = key
 	return nil
 }
 
@@ -623,8 +627,12 @@ func (h *clientHS) clientHello() []byte {
 			b.u16(extKeyShare)
 			b.vec16(func(b *builder) {
 				b.vec16(func(b *builder) {
-					b.u16(uint16(h.group))
-					b.vec16(func(b *builder) { b.raw(h.key.PublicKey().Bytes()) })
+					b.u16(uint16(h.key.group.id))
+					b.vec16(func(b *builder) { b.raw(h.key.share()) })
+					if h.key.second != 0 {
+						b.u16(uint16(h.key.second))
+						b.vec16(func(b *builder) { b.raw(h.key.ecdh.PublicKey().Bytes()) })
+					}
 				})
 			})
 		}
@@ -1127,18 +1135,14 @@ func (h *clientHS) serverHello13(msg []byte, version uint16, random, sessionID [
 		h.session = nil
 		h.rejectEarly()
 	}
-	if !haveShare || stdtls.CurveID(selected) != h.group {
+	if !haveShare || !h.key.sent(stdtls.CurveID(selected)) {
 		return fail(alertIllegalParameter, "server did not select the key share offered")
 	}
-	curve := curveOf(h.group)
-	peer, err := curve.NewPublicKey(share)
+	shared, err := h.key.sharedSecret(stdtls.CurveID(selected), share)
 	if err != nil {
 		return fail(alertIllegalParameter, "invalid server key share: %v", err)
 	}
-	shared, err := h.key.ECDH(peer)
-	if err != nil {
-		return fail(alertIllegalParameter, "key exchange failed: %v", err)
-	}
+	h.group = stdtls.CurveID(selected)
 	h.version = stdtls.VersionTLS13
 	h.transcript = append(h.transcript, msg...)
 	h.flightEnd = true
@@ -1169,10 +1173,10 @@ func (h *clientHS) helloRetryRequest(msg []byte, cipherSuite uint16, s suite, se
 	}
 	if haveSelected {
 		group := stdtls.CurveID(selected)
-		if group == h.group || !slices.Contains(h.groups, group) {
+		if h.key.sent(group) || !slices.Contains(h.groups, group) {
 			return fail(alertIllegalParameter, "HelloRetryRequest selected a group that cannot be used")
 		}
-		if err := h.newKeyShare(group); err != nil {
+		if err := h.newKeyShare(group, false); err != nil {
 			return fail(alertInternalError, "%v", err)
 		}
 	}
@@ -1693,7 +1697,16 @@ func (h *clientHS) connectionState() stdtls.ConnectionState {
 		PeerCertificates:           h.certs,
 		VerifiedChains:             h.chains,
 		TLSUnique:                  h.clientFinished,
+		CurveID:                    h.curveID(),
 	}
+}
+
+// curveID is the key exchange group the handshake used.
+func (h *clientHS) curveID() stdtls.CurveID {
+	if h.version == stdtls.VersionTLS12 {
+		return h.skxCurve
+	}
+	return h.group
 }
 
 func (h *clientHS) recordKeys() (rx, tx *recordKeys) { return h.rx, h.tx }

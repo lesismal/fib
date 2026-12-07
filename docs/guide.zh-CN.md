@@ -521,7 +521,7 @@ err = fibtls.Dial(engine, "tcp", "example.com:443", 3*time.Second, tlsConfig, ha
   握手同时在途也不增加协程数；超时由 `HandshakeTimeout`（默认 10 秒）关闭连接。
   - **客户端**（`tls/client13.go`、`tls/client12.go`）：`tls.Config` 的最低版本不低于 TLS 1.2（`MinVersion` 为 0 就是）且不用
     `crypto/tls` 的会话恢复（`ClientSessionCache`）、ECH 时默认走这条路径。同一个 ClientHello 同时提供 TLS 1.3 和 1.2，由服务端选；
-    支持 TLS 1.3 的 AES-GCM 与 ChaCha20-Poly1305 套件和 TLS 1.2 的 ECDHE + AES-GCM / ChaCha20-Poly1305 / AES-CBC 套件、X25519 / P-256 / P-384、HelloRetryRequest、
+    支持 TLS 1.3 的 AES-GCM 与 ChaCha20-Poly1305 套件和 TLS 1.2 的 ECDHE + AES-GCM / ChaCha20-Poly1305 / AES-CBC 套件、X25519 / P-256 / P-384 和 TLS 1.3 的后量子组（见下）、HelloRetryRequest、
     ALPN、SNI、扩展主密钥、降级检测、按 `RootCAs` / `InsecureSkipVerify` 校验服务端证书并验证签名（ECDSA、RSA-PSS、
     RSA PKCS#1、Ed25519）、`VerifyPeerCertificate` / `VerifyConnection`、`KeyLogWriter`、`Config.CipherSuites`。服务端要求
     客户端证书时，和 `crypto/tls` 一样出示 `GetClientCertificate` 返回的证书，或 `Certificates` 里第一张符合服务端 CA 列表和签名方案的证书
@@ -529,6 +529,14 @@ err = fibtls.Dial(engine, "tcp", "example.com:443", 3*time.Second, tlsConfig, ha
     不再因此回退。校验服务端证书链（平台验证器可能较慢）、`VerifyPeerCertificate`、`VerifyConnection` 和 `GetClientCertificate` 一样
     交给握手池的 worker，不在驱动握手的协程上执行；TLS 1.3 的 `VerifyConnection` 在客户端发出 Finished 之前调用，和 `crypto/tls` 一致。
     `MinVersion` 设成 TLS 1.0 / 1.1 的配置仍走 `crypto/tls`。
+  - **后量子密钥交换**（`tls/kex.go`）：TLS 1.3 的客户端和服务端（含 QUIC）自己支持 ML-KEM 混合组 X25519MLKEM768、
+    SecP256r1MLKEM768、SecP384r1MLKEM1024，以及单独的 MLKEM1024，线上格式和 `crypto/tls` 一致。`CurvePreferences` 为空时的默认顺序和
+    `crypto/tls` 相同：X25519MLKEM768、SecP256r1MLKEM768、SecP384r1MLKEM1024、X25519、P-256、P-384，所以 fib 和浏览器、`crypto/tls`
+    之间默认就协商出 X25519MLKEM768，不多一个往返。客户端第一个 ClientHello 带混合组的 key share，再用同一把 X25519 密钥带一个单独
+    X25519 的 share，不支持 ML-KEM 的服务端也不用 HelloRetryRequest。环境变量 `GODEBUG=tlsmlkem=0` 去掉所有混合组，
+    `tlssecpmlkem=0` 去掉 P-256 / P-384 的两个，和 `crypto/tls` 一样（`go.mod` 里的 `//go:debug` 这里读不到）。
+    TLS 1.2 和 DTLS 没有后量子组：只提供 TLS 1.2 的客户端不列出混合组，服务端的 TLS 1.2 握手跳过它们。`ConnectionState().CurveID`
+    报告用的是哪个组。证书签名仍是经典算法（ML-DSA 证书不在这条路径上）。
   - **服务端**（`tls/server13.go`、`tls/server12.go`）：`Config` 有证书（`Certificates` 或 `GetCertificate`）、没有
     `GetConfigForClient` 时，TLS 1.3 和 TLS 1.2 的握手都走状态机；客户端认证（`ClientAuth` 的各个模式、`ClientCAs`、
     `VerifyPeerCertificate`）也在状态机里做，结果和 `crypto/tls` 一致，`ConnectionState` 带 `PeerCertificates` / `VerifiedChains`，
