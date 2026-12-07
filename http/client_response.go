@@ -521,13 +521,12 @@ func (s *ResponseStream) setCoding(coding transferCoding, limit int64) {
 	s.coding = &streamCoding{kind: coding, dec: newCodingDecoder(coding), limit: limit}
 }
 
-// pendingLocked reports whether anything waits for a reader: body, or, for
-// a coded one, what the decoder still owes it.
-func (s *ResponseStream) pendingLocked() bool {
-	if c := s.coding; c != nil {
-		return s.buffered > 0 || c.more || s.ended && !c.done
-	}
-	return s.buffered > 0
+// codedPendingLocked reports whether anything of a coded body waits for a
+// reader: coded bytes, or what the decoder still owes it. Only coded streams
+// ask: s.coding is set.
+func (s *ResponseStream) codedPendingLocked() bool {
+	c := s.coding
+	return s.buffered > 0 || c.more || s.ended && !c.done
 }
 
 // decodeLocked decodes what waits of a coded body into dst, taking the coded
@@ -1010,7 +1009,7 @@ func (s *ResponseStream) drainLocked() {
 	for {
 		fn := s.fn
 		switch {
-		case s.coding != nil && s.err == nil && !s.paused && s.pendingLocked():
+		case s.coding != nil && s.err == nil && !s.paused && s.codedPendingLocked():
 			// One piece decoded at a time, and handed over before the next.
 			piece := bufferpool.Get(codingPiece)
 			n, c, err := s.decodeLocked(piece)
@@ -1158,7 +1157,7 @@ func (b *streamBody) readCoded(p []byte) (int, error) {
 	s := b.s
 	var n int
 	var credit int64
-	if s.err == nil && len(p) > 0 && s.pendingLocked() {
+	if s.err == nil && len(p) > 0 && s.codedPendingLocked() {
 		var err error
 		n, credit, err = s.decodeLocked(p)
 		if err != nil {

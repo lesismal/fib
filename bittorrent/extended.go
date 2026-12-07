@@ -160,10 +160,9 @@ func (t *Torrent) pickMetadataLocked() {
 	if best == 0 {
 		return
 	}
-	a, err := peer.NewMetadataAssembler(best, 0)
-	if err != nil {
-		return
-	}
+	// best is some peer's metaSize, which was only kept once it passed the
+	// bounds NewMetadataAssembler checks, so it cannot fail here.
+	a, _ := peer.NewMetadataAssembler(best, 0)
 	t.resetMetadataLocked(a)
 }
 
