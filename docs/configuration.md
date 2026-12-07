@@ -33,7 +33,7 @@ if err := engine.Run(); err != nil {
   disables it), `ReadBufferSize`, `MaxEvents`, `PollBatchSize`, `Backlog`, `EventLoopCount`,
   `UDPIdleTimeout` (negative keeps UDP peers forever), `Network` and `Name`. For the others, zero
   has its literal meaning: `MaxPendingBytes`, `MaxWriteQueueBytes` and `MaxConns` are off, and the
-  rest of the booleans are as set.
+  rest of the booleans are as set. `DefaultConfig` itself sets `MaxConns` to `DefaultMaxConns()`.
 
 ## `Config` reference
 
@@ -54,7 +54,7 @@ marked *dynamic* and explained in [How the machine sizes the defaults](#how-the-
 | --- | --- | --- |
 | `Network` | `"tcp"` | Network for a `Binding` whose own `Network` is empty: `tcp`, `tcp4`, `tcp6`, `unix`, `udp`, `udp4` or `udp6`. |
 | `Backlog` | *dynamic* | Listen queue depth for TCP and Unix listeners: the kernel's `somaxconn` where it can be read, otherwise `SOMAXCONN`. An overflowing accept queue silently drops clients, so the kernel's value is the useful default. |
-| `MaxConns` | `0` (off) | Most connections the engine's bindings may have accepted and not yet closed, all bindings together. One past it is closed before a handler sees it and counted in `Stats.ConnsRefused`. Dialed connections and UDP peers are not counted. |
+| `MaxConns` | `DefaultMaxConns()` | Most connections the engine's bindings may have accepted and not yet closed, all bindings together. One past it is closed before a handler sees it and counted in `Stats.ConnsRefused`. Dialed connections and UDP peers are not counted. Zero or less means no cap. `DefaultConfig` sets `DefaultMaxConns()`, four fifths of the soft `RLIMIT_NOFILE` (zero where it cannot be read, as on Windows), so that a flood is refused at accept rather than running the process out of descriptors; the rest are left for files, dials and listeners. A `Config` built without `DefaultConfig` has no cap. |
 | `ReusePort` | `true` | Bind listeners with `SO_REUSEPORT`, so another socket of the same user may share the address. Under `SplitEventLoops` on Linux, pollers accept on sockets of their own whether or not this is set. A prefork child always sets it. |
 | `BalanceReusePort` | `false` | On Linux with `SplitEventLoops` and without `EngineLoop`, attach an eBPF selector that hands reuseport connections to the pollers round-robin instead of by the kernel's address hash. Needs more than one poller within one process; in a prefork child started with `prefork.Config.BalanceReusePort` the group spans the children, so one poller, or the engine's own loop, is enough. Needs `CAP_BPF` (`CAP_SYS_ADMIN` before Linux 5.8); without it, the kernel's hash is kept with a log line. |
 | `AcceptPlacement` | `AcceptFDModulo` | Which poller serves a connection a poller accepted on a TCP socket of its own: `AcceptFDModulo` by descriptor (the default, and what every other connection does), or `AcceptKernelHash` by the kernel's address hash, which is the socket's own poller. Applies only on Linux with `SplitEventLoops` without `EngineLoop`. |
@@ -136,6 +136,7 @@ The per-connection watermark is:
 ```text
 Bref = MaxPendingBytes, or Memory/2 when no budget is set   (a sizing reference only)
 Cref = clamp(min(Bref/16 KiB, 0.8 × RLIMIT_NOFILE, MaxConns or 100,000), 100, ...)
+                       (MaxConns equal to DefaultMaxConns() counts as unset)
 W    = clamp(min(4 × ReadBufferSize, 4 × Bref / Cref), 64 KiB, 256 KiB)
 W    = floor(W, 16 KiB)
 ```

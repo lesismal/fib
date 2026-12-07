@@ -161,8 +161,9 @@ func (c *Connection) pending() int64 {
 // function it gives OnWritable runs, which is how a producer is paced by a
 // slow peer without a goroutine waiting on it. Nothing is refused for being
 // above: the message is queued as WriteMessage queues it, so a writer that
-// goes on regardless is not held back, and only the engine's
-// MaxWriteQueueBytes, if set, bounds it.
+// goes on regardless is not held back, and only the connection's send-queue
+// limit bounds it: Config.MaxWriteQueueBytes or
+// DialerConfig.MaxWriteQueueBytes, or the engine's MaxWriteQueueBytes.
 //
 // What waits is counted as it goes on the wire, framed and, with
 // permessage-deflate, compressed, together with every other frame the

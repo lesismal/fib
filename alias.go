@@ -361,6 +361,11 @@ func DefaultPoolSizing(mode taskpool.Mode) PoolSizing {
 	return core.DefaultPoolSizing(mode)
 }
 
+// DefaultMaxConns is the Config.MaxConns DefaultConfig sets on this machine:
+// four fifths of the soft RLIMIT_NOFILE, or zero, no cap, where that cannot
+// be read; see core.Machine.DefaultMaxConns.
+func DefaultMaxConns() int { return core.DefaultMaxConns() }
+
 // DefaultSizing reports the sizing for the machine this process runs on; see
 // Machine.Sizing.
 func DefaultSizing(readBuffer int, pendingBytes int64, maxConns int) Sizing {

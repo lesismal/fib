@@ -1673,7 +1673,10 @@ if err == nil && above {
 - `WriteMessageNoWait` 与 `WriteMessage` 一样发送，之后报告排队等待发往对端的字节是否超过连接的
   `PendingWriteLimit`（`Config.PendingWriteLimit`、`DialerConfig.PendingWriteLimit`，0 表示
   `DefaultPendingWriteLimit`，64 KiB，和 HTTP 响应的 `WriteNoWait` 相同）。超过也照常入队，不拒绝；
-  只有引擎的 `MaxWriteQueueBytes`（若设置）是硬上限。`WritePreparedMessageNoWait` 是
+  硬上限是连接的发送队列上限：`Config.MaxWriteQueueBytes`、`DialerConfig.MaxWriteQueueBytes`
+  （0 表示 `MaxMessageBytes` 的两倍、至少 4 MiB，只在连接还没有上限时设置；负数表示不设），
+  或引擎的 `MaxWriteQueueBytes`；超过时连接以 `fib.ErrSendQueueFull` 关闭。HTTP/2、HTTP/3 上
+  的 WebSocket 不设，由其 server 限制。`WritePreparedMessageNoWait` 是
   `WritePreparedMessage` 的对应版本，server 端共享的那一份帧在每个连接上都按全长计。
 - 计的是线上的字节：成帧后、开了 permessage-deflate 时压缩后的大小，Pong、Close 等控制帧也计入。
   handler 在自己连接的回调里发送的数据，在这一轮读结束前处于 cork 中，同样计入；此时注册的

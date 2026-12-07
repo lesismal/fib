@@ -1340,8 +1340,11 @@ type Config struct {
 	// at once, before any handler hears of it, and counted in
 	// Stats.ConnsRefused, so that a flood of connections costs a bounded
 	// number of descriptors and handlers. Connections the engine dials, and
-	// UDP peers, are not counted. Zero or less means no cap, which is what
-	// DefaultConfig sets.
+	// UDP peers, are not counted. Zero or less means no cap. DefaultConfig
+	// sets DefaultMaxConns, four fifths of the soft RLIMIT_NOFILE (none where
+	// it cannot be read), so that a flood is refused at accept instead of
+	// running the process out of descriptors; a Config built without
+	// DefaultConfig has no cap.
 	MaxConns int
 	// CoalesceWrites batches the replies a read round produces. With it, the
 	// sends a handler makes from OnData are held under a cork and written
@@ -1624,7 +1627,7 @@ func DefaultConfigFor(readBuffer int) Config {
 		MaxEvents: sizing.MaxEvents, ReadBufferSize: readBuffer,
 		WriteBufferHighWatermark: backpressure.WriteWatermark, MaxPendingBytes: defaultMaxPendingBytes,
 		UseWritev: true, CoalesceWrites: true, SocketSyscalls: true, TaskPoolMode: taskpool.ModeAdaptive, SharedTaskPool: true,
-		SplitEventLoops: true, ReusePort: true, LogSettings: true}
+		SplitEventLoops: true, ReusePort: true, LogSettings: true, MaxConns: DefaultMaxConns()}
 }
 
 // UDP rides on the same connections, handlers and workers as TCP. What is

@@ -78,6 +78,12 @@ func (m Machine) Sizing(readBuffer int, pendingBytes int64, maxConns int) Sizing
 	if readBuffer <= 0 {
 		readBuffer = defaultReadBufferSize
 	}
+	if maxConns == m.DefaultMaxConns() {
+		// The cap DefaultConfig sets follows the descriptors, which the
+		// sizing reads already; it is not a deployment's own count, which
+		// would take the watermark down with it.
+		maxConns = 0
+	}
 	s := Sizing{}
 	if pendingBytes > 0 {
 		s.MaxPendingBytes = pendingBytes
@@ -139,6 +145,30 @@ func (m Machine) Sizing(readBuffer int, pendingBytes int64, maxConns int) Sizing
 		s.MaxWriteQueueBytes = floorInt64(q, 1<<20)
 	}
 	return s
+}
+
+// DefaultMaxConns is the Config.MaxConns DefaultConfig sets on this machine:
+// four fifths of the soft RLIMIT_NOFILE, leaving the rest of the descriptors
+// for what the process dials, opens and logs to, or zero, no cap, where the
+// limit cannot be read (Windows among them) or is too large to bound
+// anything. Past it a connection is accepted and closed at once, counted in
+// Stats.ConnsRefused, rather than left in the backlog by an accept failing
+// with EMFILE while the process runs out of descriptors.
+func (m Machine) DefaultMaxConns() int {
+	if m.FDs <= 0 || m.FDs >= maxDefaultConnsFDs {
+		return 0
+	}
+	return max(m.FDs*4/5, 1)
+}
+
+// maxDefaultConnsFDs is the descriptor limit at and past which the default
+// sets no cap: such a limit, an unlimited one included, bounds nothing.
+const maxDefaultConnsFDs = 1 << 30
+
+// DefaultMaxConns is Machine.DefaultMaxConns for the machine this process
+// runs on.
+func DefaultMaxConns() int {
+	return DetectMachine().DefaultMaxConns()
 }
 
 // DefaultSizing reports the sizing for the machine this process runs on; see

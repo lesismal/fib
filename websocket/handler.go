@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"math"
 	stdhttp "net/http"
 	"net/url"
 	"slices"
@@ -52,6 +53,25 @@ type Config struct {
 	// means DefaultPendingWriteLimit. It paces only a writer that asks: what
 	// WriteMessage sends is queued however much already waits.
 	PendingWriteLimit int64
+	// MaxWriteQueueBytes caps the bytes a connection's send queue may hold
+	// that its socket has not taken: a send that would take the queue past
+	// it is not queued, and the connection is closed with
+	// fib.ErrSendQueueFull, as fib.Config.MaxWriteQueueBytes and
+	// fib.Connection.SetWriteQueueLimit do, rather than letting a peer that
+	// never reads grow the queue of a server that broadcasts or pushes to it
+	// without bound. A message larger than the limit that the socket does
+	// not take at once closes the connection too. Zero means the default,
+	// twice MaxMessageBytes and no less than 4 MiB, which is set only on a
+	// connection that has no limit yet, from the engine's
+	// fib.Config.MaxWriteQueueBytes or an earlier SetWriteQueueLimit; a
+	// value above zero is set whatever the connection had. Below zero, the
+	// connection is left as it is. It applies to a connection whose
+	// transport carries the WebSocket alone: one the ServerHandler serves
+	// directly, or one upgraded through Upgrade over HTTP/1.1, and not one
+	// upgraded over HTTP/2 or HTTP/3, whose connection carries other streams
+	// and is bounded by its server. It is set before Handler.OnOpen, which
+	// can change it through NetConn, or Tunnel().Conn() over HTTP/1.1.
+	MaxWriteQueueBytes int64
 	// HandshakeTimeout bounds how long a connection the ServerHandler serves
 	// itself may take, from its accept, to complete its opening handshake:
 	// one that has not by then is closed, so that a peer that connects and
@@ -79,6 +99,46 @@ const DefaultHandshakeTimeout = epollhttp.DefaultReadHeaderTimeout
 // DialerConfig that sets none, as much as an HTTP response's WriteNoWait lets
 // wait.
 const DefaultPendingWriteLimit = 64 << 10
+
+// minDefaultWriteQueueBytes is the least a MaxWriteQueueBytes that is not
+// set defaults to, whatever MaxMessageBytes is.
+const minDefaultWriteQueueBytes = 4 << 20
+
+// writeQueueLimit is a Config's or a DialerConfig's MaxWriteQueueBytes, made
+// into what a connection is given when it opens.
+type writeQueueLimit struct {
+	// bytes is the limit, zero when the connection is to be left alone.
+	bytes int64
+	// explicit is set when the config named the limit, which then replaces
+	// one the connection has, rather than being the default.
+	explicit bool
+}
+
+// resolveWriteQueueLimit is the writeQueueLimit of configured, a
+// MaxWriteQueueBytes, beside maxMessageBytes, the effective MaxMessageBytes.
+func resolveWriteQueueLimit(configured, maxMessageBytes int64) writeQueueLimit {
+	switch {
+	case configured > 0:
+		return writeQueueLimit{bytes: configured, explicit: true}
+	case configured < 0:
+		return writeQueueLimit{}
+	}
+	if maxMessageBytes > math.MaxInt64/2 {
+		return writeQueueLimit{bytes: math.MaxInt64}
+	}
+	return writeQueueLimit{bytes: max(minDefaultWriteQueueBytes, 2*maxMessageBytes)}
+}
+
+// apply gives c the limit: the default only when c has none of its own yet.
+func (l writeQueueLimit) apply(c *fib.Connection) {
+	if l.bytes <= 0 || c == nil {
+		return
+	}
+	if !l.explicit && c.WriteQueueLimit() > 0 {
+		return
+	}
+	c.SetWriteQueueLimit(l.bytes)
+}
 
 func DefaultConfig() Config {
 	return Config{MaxMessageBytes: 16 << 20, PendingWriteLimit: DefaultPendingWriteLimit,
@@ -493,6 +553,7 @@ type ServerHandler struct {
 	handler          Handler
 	frames           FrameHandler
 	needsRequest     bool
+	writeQueue       writeQueueLimit
 	handshakeParsers sync.Pool
 }
 
@@ -534,7 +595,8 @@ func NewHandlerWithConfig(config Config, handler Handler) *ServerHandler {
 		}
 	}
 	h := &ServerHandler{config: config, settings: newConnSettings(config.Subprotocols, config.PendingWriteLimit),
-		handler: handler, frames: frameHandler(handler), needsRequest: needsRequest}
+		handler: handler, frames: frameHandler(handler), needsRequest: needsRequest,
+		writeQueue: resolveWriteQueueLimit(config.MaxWriteQueueBytes, config.MaxMessageBytes)}
 	h.handshakeParsers.New = func() any {
 		return &handshakeParser{maxHeaderBytes: config.HTTP.MaxHeaderBytes}
 	}
@@ -632,6 +694,7 @@ func (h *ServerHandler) upgrade(c *fib.Connection, state *connectionState, reque
 		c.Close()
 		return
 	}
+	h.writeQueue.apply(c)
 	compress := result.extensions != ""
 	state.websocket = Connection{conn: c, settings: settingsFor(h.settings, result.subprotocol),
 		compress: compress, windowBits: uint8(result.deflate.windowBits)}

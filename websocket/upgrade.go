@@ -204,6 +204,10 @@ type upgradedConn struct {
 
 func (u *upgradedConn) OnTunnelOpen(t *epollhttp.Tunnel) {
 	u.ws.conn = t
+	// Over HTTP/1.1 the whole connection is the WebSocket's, and its send
+	// queue is bounded as one the ServerHandler serves; over HTTP/2 and
+	// HTTP/3 there is none of its own, and the server bounds the stream.
+	u.handler.writeQueue.apply(t.QueueConnection())
 	request := u.request
 	u.request = nil
 	u.handler.handler.OnOpen(&u.ws, request)

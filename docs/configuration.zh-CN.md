@@ -29,7 +29,7 @@ if err := engine.Run(); err != nil {
 - 零值有特殊含义的字段：`WriteBufferHighWatermark`（负值关闭）、`ReadBufferSize`、`MaxEvents`、
   `PollBatchSize`、`Backlog`、`EventLoopCount`、`UDPIdleTimeout`（负值表示永不过期）、`Network`、
   `Name`。其余字段的零值就是字面意思：`MaxPendingBytes`、`MaxWriteQueueBytes`、`MaxConns` 为 0
-  表示关闭，bool 按设置值生效。
+  表示关闭，bool 按设置值生效。`DefaultConfig` 本身把 `MaxConns` 设为 `DefaultMaxConns()`。
 
 ## `Config` 参考
 
@@ -50,7 +50,7 @@ if err := engine.Run(); err != nil {
 | --- | --- | --- |
 | `Network` | `"tcp"` | Binding 自己没有设置 `Network` 时使用的网络：`tcp`、`tcp4`、`tcp6`、`unix`、`udp`、`udp4`、`udp6`。 |
 | `Backlog` | *动态* | TCP 和 Unix 监听队列长度：读得到时用内核的 `somaxconn`，否则用 `SOMAXCONN`。accept 队列溢出会静默丢客户端，所以内核值是合理的默认。 |
-| `MaxConns` | `0`（关） | 所有 Binding 加在一起，已 accept 且未关闭的连接上限；超过的连接在 handler 看到之前就被关闭，并计入 `Stats.ConnsRefused`。dial 出去的连接和 UDP peer 不计入。 |
+| `MaxConns` | `DefaultMaxConns()` | 所有 Binding 加在一起，已 accept 且未关闭的连接上限；超过的连接在 handler 看到之前就被关闭，并计入 `Stats.ConnsRefused`。dial 出去的连接和 UDP peer 不计入。0 或负数表示不限。`DefaultConfig` 设为 `DefaultMaxConns()`，即软 `RLIMIT_NOFILE` 的五分之四（读不到时为 0，如 Windows），使洪泛在 accept 时被拒绝，而不是耗尽进程的描述符；余下的留给文件、dial 和监听。不经 `DefaultConfig` 构造的 `Config` 不限。 |
 | `ReusePort` | `true` | 监听 socket 设置 `SO_REUSEPORT`，同用户的其他 socket 可以共享地址。Linux 上 `SplitEventLoops` 模式即使不设置，poller 也会各自监听；prefork 子进程总是设置。 |
 | `BalanceReusePort` | `false` | Linux 上 `SplitEventLoops` 且没有 `EngineLoop` 时，挂 eBPF selector，把 reuseport 连接按轮询分给 poller，而不是按内核地址哈希。单进程内需要多个 poller；用 `prefork.Config.BalanceReusePort` 启动的 prefork 子进程里，组由所有子进程共同组成，所以只有一个 poller、或由 engine 自己的 loop 监听也可以。需要 `CAP_BPF`（Linux 5.8 之前是 `CAP_SYS_ADMIN`）；没有权限时保留内核哈希并打日志。 |
 | `AcceptPlacement` | `AcceptFDModulo` | poller 在自己独占的 TCP socket 上 accept 的连接交给哪个 poller：`AcceptFDModulo` 按 fd 取模（默认），`AcceptKernelHash` 交给内核地址哈希选中的、也就是该 socket 所属的 poller。只适用于 Linux 上 `SplitEventLoops` 且没有 `EngineLoop` 的情况。 |
@@ -129,6 +129,7 @@ Engine 运行期间可以用 `AddBinding`、`RemoveBinding`、`ShutdownBinding` 
 ```text
 Bref = 用户设置的 MaxPendingBytes；没有预算时为 内存/2（只作 sizing 参考）
 Cref = clamp(min(Bref/16 KiB, 0.8 × RLIMIT_NOFILE, MaxConns 或 100,000), 100, ...)
+                       （MaxConns 等于 DefaultMaxConns() 时按未设置计）
 W    = clamp(min(4 × ReadBufferSize, 4 × Bref / Cref), 64 KiB, 256 KiB)
 W    = 向下取整到 16 KiB
 ```

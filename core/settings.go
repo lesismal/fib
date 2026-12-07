@@ -169,7 +169,7 @@ func (s Settings) Parameters() []Parameter {
 		{"writeLowWatermark", low, "default", "backlog at which paused reads resume; a quarter of writeWatermark"},
 		{"maxPendingBytes", offBytes(s.MaxPendingBytes), source("maxPendingBytes"), "bytes all connections together may have waiting; zero means no budget"},
 		{"maxWriteQueueBytes", offBytes(s.MaxWriteQueueBytes), source("maxWriteQueueBytes"), "bytes one connection may have queued before it is closed; zero means no cap"},
-		{"maxConns", intValue(int64(s.MaxConns)), source("maxConns"), "connections accepted and open at once; zero means no cap"},
+		{"maxConns", intValue(int64(s.MaxConns)), source("maxConns"), "connections accepted and open at once; zero means no cap; the default is four fifths of the descriptor limit"},
 		{"useWritev", boolValue(s.UseWritev), source("useWritev"), "send several buffers in one writev where the platform has it"},
 		{"coalesceWrites", boolValue(s.CoalesceWrites), source("coalesceWrites"), "cork a read round's replies and write them together"},
 		{"socketSyscalls", boolValue(s.SocketSyscalls), source("socketSyscalls"), "read and write with recvfrom and sendto rather than read and write"},
@@ -284,7 +284,7 @@ func customConfig(c Config) map[string]bool {
 	set("writeWatermark", c.WriteBufferHighWatermark != 0 && c.WriteBufferHighWatermark != autoWatermark)
 	set("maxPendingBytes", c.MaxPendingBytes != 0)
 	set("maxWriteQueueBytes", c.MaxWriteQueueBytes != 0)
-	set("maxConns", c.MaxConns != 0)
+	set("maxConns", c.MaxConns != base.MaxConns)
 	set("useWritev", c.UseWritev != base.UseWritev)
 	set("coalesceWrites", c.CoalesceWrites != base.CoalesceWrites)
 	set("socketSyscalls", c.SocketSyscalls != base.SocketSyscalls)

@@ -4,6 +4,7 @@ package core
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -35,9 +36,9 @@ func TestEngineSettings(t *testing.T) {
 	if got.WriteBufferHighWatermark != config.WriteBufferHighWatermark {
 		t.Errorf("WriteBufferHighWatermark = %d, want %d", got.WriteBufferHighWatermark, config.WriteBufferHighWatermark)
 	}
-	if got.MaxPendingBytes != 0 || got.MaxWriteQueueBytes != 0 || got.MaxConns != 0 {
-		t.Errorf("limits = pending %d, queue %d, conns %d, want all off",
-			got.MaxPendingBytes, got.MaxWriteQueueBytes, got.MaxConns)
+	if got.MaxPendingBytes != 0 || got.MaxWriteQueueBytes != 0 || got.MaxConns != DefaultMaxConns() {
+		t.Errorf("limits = pending %d, queue %d, conns %d, want off, off, %d",
+			got.MaxPendingBytes, got.MaxWriteQueueBytes, got.MaxConns, DefaultMaxConns())
 	}
 	if got.WorkerCount != config.WorkerCount || got.MaxEvents != config.MaxEvents {
 		t.Errorf("pool = %d workers, %d events, want %d, %d", got.WorkerCount, got.MaxEvents, config.WorkerCount, config.MaxEvents)
@@ -61,7 +62,6 @@ func TestEngineSettings(t *testing.T) {
 		"writeWatermark=65536",
 		"maxPendingBytes=0",
 		"maxWriteQueueBytes=0",
-		"maxConns=0",
 		"taskPoolMode=adaptive",
 		"splitEventLoops=true",
 		"coalesceWrites=true",
@@ -76,6 +76,9 @@ func TestEngineSettings(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Errorf("Settings.String() = %q, missing %q", line, want)
 		}
+	}
+	if want := fmt.Sprintf("maxConns=%d ", DefaultMaxConns()); !strings.Contains(line, want) {
+		t.Errorf("Settings.String() = %q, missing %q", line, want)
 	}
 	if strings.Contains(line, "%!") {
 		t.Errorf("Settings.String() has a formatting error: %q", line)

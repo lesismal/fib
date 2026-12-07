@@ -57,6 +57,13 @@ type DialerConfig struct {
 	// PendingWriteLimit is Config.PendingWriteLimit for the dialer's
 	// connections. Zero means DefaultPendingWriteLimit.
 	PendingWriteLimit int64
+	// MaxWriteQueueBytes is Config.MaxWriteQueueBytes for the dialer's
+	// connections: past it a connection whose server does not read what it
+	// is sent is closed with fib.ErrSendQueueFull. Zero means twice
+	// MaxMessageBytes and no less than 4 MiB, set only on a connection that
+	// has no limit yet; below zero, the connection is left as it is. It is
+	// set before Handler.OnOpen, which can change it through NetConn.
+	MaxWriteQueueBytes int64
 	// BlockingTLSHandshake runs the TLS handshakes of wss:// connections
 	// through crypto/tls on a worker of the handshake pool, each waiting there
 	// for its peer. By default they run as state machines that take no
@@ -87,9 +94,10 @@ func DefaultDialerConfig() DialerConfig {
 // own: each client connection carries its own handler. The engine has to be
 // running. ws:// and wss:// are supported.
 type Dialer struct {
-	engine   *fib.Engine
-	config   DialerConfig
-	settings []connSettings
+	engine     *fib.Engine
+	config     DialerConfig
+	settings   []connSettings
+	writeQueue writeQueueLimit
 }
 
 // NewDialer returns a dialer for engine. Zero limits in config are replaced by
@@ -108,7 +116,8 @@ func NewDialer(engine *fib.Engine, config DialerConfig) *Dialer {
 	// The dialer's own copy, which the caller cannot change under it.
 	config.Subprotocols = slices.Clone(config.Subprotocols)
 	return &Dialer{engine: engine, config: config,
-		settings: newConnSettings(config.Subprotocols, config.PendingWriteLimit)}
+		settings:   newConnSettings(config.Subprotocols, config.PendingWriteLimit),
+		writeQueue: resolveWriteQueueLimit(config.MaxWriteQueueBytes, config.MaxMessageBytes)}
 }
 
 // Dial connects to rawURL, performs the opening handshake and reports the
@@ -390,6 +399,7 @@ func (cc *clientConn) OnData(conn *fib.Connection, data []byte) {
 		client: true, compress: compress, windowBits: uint8(deflate.windowBits)}
 	cc.parser = Parser{maxMessageBytes: cc.dialer.config.MaxMessageBytes, fromServer: true, deflate: compress,
 		contextTakeover: compress && deflate.peerContextTakeover, perFrame: cc.frames != nil}
+	cc.dialer.writeQueue.apply(conn)
 	cc.upgraded.Store(true)
 	cc.handler.OnOpen(&cc.ws, cc.req)
 	cc.done(&cc.ws, resp, nil)

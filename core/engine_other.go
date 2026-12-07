@@ -799,7 +799,7 @@ type Config struct {
 	// MaxConns caps the connections the engine's bindings have accepted and
 	// not yet closed, as on the other backends: one accepted past it is
 	// closed at once and counted in Stats.ConnsRefused. Zero or less means
-	// no cap.
+	// no cap; DefaultConfig sets DefaultMaxConns.
 	MaxConns int
 	// customPoolSizing records that SetPoolSizing pinned the sizing, so that a
 	// later SetTaskPoolMode does not overwrite it.
@@ -808,7 +808,7 @@ type Config struct {
 
 func DefaultConfig() Config {
 	sizing := DefaultPoolSizing(taskpool.ModeAdaptive)
-	return Config{Name: DefaultName, Network: "tcp", Backlog: 128, WorkerCount: sizing.WorkerCount, MaxEvents: sizing.MaxEvents, ReadBufferSize: defaultReadBufferSize, WriteBufferHighWatermark: 4 * 1024, UseWritev: true, CoalesceWrites: true, SocketSyscalls: true, TaskPoolMode: taskpool.ModeAdaptive, SharedTaskPool: true, SplitEventLoops: true, ReusePort: true, LogSettings: true}
+	return Config{Name: DefaultName, Network: "tcp", Backlog: 128, WorkerCount: sizing.WorkerCount, MaxEvents: sizing.MaxEvents, ReadBufferSize: defaultReadBufferSize, WriteBufferHighWatermark: 4 * 1024, UseWritev: true, CoalesceWrites: true, SocketSyscalls: true, TaskPoolMode: taskpool.ModeAdaptive, SharedTaskPool: true, SplitEventLoops: true, ReusePort: true, LogSettings: true, MaxConns: DefaultMaxConns()}
 }
 
 type portableEvent struct {

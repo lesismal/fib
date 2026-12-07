@@ -2,6 +2,26 @@
 
 ## Unreleased (v1.13.0)
 
+### Changed defaults: connection and WebSocket send-queue caps
+
+- **core**: `DefaultConfig` (and `DefaultConfigFor`) now sets `Config.MaxConns` to
+  `DefaultMaxConns()`, four fifths of the soft `RLIMIT_NOFILE`, or zero, no cap, where the limit
+  cannot be read (Windows, and limits of 2^30 or more). A flood is then refused at accept and
+  counted in `Stats.ConnsRefused`, instead of running the process out of descriptors, which failed
+  accept with EMFILE and broke file opens and outbound dials. The field's meaning is unchanged, and
+  a `Config` built without `DefaultConfig` still has no cap; the default cap does not lower the
+  sized write watermark. `fib.DefaultMaxConns` re-exports it. A deployment that needs more
+  connections raises the descriptor limit or sets `MaxConns`.
+- **websocket**: a peer that never read grew the send queue of a server that pushed or broadcast
+  to it without bound. `Config.MaxWriteQueueBytes` and `DialerConfig.MaxWriteQueueBytes` now cap
+  it: zero means twice `MaxMessageBytes` and no less than 4 MiB (32 MiB with the default 16 MiB
+  messages), set before `OnOpen` on a connection that has no limit from the engine yet; past it
+  the connection closes with `fib.ErrSendQueueFull`. A value above zero replaces the connection's
+  limit, below zero leaves the connection as it is. It applies to connections the `ServerHandler`
+  serves, to HTTP/1.1 upgrades through `Upgrade`, and to dialed connections, not to WebSockets
+  over HTTP/2 or HTTP/3. An application that sends messages larger than the default sets a larger
+  value.
+
 ### Security: fixes for defects a remote peer could trigger
 
 - **http3**: a QPACK encoder-stream integer too long for 64 bits was taken as a complete capacity
