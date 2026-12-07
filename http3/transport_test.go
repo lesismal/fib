@@ -122,13 +122,19 @@ func TestTransportConfigApplied(t *testing.T) {
 
 // A client with a keep-alive period keeps a connection that carries no
 // request past the QUIC idle timeout, and uses it for the next.
+//
+// It failed once on a macOS runner with an idle timeout of 300ms; a process
+// the runner stops for most of the idle timeout cannot keep anything alive,
+// so the idle timeout is now 1s, the connection idles for three of them, and
+// a ticker's longest gap tells such a stall from a keep-alive that failed.
 func TestClientKeepAlive(t *testing.T) {
-	url := startServer(t, Config{MaxIdleTimeout: 300 * time.Millisecond}, func(c *fibhttp.Context) {
+	const idle = time.Second
+	url := startServer(t, Config{MaxIdleTimeout: idle}, func(c *fibhttp.Context) {
 		_ = c.Respond(stdhttp.StatusOK, "text/plain", []byte("ok"))
 	})
 	client := newClient(t, func(config *ClientConfig) {
-		config.MaxIdleTimeout = 300 * time.Millisecond
-		config.Transport.KeepAlivePeriod = 50 * time.Millisecond
+		config.MaxIdleTimeout = idle
+		config.Transport.KeepAlivePeriod = 100 * time.Millisecond
 	})
 	conn := func() *clientConn {
 		client.mu.Lock()
@@ -142,11 +148,24 @@ func TestClientKeepAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := conn()
-	time.Sleep(time.Second)
+	var maxTickGap time.Duration
+	tick := time.NewTicker(10 * time.Millisecond)
+	last := time.Now()
+	for end := last.Add(3 * idle); last.Before(end); {
+		now := <-tick.C
+		maxTickGap = max(maxTickGap, now.Sub(last))
+		last = now
+	}
+	tick.Stop()
 	if _, err := client.Go(mustRequest(t, "GET", url+"/", nil)).Wait(); err != nil {
 		t.Fatal(err)
 	}
 	if conn() != first {
-		t.Fatal("the connection idled out despite the keep-alive")
+		if maxTickGap > idle*7/10 {
+			// The process did not run for most of the idle timeout: no
+			// keep-alive could have been sent.
+			t.Skipf("the runner stalled the process for %v of a %v idle timeout", maxTickGap, idle)
+		}
+		t.Fatalf("the connection idled out despite the keep-alive (longest ticker gap %v)", maxTickGap)
 	}
 }
