@@ -7,10 +7,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	stdtls "crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -185,6 +187,11 @@ func signatureSchemes(pub crypto.PublicKey, tls12 bool) []uint16 {
 		}
 	case ed25519.PublicKey:
 		schemes = []uint16{0x0807}
+	case *mldsa.PublicKey:
+		// TLS 1.3 only.
+		if alg := mldsaScheme(key.Parameters()); alg != 0 && !tls12 {
+			schemes = []uint16{alg}
+		}
 	}
 	return schemes
 }
@@ -209,12 +216,25 @@ func chooseSignature(pub crypto.PublicKey, peer []uint16, tls12, ours bool) (uin
 	return 0, false
 }
 
+// mldsaScheme is the TLS 1.3 signature scheme of an ML-DSA parameter set.
+func mldsaScheme(p mldsa.Parameters) uint16 {
+	switch p {
+	case mldsa.MLDSA44():
+		return sigMLDSA44
+	case mldsa.MLDSA65():
+		return sigMLDSA65
+	case mldsa.MLDSA87():
+		return sigMLDSA87
+	}
+	return 0
+}
+
 // signHandshake signs what a CertificateVerify or ServerKeyExchange covers
-// with alg: Ed25519 signs it whole, the others its digest.
+// with alg: Ed25519 and ML-DSA sign it whole, the others its digest.
 func signHandshake(signer crypto.Signer, alg uint16, rand io.Reader, signed []byte) ([]byte, error) {
 	h, _ := signatureHash(alg)
 	switch alg {
-	case 0x0807:
+	case 0x0807, sigMLDSA44, sigMLDSA65, sigMLDSA87:
 		return signer.Sign(rand, signed, crypto.Hash(0))
 	case 0x0804, 0x0805, 0x0806:
 		return signer.Sign(rand, hashBytes(h.New, signed), &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: h})
@@ -251,6 +271,14 @@ func verify13(alg uint16, pub crypto.PublicKey, signed, signature []byte, peer s
 		}
 		if !ed25519.Verify(key, signed, signature) {
 			err = errors.New("Ed25519 verification failure")
+		}
+	case sigMLDSA44, sigMLDSA65, sigMLDSA87:
+		key, isMLDSA := pub.(*mldsa.PublicKey)
+		if !isMLDSA || mldsaScheme(key.Parameters()) != alg {
+			return fail(alertIllegalParameter, "ML-DSA signature with a key of another type or parameter set")
+		}
+		if verr := mldsa.Verify(key, signed, signature, nil); verr != nil {
+			err = fmt.Errorf("ML-DSA verification failure: %w", verr)
 		}
 	default:
 		return fail(alertIllegalParameter, "%s signed with an unsupported scheme", peer)
@@ -408,6 +436,10 @@ func (h *serverHS) acceptClientCertificates(ders [][]byte) *hsError {
 	if len(certs) > 0 {
 		switch certs[0].PublicKey.(type) {
 		case *ecdsa.PublicKey, *rsa.PublicKey, ed25519.PublicKey:
+		case *mldsa.PublicKey:
+			if h.version != stdtls.VersionTLS13 {
+				return fail(alertUnsupportedCertificate, "client certificate contains an ML-DSA key, which TLS 1.2 cannot use")
+			}
 		default:
 			return fail(alertUnsupportedCertificate, "client certificate contains an unsupported public key of type %T", certs[0].PublicKey)
 		}

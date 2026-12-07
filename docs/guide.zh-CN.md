@@ -523,7 +523,7 @@ err = fibtls.Dial(engine, "tcp", "example.com:443", 3*time.Second, tlsConfig, ha
     `crypto/tls` 的会话恢复（`ClientSessionCache`）、ECH 时默认走这条路径。同一个 ClientHello 同时提供 TLS 1.3 和 1.2，由服务端选；
     支持 TLS 1.3 的 AES-GCM 与 ChaCha20-Poly1305 套件和 TLS 1.2 的 ECDHE + AES-GCM / ChaCha20-Poly1305 / AES-CBC 套件、X25519 / P-256 / P-384 和 TLS 1.3 的后量子组（见下）、HelloRetryRequest、
     ALPN、SNI、扩展主密钥、降级检测、按 `RootCAs` / `InsecureSkipVerify` 校验服务端证书并验证签名（ECDSA、RSA-PSS、
-    RSA PKCS#1、Ed25519）、`VerifyPeerCertificate` / `VerifyConnection`、`KeyLogWriter`、`Config.CipherSuites`。服务端要求
+    RSA PKCS#1、Ed25519，TLS 1.3 还有 ML-DSA）、`VerifyPeerCertificate` / `VerifyConnection`、`KeyLogWriter`、`Config.CipherSuites`。服务端要求
     客户端证书时，和 `crypto/tls` 一样出示 `GetClientCertificate` 返回的证书，或 `Certificates` 里第一张符合服务端 CA 列表和签名方案的证书
     （都没有就回空 Certificate），并用 CertificateVerify 证明持有私钥。私钥不是 `crypto.Signer` 的证书和 `crypto/tls` 一样被跳过，
     不再因此回退。校验服务端证书链（平台验证器可能较慢）、`VerifyPeerCertificate`、`VerifyConnection` 和 `GetClientCertificate` 一样
@@ -536,7 +536,11 @@ err = fibtls.Dial(engine, "tcp", "example.com:443", 3*time.Second, tlsConfig, ha
     X25519 的 share，不支持 ML-KEM 的服务端也不用 HelloRetryRequest。环境变量 `GODEBUG=tlsmlkem=0` 去掉所有混合组，
     `tlssecpmlkem=0` 去掉 P-256 / P-384 的两个，和 `crypto/tls` 一样（`go.mod` 里的 `//go:debug` 这里读不到）。
     TLS 1.2 和 DTLS 没有后量子组：只提供 TLS 1.2 的客户端不列出混合组，服务端的 TLS 1.2 握手跳过它们。`ConnectionState().CurveID`
-    报告用的是哪个组。证书签名仍是经典算法（ML-DSA 证书不在这条路径上）。
+    报告用的是哪个组。
+    **ML-DSA 证书**（draft-ietf-tls-mldsa）：TLS 1.3 的客户端和服务端（含 QUIC）用 ML-DSA-44 / 65 / 87 的证书签 CertificateVerify、
+    也验证对端的，服务端证书和客户端证书都行，和 `crypto/tls` 一样直接签消息、不带 context。ClientHello 的 signature_algorithms
+    把它们列在最前（只提供 TLS 1.2 时不列）。TLS 1.2 没有 ML-DSA：只有 ML-DSA 证书的服务端遇到只说 TLS 1.2 的客户端交给 `crypto/tls`，
+    结果相同（握手失败）；客户端只有 ML-DSA 证书时在 TLS 1.2 里不出示证书，和 `crypto/tls` 一样。
   - **服务端**（`tls/server13.go`、`tls/server12.go`）：`Config` 有证书（`Certificates` 或 `GetCertificate`）、没有
     `GetConfigForClient` 时，TLS 1.3 和 TLS 1.2 的握手都走状态机；客户端认证（`ClientAuth` 的各个模式、`ClientCAs`、
     `VerifyPeerCertificate`）也在状态机里做，结果和 `crypto/tls` 一致，`ConnectionState` 带 `PeerCertificates` / `VerifiedChains`，

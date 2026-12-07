@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	stdtls "crypto/tls"
@@ -95,6 +96,13 @@ func keyOf(t testing.TB, kind string) crypto.Signer {
 		return k
 	case "ed25519":
 		_, k, _ := ed25519.GenerateKey(rand.Reader)
+		return k
+	case "mldsa-44", "mldsa-65", "mldsa-87":
+		params := map[string]mldsa.Parameters{"mldsa-44": mldsa.MLDSA44(), "mldsa-65": mldsa.MLDSA65(), "mldsa-87": mldsa.MLDSA87()}[kind]
+		k, err := mldsa.GenerateKey(params)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return k
 	}
 	t.Fatal(kind)

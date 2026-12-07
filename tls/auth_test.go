@@ -189,6 +189,10 @@ func TestNativeClientAuthMatchesCryptoTLS(t *testing.T) {
 		"ed25519": func(c *stdtls.Config) {
 			c.Certificates = []stdtls.Certificate{clientCA.issue(t, "ed25519", "ed-alice", true)}
 		},
+		// Sent in TLS 1.3 only, which alone has ML-DSA.
+		"ml-dsa": func(c *stdtls.Config) {
+			c.Certificates = []stdtls.Certificate{clientCA.issue(t, "mldsa-65", "pq-alice", true)}
+		},
 		// Not from the authorities the server names, and not sent.
 		"untrusted": func(c *stdtls.Config) { c.Certificates = []stdtls.Certificate{mallory} },
 		// Sent anyway.

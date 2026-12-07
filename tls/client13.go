@@ -118,9 +118,14 @@ var clientSuites12 = []uint16{
 var clientSuites12NoAES = chachaFirst(clientSuites12, func(id uint16) uint16 { return id })
 
 // clientSignatureAlgs are the signature schemes a server's CertificateVerify
-// may use in TLS 1.3, in the order they are offered. TLS 1.2 also takes the
-// PKCS #1 ones, in clientSignatureAlgs12.
+// may use in TLS 1.3, in the order they are offered: ML-DSA first, as
+// crypto/tls offers them. TLS 1.2 has no ML-DSA, and also takes the PKCS #1
+// ones, in clientSignatureAlgs12; a ClientHello that offers both versions
+// lists clientSignatureAlgsBoth.
 var clientSignatureAlgs = []uint16{
+	sigMLDSA44,
+	sigMLDSA65,
+	sigMLDSA87,
 	0x0403, // ecdsa_secp256r1_sha256
 	0x0804, // rsa_pss_rsae_sha256
 	0x0805, // rsa_pss_rsae_sha384
@@ -142,6 +147,16 @@ var clientSignatureAlgs12 = []uint16{
 	0x0603, // ecdsa_secp521r1_sha512
 	0x0807, // ed25519
 }
+
+var clientSignatureAlgsBoth = slices.Concat([]uint16{sigMLDSA44, sigMLDSA65, sigMLDSA87}, clientSignatureAlgs12)
+
+// The ML-DSA signature schemes of TLS 1.3 (draft-ietf-tls-mldsa), which sign
+// the message itself, with no context string.
+const (
+	sigMLDSA44 = 0x0904
+	sigMLDSA65 = 0x0905
+	sigMLDSA87 = 0x0906
+)
 
 // curveOf is the elliptic curve of a TLS 1.2 ECDHE group, or nil if id is
 // not one the handshakes here run. TLS 1.3 has more; see groupOf.
@@ -590,6 +605,9 @@ func (h *clientHS) clientHello() []byte {
 				algs := clientSignatureAlgs
 				if h.offers(stdtls.VersionTLS12) {
 					algs = clientSignatureAlgs12
+					if h.offers(stdtls.VersionTLS13) {
+						algs = clientSignatureAlgsBoth
+					}
 				}
 				for _, alg := range algs {
 					b.u16(alg)
@@ -1466,7 +1484,7 @@ func (h *clientHS) verifyServer() *hsError {
 }
 
 // signatureHash is the hash a TLS 1.3 signature scheme signs with, or zero
-// for Ed25519, which signs the message itself.
+// for Ed25519 and ML-DSA, which sign the message itself.
 func signatureHash(alg uint16) (crypto.Hash, bool) {
 	switch alg {
 	case 0x0403, 0x0804, 0x0401:
@@ -1475,7 +1493,7 @@ func signatureHash(alg uint16) (crypto.Hash, bool) {
 		return crypto.SHA384, true
 	case 0x0603, 0x0806, 0x0601:
 		return crypto.SHA512, true
-	case 0x0807:
+	case 0x0807, sigMLDSA44, sigMLDSA65, sigMLDSA87:
 		return 0, true
 	}
 	return 0, false

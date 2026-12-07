@@ -21,6 +21,13 @@
   P-256 and P-384 vectors, invalid keys, ciphertexts and points included, at the server and at the
   client (`tls/testdata/wycheproof`).
 
+- ML-DSA certificates (ML-DSA-44, -65 and -87, draft-ietf-tls-mldsa) in the same handshakes, TLS 1.3
+  only: a server signs its CertificateVerify with one, a client verifies it, and either side's
+  client certificate may be one. Before, a server with an ML-DSA certificate failed every handshake
+  ("client doesn't support any of the certificate's signature algorithms") although crypto/tls
+  serves it, and a client could not reach a server that had one. The ClientHello lists the ML-DSA
+  schemes first, as crypto/tls does, and not when it offers TLS 1.2 alone.
+
 **Upgrading.** A first ClientHello is about 1.2 KiB larger (a hybrid share is 1,216 bytes), which
 in QUIC takes a second Initial packet. To keep the old groups, set `CurvePreferences` or
 `GODEBUG=tlsmlkem=0`.
