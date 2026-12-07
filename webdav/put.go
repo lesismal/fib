@@ -61,7 +61,8 @@ func (w *putWriter) body(data []byte, fin bool, err error) {
 		}
 		return
 	}
-	if w.received += int64(len(data)); w.h.MaxPutBytes > 0 && w.received > w.h.MaxPutBytes {
+	w.received += int64(len(data))
+	if limit := w.h.maxPutBytes(); limit > 0 && w.received > limit {
 		// Given up at once: the work writing, if any, aborts once it
 		// sees failed, and otherwise new work does.
 		w.failed = true

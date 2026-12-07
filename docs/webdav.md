@@ -38,7 +38,7 @@ with; a request outside it gets 404.
 | `Offload` | none | runs the `FileSystem` work off the goroutine serving the request (see below); unset, it runs there |
 | `ReadOnly` | false | serves OPTIONS, GET, HEAD and PROPFIND only; every other method, LOCK included, gets 405, and OPTIONS reports `DAV: 1` |
 | `Hide` | none | says which member names are hidden: a path through one gets 404, a COPY or MOVE to one 403, and PROPFIND and listings leave them out |
-| `MaxPutBytes` | none | bounds a PUT body: a larger Content-Length gets 413 at once, and a streamed body past it is given up and answered 413 at once |
+| `MaxPutBytes` | `DefaultMaxPutBytes`, 10 GiB | bounds a PUT body: a larger Content-Length gets 413 at once, and a streamed body past it is given up and answered 413 at once; negative means no bound |
 | `NoListing` | false | answers GET and HEAD of a collection 403 rather than with an HTML listing |
 | `OnPut` | nil | called once when each PUT that reached its temporary file ends: the name, the body bytes taken, and nil or the error it ended with (the disk's, or the upload given up: its body failed, it passed `MaxPutBytes`, or `Offload` refused it); for metrics |
 

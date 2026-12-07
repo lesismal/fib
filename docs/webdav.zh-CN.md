@@ -35,7 +35,7 @@ r.Mount("/dav", &webdav.Handler{Prefix: "/dav", FileSystem: dir})
 | `Offload` | 无 | 把 `FileSystem` 的工作移出处理请求的 goroutine（见下文）；不设则在原处执行 |
 | `ReadOnly` | false | 只服务 OPTIONS、GET、HEAD、PROPFIND；其他方法（含 LOCK）答 405，OPTIONS 报 `DAV: 1` |
 | `Hide` | 无 | 指出哪些成员名隐藏：路径经过它答 404，COPY/MOVE 到它答 403，PROPFIND 和列表不列出 |
-| `MaxPutBytes` | 无 | PUT 正文上限：Content-Length 超出立即 413，流式正文超出立即放弃并答 413 |
+| `MaxPutBytes` | `DefaultMaxPutBytes`，10 GiB | PUT 正文上限：Content-Length 超出立即 413，流式正文超出立即放弃并答 413；负数表示不限 |
 | `NoListing` | false | GET/HEAD 集合答 403，而不是 HTML 列表 |
 | `OnPut` | nil | 每个已建立临时文件的 PUT 结束时调用一次：名字、已接收的正文字节数，成功为 nil，否则为结束的原因（磁盘错误，或上传被放弃：正文出错、超过 `MaxPutBytes`、被 `Offload` 拒绝）；用于指标 |
 

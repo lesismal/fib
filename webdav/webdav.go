@@ -62,6 +62,10 @@ const (
 	// DefaultMaxListing bounds the members a collection's HTML listing
 	// shows when Handler.MaxListing is zero.
 	DefaultMaxListing = 10000
+	// DefaultMaxPutBytes bounds a PUT's body when Handler.MaxPutBytes is
+	// zero: 10 GiB, more than the disk images, videos and backups WebDAV
+	// clients put, so that one upload cannot fill the disk unbounded.
+	DefaultMaxPutBytes = 10 << 30
 
 	infiniteDepth = -1
 )
@@ -164,11 +168,11 @@ type Handler struct {
 	// hidden members out. Hidden members still belong to their collection:
 	// a DELETE, COPY or MOVE of it takes them along.
 	Hide func(name string) bool
-	// MaxPutBytes, when positive, bounds a PUT's body: one whose
-	// Content-Length is larger is answered 413 Content Too Large before
-	// anything is looked up, and one streamed past it is given up, its
-	// temporary file removed and the target left as it was, and answered
-	// 413 at once.
+	// MaxPutBytes bounds a PUT's body: one whose Content-Length is larger
+	// is answered 413 Content Too Large before anything is looked up, and
+	// one streamed past it is given up, its temporary file removed and the
+	// target left as it was, and answered 413 at once. Zero means
+	// DefaultMaxPutBytes, 10 GiB; below zero, a body is not bounded.
 	MaxPutBytes int64
 	// InlineActiveContent serves the files a browser would run script in,
 	// HTML, SVG and other XML, and JavaScript, as any other file. Without
@@ -313,7 +317,7 @@ func (h *Handler) ServeHTTP(c *fibhttp.Context) {
 			return
 		}
 	}
-	if c.Request.Method == stdhttp.MethodPut && h.MaxPutBytes > 0 && c.Request.ContentLength > h.MaxPutBytes {
+	if limit := h.maxPutBytes(); c.Request.Method == stdhttp.MethodPut && limit > 0 && c.Request.ContentLength > limit {
 		h.status(c, stdhttp.StatusRequestEntityTooLarge)
 		return
 	}
@@ -848,6 +852,18 @@ func (h *Handler) get(c *fibhttp.Context, name string) {
 // errListingFull stops a listing's read of its collection at MaxListing.
 var errListingFull = errors.New("webdav: listing full")
 
+// maxPutBytes is the bound on a PUT's body MaxPutBytes sets, or zero for
+// none.
+func (h *Handler) maxPutBytes() int64 {
+	switch {
+	case h.MaxPutBytes == 0:
+		return DefaultMaxPutBytes
+	case h.MaxPutBytes < 0:
+		return 0
+	}
+	return h.MaxPutBytes
+}
+
 // listing answers GET on a collection with an HTML list of its members, at
 // most MaxListing of them.
 func (h *Handler) listing(c *fibhttp.Context, name string, f File) {
@@ -1034,10 +1050,11 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 		}
 		h.respond(c, status, header, nil)
 	}
+	limit := h.maxPutBytes()
 	if c.RequestBody() == nil {
 		n := int64(len(c.Body()))
 		got = func() int64 { return n }
-		if h.MaxPutBytes > 0 && int64(len(c.Body())) > h.MaxPutBytes {
+		if limit > 0 && int64(len(c.Body())) > limit {
 			abort()
 			h.status(c, stdhttp.StatusRequestEntityTooLarge)
 			return
@@ -1061,7 +1078,7 @@ func (h *Handler) put(c *fibhttp.Context, name string, now time.Time, submitted 
 				abort()
 				return
 			}
-			if received += int64(len(data)); h.MaxPutBytes > 0 && received > h.MaxPutBytes {
+			if received += int64(len(data)); limit > 0 && received > limit {
 				over = true
 				abort()
 				h.status(c, stdhttp.StatusRequestEntityTooLarge)

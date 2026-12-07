@@ -2,7 +2,7 @@
 
 ## Unreleased (v1.13.0)
 
-### Changed defaults: connection and WebSocket send-queue caps
+### Changed defaults: connection, WebSocket send-queue and WebDAV PUT caps
 
 - **core**: `DefaultConfig` (and `DefaultConfigFor`) now sets `Config.MaxConns` to
   `DefaultMaxConns()`, four fifths of the soft `RLIMIT_NOFILE`, or zero, no cap, where the limit
@@ -12,6 +12,9 @@
   a `Config` built without `DefaultConfig` still has no cap; the default cap does not lower the
   sized write watermark. `fib.DefaultMaxConns` re-exports it. A deployment that needs more
   connections raises the descriptor limit or sets `MaxConns`.
+- **webdav**: `Handler.MaxPutBytes` now defaults to `DefaultMaxPutBytes`, 10 GiB, where zero used
+  to leave a PUT body unbounded, so that one upload cannot fill the disk; a negative value
+  removes the bound. A deployment that takes larger files sets a larger value.
 - **websocket**: a peer that never read grew the send queue of a server that pushed or broadcast
   to it without bound. `Config.MaxWriteQueueBytes` and `DialerConfig.MaxWriteQueueBytes` now cap
   it: zero means twice `MaxMessageBytes` and no less than 4 MiB (32 MiB with the default 16 MiB
