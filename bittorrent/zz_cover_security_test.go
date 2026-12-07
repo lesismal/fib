@@ -213,26 +213,37 @@ func TestUTPInboundAtMaxConns(t *testing.T) {
 	raw := paddedInfo(t, 100)
 	_, ih := addMagnetFor(t, c, raw)
 	to := netip.MustParseAddrPort(addrOf(c))
-	dial := func() net.Conn {
+	tryDial := func() (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), wireTimeout)
 		defer cancel()
 		conn, err := other.utp.DialAddrPort(ctx, to)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		t.Cleanup(func() { conn.Close() })
 		_ = conn.SetDeadline(time.Now().Add(wireTimeout))
+		return conn, nil
+	}
+	dial := func() net.Conn {
+		conn, err := tryDial()
+		if err != nil {
+			t.Fatal(err)
+		}
 		return conn
 	}
 
-	// Two dials in flight fill MaxConns.
+	// Two dials in flight fill MaxConns. The connection past it is closed at
+	// once: its reset may reach the dialer before the dial is done, which
+	// then fails, or after, when the first read fails. A timeout is neither.
 	c.halfOpen.Add(2)
 	if !c.connsFull() {
 		c.halfOpen.Add(-2)
 		t.Fatal("connections not full")
 	}
-	conn := dial()
-	_, err := conn.Read(make([]byte, 1))
+	conn, err := tryDial()
+	if err == nil {
+		_, err = conn.Read(make([]byte, 1))
+	}
 	c.halfOpen.Add(-2)
 	var ne net.Error
 	if err == nil || errors.As(err, &ne) && ne.Timeout() {
