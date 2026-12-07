@@ -1,0 +1,617 @@
+{
+ "algorithm": "ECDH",
+ "schema": "ecdh_ecpoint_test_schema_v1.json",
+ "numberOfTests": 48,
+ "header": [
+  "Test vectors of type EcdhWebTest are intended for",
+  "testing an ECDH implementations where the public key",
+  "is just an ASN encoded point."
+ ],
+ "notes": {
+  "AdditionChain": {
+   "bugType": "KNOWN_BUG",
+   "description": "The private key has an unusual bit pattern, such as high or low Hamming weight. The goal is to test edge cases for addition chain implementations."
+  },
+  "CVE-2017-8932": {
+   "bugType": "KNOWN_BUG",
+   "description": "A bug in the standard library ScalarMult implementation of curve P-256 for amd64 architectures in Go before 1.7.6 and 1.8.x before 1.8.2 causes incorrect results to be generated for specific input points.",
+   "effect": "An adaptive attack can be mounted to progressively extract the scalar input to ScalarMult by submitting crafted points and observing failures to the derive correct output.",
+   "cves": [
+    "CVE-2017-8932"
+   ]
+  },
+  "CompressedPoint": {
+   "bugType": "UNKNOWN",
+   "description": "The point in the public key is compressed. Not every library supports points in compressed format."
+  },
+  "CompressedPublic": {
+   "bugType": "FUNCTIONALITY",
+   "description": "The public key in the test vector is compressed. Some implementations do not support compressed points."
+  },
+  "EdgeCaseDoubling": {
+   "bugType": "EDGE_CASE",
+   "description": "The test vector contains an EC point that hits an edge case (e.g. a coordinate 0) when doubled. The goal of the test vector is to check for arithmetic errors in these test cases.",
+   "effect": "The effect of such arithmetic errors is unclear and requires further analysis."
+  },
+  "EdgeCaseEphemeralKey": {
+   "bugType": "EDGE_CASE",
+   "description": "The test vector contains an ephemeral public key that is an edge case."
+  },
+  "EdgeCaseSharedSecret": {
+   "bugType": "EDGE_CASE",
+   "description": "The test vector contains a public key and private key such that the shared ECDH secret is a special case. The goal of this test vector is to detect arithmetic errors.",
+   "effect": "The seriousness of an arithmetic error is unclear. It requires further analysis to determine if the bug is exploitable."
+  },
+  "InvalidCompressedPublic": {
+   "bugType": "MODIFIED_PARAMETER",
+   "description": "The test vector contains a compressed public key that does not exist. I.e., it contains an x-coordinate that does not correspond to any points on the curve. Such keys should be rejected "
+  },
+  "InvalidCurveAttack": {
+   "bugType": "CONFIDENTIALITY",
+   "description": "The point of the public key is not on the curve. ",
+   "effect": "If an implementation does not check whether a point is on the curve then it is likely that the implementation is susceptible to an invalid curve attack. Many implementations compute the shared ECDH secret over a curve defined by the point on the public key. This curve can be weak and hence leak information about the private key."
+  },
+  "InvalidEncoding": {
+   "bugType": "MODIFIED_PARAMETER",
+   "description": "The test vector contains a public key with an invalid encoding."
+  },
+  "Normal": {
+   "bugType": "BASIC",
+   "description": "The test vector contains a pseudorandomly generated, valid test case. Implementations are expected to pass this test."
+  },
+  "WrongCurve": {
+   "bugType": "CONFIDENTIALITY",
+   "description": "The public key and private key use distinct curves. Implementations are expected to reject such parameters.",
+   "effect": "Computing an ECDH key exchange with public and private keys can in the worst case lead to an invalid curve attack. Hence, it is important that ECDH implementations check the input parameters. The severity of such bugs is typically smaller if an implementation ensures that the point is on the curve and that the ECDH computation is performed on the curve of the private key. Some of the test vectors with modified public key contain shared ECDH secrets, that were computed over the curve of the private key."
+  }
+ },
+ "testGroups": [
+  {
+   "type": "EcdhEcpointTest",
+   "source": {
+    "name": "google-wycheproof",
+    "version": "0.9rc5"
+   },
+   "curve": "secp256r1",
+   "encoding": "ecpoint",
+   "tests": [
+    {
+     "tcId": 1,
+     "comment": "normal case",
+     "flags": [
+      "Normal"
+     ],
+     "public": "0462d5bd3372af75fe85a040715d0f502428e07046868b0bfdfa61d731afe44f26ac333a93a9e70a81cd5a95b5bf8d13990eb741c8c38872b4a07d275a014e30cf",
+     "private": "0612465c89a023ab17855b0a6bcebfd3febb53aef84138647b5352e02c10c346",
+     "shared": "53020d908b0219328b658b525f26780e3ae12bcd952bb25a93bc0895e1714285",
+     "result": "valid"
+    },
+    {
+     "tcId": 2,
+     "comment": "compressed public key",
+     "flags": [
+      "CompressedPublic",
+      "CompressedPoint"
+     ],
+     "public": "0362d5bd3372af75fe85a040715d0f502428e07046868b0bfdfa61d731afe44f26",
+     "private": "0612465c89a023ab17855b0a6bcebfd3febb53aef84138647b5352e02c10c346",
+     "shared": "53020d908b0219328b658b525f26780e3ae12bcd952bb25a93bc0895e1714285",
+     "result": "acceptable"
+    },
+    {
+     "tcId": 3,
+     "comment": "shared secret has x-coordinate that satisfies x**2 = 0",
+     "flags": [
+      "EdgeCaseSharedSecret"
+     ],
+     "public": "0458fd4168a87795603e2b04390285bdca6e57de6027fe211dd9d25e2212d29e62080d36bd224d7405509295eed02a17150e03b314f96da37445b0d1d29377d12c",
+     "private": "0a0d622a47e48f6bc1038ace438c6f528aa00ad2bd1da5f13ee46bf5f633d71a",
+     "shared": "0000000000000000000000000000000000000000000000000000000000000000",
+     "result": "valid"
+    },
+    {
+     "tcId": 4,
+     "comment": "shared secret has x-coordinate p-3",
+     "flags": [
+      "EdgeCaseSharedSecret"
+     ],
+     "public": "04a1ecc24bf0d0053d23f5fd80ddf1735a1925039dc1176c581a7e795163c8b9ba2cb5a4e4d5109f4527575e3137b83d79a9bcb3faeff90d2aca2bed71bb523e7e",
+     "private": "0a0d622a47e48f6bc1038ace438c6f528aa00ad2bd1da5f13ee46bf5f633d71a",
+     "shared": "ffffffff00000001000000000000000000000000fffffffffffffffffffffffc",
+     "result": "valid"
+    },
+    {
+     "tcId": 5,
+     "comment": "shared secret has x-coordinate 2**16 + 0",
+     "flags": [
+      "EdgeCaseSharedSecret"
+     ],
+     "public": "041b0e7437c33d379929430d3ec10df59bed7fe2a1d950c5791e1e9ddeef1f4d70fbdb0e3bbce63a27f27838c685207f2ccaf689d25eb622744db1168ac92619e8",
+     "private": "0a0d622a47e48f6bc1038ace438c6f528aa00ad2bd1da5f13ee46bf5f633d71a",
+     "shared": "0000000000000000000000000000000000000000000000000000000000010000",
+     "result": "valid"
+    },
+    {
+     "tcId": 6,
+     "comment": "shared secret has x-coordinate 2**32 + 0",
+     "flags": [
+      "EdgeCaseSharedSecret"
+     ],
+     "public": "0408d6148d0244d243b3d0d1777de6375fa7ebeab477f19915d05994db04df219727737d4f8ce0a7f390becce92b2bcd5c054f18ecb58e5dd59baf88b4ed6abea8",
+     "private": "0a0d622a47e48f6bc1038ace438c6f528aa00ad2bd1da5f13ee46bf5f633d71a",
+     "shared": "0000000000000000000000000000000000000000000000000000000100000000",
+     "result": "valid"
+    },
+    {
+     "tcId": 7,
+     "comment": "shared secret has x-coordinate 2**64 + 0",
+     "flags": [
+      "EdgeCaseSharedSecret"
+     ],
+     "public": "042424f9d7ba0a89ce3c7c1e8f15dfd83004d86680967a82cbf9bb6b11dae5fd72e05c3687187b1cf28438a17a7469fa3b094b7d6f36cccc3492c0b0a61fab2a38",
+     "private": "0a0d622a47e48f6bc1038ace438c6f528aa00ad2bd1da5f13ee46bf5f633d71a",
+     "shared": "0000000000000000000000000000000000000000000000010000000000000000",
+     "result": "valid"
+    },
+    {
+     "tcId": 48,
+     "comment": "y-coordinate of the public key is small",
+     "flags": [
+      "EdgeCaseEphemeralKey"
+     ],
+     "public": "047fffffffffffffffffffffffeecf2230ffffffffffffffffffffffffffffffff00000001c7c30643abed0af0a49fe352cb483ff9b97dccdf427c658e8793240d",
+     "private": "55d55f11bb8da1ea318bca7266f0376662441ea87270aa2077f1b770c4854a48",
+     "shared": "6fd26661851a8de3c6d06f834ef3acb8f2a5f9c136a985ffe10d5eeb51edcfa3",
+     "result": "valid"
+    },
+    {
+     "tcId": 49,
+     "comment": "y-coordinate of the public key is small",
+     "flags": [
+      "EdgeCaseEphemeralKey"
+     ],
+     "public": "04000000000000000000000000111124f4000000000000000000000000000000000000000d12d381b0760b1c50be8acf859385052c7f53cde67ce13759de3123a0",
+     "private": "55d55f11bb8da1ea318bca7266f0376662441ea87270aa2077f1b770c4854a48",
+     "shared": "f1f0e43b374feb7e7f96d4ffe7519fa8bb6c3cfd25f6f87dab2623d2a2d33851",
+     "result": "valid"
+    },
+    {
+     "tcId": 50,
+     "comment": "y-coordinate of the public key is small",
+     "flags": [
+      "EdgeCaseEphemeralKey"
+     ],
+     "public": "04000000000000000000000001ea77d449ffffffffffffffffffffffffffffffff000000007afbc0b325e820646dec622fb558a51c342aa257f4b6a8ec5ddf144f",
+     "private": "55d55f11bb8da1ea318bca7266f0376662441ea87270aa2077f1b770c4854a48",
+     "shared": "1b085213a9c89d353e1111af078c38c502b7b4771efba51f589b5be243417bdc",
+     "result": "valid"
+    },
+    {
+     "tcId": 54,
+     "comment": "y-coordinate of the public key is large",
+     "flags": [
+      "EdgeCaseEphemeralKey"
+     ],
+     "public": "047fffffffffffffffffffffffeecf2230fffffffffffffffffffffffffffffffffffffffd383cf9bd5412f50f5b601cad34b7c00746823320bd839a71786cdbf2",
+     "private": "55d55f11bb8da1ea318bca7266f0376662441ea87270aa2077f1b770c4854a48",
+     "shared": "6fd26661851a8de3c6d06f834ef3acb8f2a5f9c136a985ffe10d5eeb51edcfa3",
+     "result": "valid"
+    },
+    {
+     "tcId": 55,
+     "comment": "y-coordinate of the public key is large",
+     "flags": [
+      "EdgeCaseEphemeralKey"
+     ],
+     "public": "04000000000000000000000000111124f400000000000000000000000000000000fffffff1ed2c7e5089f4e3af4175307a6c7afad480ac3219831ec8a621cedc5f",
+     "private": "55d55f11bb8da1ea318bca7266f0376662441ea87270aa2077f1b770c4854a48",
+     "shared": "f1f0e43b374feb7e7f96d4ffe7519fa8bb6c3cfd25f6f87dab2623d2a2d33851",
+     "result": "valid"
+    },
+    {
+     "tcId": 111,
+     "comment": "edge case for computation of x with projective coordinates",
+     "flags": [
+      "EdgeCaseDoubling"
+     ],
+     "public": "04851eb1b8699d1cc01c6b6048139797dab3981c924f9ef81bd1f464c3182c870901285b2ae7cbcabfd5bccb9441eb3376b491595f60a1ec21dbe9f972bc32abbe",
+     "private": "00e461c5b5e63d75b4c8c123bf8b9cd45e712af08f7e2e494a8f255ac9d80e058b",
+     "shared": "6d03fef6b354840f4642fba1c8fce9f7d1cda8ae27b6ca01510fb44573fdaffb",
+     "result": "valid"
+    },
+    {
+     "tcId": 112,
+     "comment": "edge case for computation of x with projective coordinates",
+     "flags": [
+      "EdgeCaseDoubling"
+     ],
+     "public": "04f576e22747f6c77a8f685a7a7b527363e0fe7d351a9e3f5923fff2bf97e91af41e575d400331cfc9f97180d8a48c418c5a982609fab88937d2590bfdaf37d6a4",
+     "private": "00e461c5b5e63d75b4c8c123bf8b9cd45e712af08f7e2e494a8f255ac9d80e058b",
+     "shared": "98009cee0e8ea4fb42dfb70a5ada46ece32e2885a4f9c3a6afba13e82f87e113",
+     "result": "valid"
+    },
+    {
+     "tcId": 113,
+     "comment": "edge case for computation of x with projective coordinates",
+     "flags": [
+      "EdgeCaseDoubling"
+     ],
+     "public": "04310785fa42c37bd200781d70e3859b39b2fa1d286a3b6c4f605a41e045634b81b8d32564a7a232c5d47407a7795c01eda819f23a5a190149eb8c9abf94ed7c49",
+     "private": "00e461c5b5e63d75b4c8c123bf8b9cd45e712af08f7e2e494a8f255ac9d80e058b",
+     "shared": "e8f0e427cc30ae50197d2bbf3a451667a470797d5abe55ff1b1d6de88e41372c",
+     "result": "valid"
+    },
+    {
+     "tcId": 114,
+     "comment": "edge case for computation of x with projective coordinates",
+     "flags": [
+      "EdgeCaseDoubling"
+     ],
+     "public": "0481bfb55b010b1bdf08b8d9d8590087aa278e28febff3b05632eeff09011c5579732d0e65267ea28b7af8cfcb148936c2af8664cbb4f04e188148a1457400c2a7",
+     "private": "00809c461d8b39163537ff8f5ef5b977e4cdb980e70e38a7ee0b37cc876729e9ff",
+     "shared": "b485f3364354b738dc5402729b880c90c502d9ab52ccf81e3d21602c7b9bd909",
+     "result": "valid"
+    },
+    {
+     "tcId": 115,
+     "comment": "edge case for computation of x with projective coordinates",
+     "flags": [
+      "EdgeCaseDoubling"
+     ],
+     "public": "0402495ac9f43e45aae30d3366e351cc08828cf3e11cc3b7209fbd1730c4a14f4e4aaa98dbe0d94caa44538fcf7949eb44debb7bcd228a54d9cd9b3c2eddf94611",
+     "private": "00809c461d8b39163537ff8f5ef5b977e4cdb980e70e38a7ee0b37cc876729e9ff",
+     "shared": "e5781ddaf18dcfc33f4879a2660b7a32a599fc32ea5a1beb28a48caa3e6ec7b7",
+     "result": "valid"
+    },
+    {
+     "tcId": 315,
+     "comment": "edge case private key",
+     "flags": [
+      "AdditionChain"
+     ],
+     "public": "0431028f3377fc8f2b1967edaab90213acad0da9f50897f08f57537f78f116744743a1930189363bbde2ac4cbd1649cdc6f451add71dd2f16a8a867f2b17caa16b",
+     "private": "03",
+     "shared": "85a0b58519b28e70a694ec5198f72c4bfdabaa30a70f7143b5b1cd7536f716ca",
+     "result": "valid"
+    },
+    {
+     "tcId": 316,
+     "comment": "edge case private key",
+     "flags": [
+      "AdditionChain"
+     ],
+     "public": "0431028f3377fc8f2b1967edaab90213acad0da9f50897f08f57537f78f116744743a1930189363bbde2ac4cbd1649cdc6f451add71dd2f16a8a867f2b17caa16b",
+     "private": "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+     "shared": "a329a7d80424ea2d6c904393808e510dfbb28155092f1bac284dceda1f13afe5",
+     "result": "valid"
+    },
+    {
+     "tcId": 317,
+     "comment": "edge case private key",
+     "flags": [
+      "AdditionChain"
+     ],
+     "public": "0431028f3377fc8f2b1967edaab90213acad0da9f50897f08f57537f78f116744743a1930189363bbde2ac4cbd1649cdc6f451add71dd2f16a8a867f2b17caa16b",
+     "private": "0100000000000000000000000000000000000000000000000000000000000000",
+     "shared": "bd26d0293e8851c51ebe0d426345683ae94026aca545282a4759faa85fde6687",
+     "result": "valid"
+    },
+    {
+     "tcId": 318,
+     "comment": "edge case private key",
+     "flags": [
+      "AdditionChain"
+     ],
+     "public": "0431028f3377fc8f2b1967edaab90213acad0da9f50897f08f57537f78f116744743a1930189363bbde2ac4cbd1649cdc6f451add71dd2f16a8a867f2b17caa16b",
+     "private": "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+     "shared": "ea9350b2490a2010c7abf43fb1a38be729a2de375ea7a6ac34ff58cc87e51b6c",
+     "result": "valid"
+    },
+    {
+     "tcId": 319,
+     "comment": "edge case private key",
+     "flags": [
+      "AdditionChain"
+     ],
+     "public": "0431028f3377fc8f2b1967edaab90213acad0da9f50897f08f57537f78f116744743a1930189363bbde2ac4cbd1649cdc6f451add71dd2f16a8a867f2b17caa16b",
+     "private": "008000000000000000000000000000000000000000000000000000000000000000",
+     "shared": "34eed3f6673d340b6f716913f6dfa36b5ac85fa667791e2d6a217b0c0b7ba807",
+     "result": "valid"
+    },
+    {
+     "tcId": 330,
+     "comment": "CVE-2017-8932",
+     "flags": [
+      "CVE-2017-8932"
+     ],
+     "public": "04023819813ac969847059028ea88a1f30dfbcde03fc791d3a252c6b41211882eaf93e4ae433cc12cf2a43fc0ef26400c0e125508224cdb649380f25479148a4ad",
+     "private": "2a265f8bcbdcaf94d58519141e578124cb40d64a501fba9c11847b28965bc737",
+     "shared": "4d4de80f1534850d261075997e3049321a0864082d24a917863366c0724f5ae3",
+     "result": "valid"
+    },
+    {
+     "tcId": 331,
+     "comment": "CVE-2017-8932",
+     "flags": [
+      "CVE-2017-8932"
+     ],
+     "public": "04cc11887b2d66cbae8f4d306627192522932146b42f01d3c6f92bd5c8ba739b06a2f08a029cd06b46183085bae9248b0ed15b70280c7ef13a457f5af382426031",
+     "private": "313f72ff9fe811bf573176231b286a3bdb6f1b14e05c40146590727a71c3bccd",
+     "shared": "831c3f6b5f762d2f461901577af41354ac5f228c2591f84f8a6e51e2e3f17991",
+     "result": "valid"
+    },
+    {
+     "tcId": 332,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "0400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 333,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "0400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 334,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "040000000000000000000000000000000000000000000000000000000000000000ffffffff00000001000000000000000000000000fffffffffffffffffffffffe",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 335,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "040000000000000000000000000000000000000000000000000000000000000000ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 336,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "0400000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 337,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "0400000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000001",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 338,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "040000000000000000000000000000000000000000000000000000000000000001ffffffff00000001000000000000000000000000fffffffffffffffffffffffe",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 339,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "040000000000000000000000000000000000000000000000000000000000000001ffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 340,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000fffffffffffffffffffffffe0000000000000000000000000000000000000000000000000000000000000000",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 341,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000fffffffffffffffffffffffe0000000000000000000000000000000000000000000000000000000000000001",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 342,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000fffffffffffffffffffffffeffffffff00000001000000000000000000000000fffffffffffffffffffffffe",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 343,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000fffffffffffffffffffffffeffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 344,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000000",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 345,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffff0000000000000000000000000000000000000000000000000000000000000001",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 346,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffffffffffff00000001000000000000000000000000fffffffffffffffffffffffe",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 347,
+     "comment": "point is not on curve",
+     "flags": [
+      "InvalidCurveAttack"
+     ],
+     "public": "04ffffffff00000001000000000000000000000000ffffffffffffffffffffffffffffffff00000001000000000000000000000000ffffffffffffffffffffffff",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 348,
+     "comment": "",
+     "flags": [
+      "InvalidEncoding"
+     ],
+     "public": "",
+     "private": "7e4aa54f714bf01df85c50269bea3a86721f84afe74f7b41ea58abcf3474e88d",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 349,
+     "comment": "invalid public key",
+     "flags": [
+      "InvalidCompressedPublic",
+      "CompressedPoint"
+     ],
+     "public": "02fd4bf61763b46581fd9174d623516cf3c81edd40e29ffa2777fb6cb0ae3ce535",
+     "private": "6f953faff3599e6c762d7f4cabfeed092de2add1df1bc5748c6cbb725cf35458",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 350,
+     "comment": "public key is a low order point on twist",
+     "flags": [
+      "WrongCurve",
+      "CompressedPoint"
+     ],
+     "public": "03efdde3b32872a9effcf3b94cbf73aa7b39f9683ece9121b9852167f4e3da609b",
+     "private": "00d27edf0ff5b6b6b465753e7158370332c153b468a1be087ad0f490bdb99e5f02",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 351,
+     "comment": "public key is a low order point on twist",
+     "flags": [
+      "WrongCurve",
+      "CompressedPoint"
+     ],
+     "public": "02efdde3b32872a9effcf3b94cbf73aa7b39f9683ece9121b9852167f4e3da609b",
+     "private": "00d27edf0ff5b6b6b465753e7158370332c153b468a1be087ad0f490bdb99e5f03",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 352,
+     "comment": "public key is a low order point on twist",
+     "flags": [
+      "WrongCurve",
+      "CompressedPoint"
+     ],
+     "public": "02c49524b2adfd8f5f972ef554652836e2efb2d306c6d3b0689234cec93ae73db5",
+     "private": "0095ead84540c2d027aa3130ff1b47888cc1ed67e8dda46156e71ce0991791e835",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 353,
+     "comment": "public key is a low order point on twist",
+     "flags": [
+      "WrongCurve",
+      "CompressedPoint"
+     ],
+     "public": "0318f9bae7747cd844e98525b7ccd0daf6e1d20a818b2175a9a91e4eae5343bc98",
+     "private": "00a8681ef67fb1f189647d95e8db00c52ceef6d41a85ba0a5bd74c44e8e62c8aa4",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 354,
+     "comment": "public key is a low order point on twist",
+     "flags": [
+      "WrongCurve",
+      "CompressedPoint"
+     ],
+     "public": "0218f9bae7747cd844e98525b7ccd0daf6e1d20a818b2175a9a91e4eae5343bc98",
+     "private": "00a8681ef67fb1f189647d95e8db00c52ceef6d41a85ba0a5bd74c44e8e62c8aa5",
+     "shared": "",
+     "result": "invalid"
+    },
+    {
+     "tcId": 355,
+     "comment": "public key is a low order point on twist",
+     "flags": [
+      "WrongCurve",
+      "CompressedPoint"
+     ],
+     "public": "03c49524b2adfd8f5f972ef554652836e2efb2d306c6d3b0689234cec93ae73db5",
+     "private": "0095ead84540c2d027aa3130ff1b47888cc1ed67e8dda46156e71ce0991791e834",
+     "shared": "",
+     "result": "invalid"
+    }
+   ]
+  }
+ ]
+}

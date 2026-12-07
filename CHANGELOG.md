@@ -17,6 +17,9 @@
 - TLS 1.2 and DTLS have no ML-KEM: a client that offers no TLS 1.3 lists no hybrid, and a
   server's TLS 1.2 handshake takes the first ECDHE group it prefers after them.
 - `ConnectionState().CurveID` now reports the group for handshakes fib runs itself; it was zero.
+- The shares and shared secrets of every group are checked against Wycheproof's ML-KEM, X25519,
+  P-256 and P-384 vectors, invalid keys, ciphertexts and points included, at the server and at the
+  client (`tls/testdata/wycheproof`).
 
 **Upgrading.** A first ClientHello is about 1.2 KiB larger (a hybrid share is 1,216 bytes), which
 in QUIC takes a second Initial packet. To keep the old groups, set `CurvePreferences` or

@@ -246,11 +246,19 @@ func (k *clientKey) sharedSecret(id stdtls.CurveID, peer []byte) ([]byte, error)
 	return append(ecdhSecret, kemSecret...), nil
 }
 
+// shareFix fixes what is random in a server's share, for tests that check it
+// against known answers: the ECDH key, and the encapsulation, which
+// crypto/mlkem/mlkemtest can run with given randomness. A handshake has none.
+type shareFix struct {
+	ecdh        *ecdh.PrivateKey
+	encapsulate func(crypto.Encapsulator) (secret, ciphertext []byte, err error)
+}
+
 // serverShare is the server's side of the key exchange in group g with the
 // client's share: the shared secret and the server's own share, or the alert
 // to fail the handshake with: illegal_parameter for a share that is not one,
-// internal_error for a key that could not be made.
-func serverShare(g *kexGroup, rand io.Reader, client []byte) (secret, share []byte, herr *hsError) {
+// internal_error for a key that could not be made. fix is nil but in tests.
+func serverShare(g *kexGroup, rand io.Reader, client []byte, fix *shareFix) (secret, share []byte, herr *hsError) {
 	kemSize := encapsulationKeySize(g.kem)
 	if len(client) != g.ecdhSize*boolInt(g.ecdh != nil)+kemSize {
 		return nil, nil, fail(alertIllegalParameter, "invalid client key share length")
@@ -265,8 +273,10 @@ func serverShare(g *kexGroup, rand io.Reader, client []byte) (secret, share []by
 		if err != nil {
 			return nil, nil, fail(alertIllegalParameter, "invalid client key share: %v", err)
 		}
-		key, err := g.ecdh.GenerateKey(rand)
-		if err != nil {
+		var key *ecdh.PrivateKey
+		if fix != nil {
+			key = fix.ecdh
+		} else if key, err = g.ecdh.GenerateKey(rand); err != nil {
 			return nil, nil, fail(alertInternalError, "%v", err)
 		}
 		if ecdhSec, err = key.ECDH(peer); err != nil {
@@ -287,7 +297,14 @@ func serverShare(g *kexGroup, rand io.Reader, client []byte) (secret, share []by
 	if err != nil {
 		return nil, nil, fail(alertIllegalParameter, "invalid client key share: %v", err)
 	}
-	kemSec, ct := ek.Encapsulate()
+	var kemSec, ct []byte
+	if fix != nil {
+		if kemSec, ct, err = fix.encapsulate(ek); err != nil {
+			return nil, nil, fail(alertInternalError, "%v", err)
+		}
+	} else {
+		kemSec, ct = ek.Encapsulate()
+	}
 	switch {
 	case g.ecdh == nil:
 		return kemSec, ct, nil

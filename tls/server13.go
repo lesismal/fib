@@ -980,7 +980,7 @@ func (h *serverHS) serve(ch *clientHelloMsg, share *keyShare, pskIndex int, out 
 			return herr
 		}
 	}
-	shared, public, herr := serverShare(groupOf(share.group), h.rander(), share.data)
+	shared, public, herr := serverShare(groupOf(share.group), h.rander(), share.data, nil)
 	if herr != nil {
 		return herr
 	}
