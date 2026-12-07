@@ -17,7 +17,7 @@
 | QUIC `*Stream` 池化 | 有意不做 | `*Stream` 会交给应用、生命周期由应用决定；重用会把"stream 结束后继续使用"变成破坏另一条 stream。现在开／关一条 stream 8 次分配，请求 stream 与 header 已复用 | M | 不重估：这是 API 所有权边界 |
 | 主动连接迁移、`preferred_address` | 有意不做 | 服务端已为每个连接签发并路由多个 Connection ID，但 `PATH_CHALLENGE` 在当前发送路径上回复而不是挑战到达的路径，客户端迁移前对新路径的验证无法完成。NAT 重绑定（含换 CID）会被跟随，实际场景已覆盖 | L | 移动端长连接、Wi-Fi／蜂窝切换频繁的产品 |
 | Server push | 有意不做 | 主流浏览器都不启用 HTTP/3 push；客户端不发 `MAX_PUSH_ID`，`Context.Push` 返回 `http.ErrNotSupported`。预加载用 103 Early Hints（`WriteInterim`） | L | 不重估：浏览器侧已凉 |
-| DATAGRAM（RFC 9221）、WebTransport | 有意不做 | 依赖流式 stream 或不可靠数据报的 API，当前 handler 模型不支持；对端发来的 DATAGRAM 帧被当未知帧，连接以 `FRAME_ENCODING_ERROR` 关闭 | L | 要做实时媒体／游戏类服务时，且需要同时扩展 handler 模型 |
+| DATAGRAM（RFC 9221）、WebTransport | 有意不做 | 依赖流式 stream 或不可靠数据报的 API，当前 handler 模型不支持；对端发来的 DATAGRAM 帧被当未知帧，连接以 `FRAME_ENCODING_ERROR` 关闭。DATAGRAM 与原生 QUIC 端点（fit 的 A50、A54）的设计见 [quic-datagram-endpoint.zh-CN.md](quic-datagram-endpoint.zh-CN.md) | L | 要做实时媒体／游戏类服务时，且需要同时扩展 handler 模型 |
 | QUIC v2（RFC 9369）等其它版本 | 有意不做 | 部署上 version 1 已足够；客户端收到 Version Negotiation 直接失败 | S–M | 出现要求 v2 的部署环境 |
 | 接收方向再省一次拷贝 | 有意不做 | 数据报原地解密，按序到达的 stream 数据直接以 Engine 池化副本的切片交出。pprof（Linux，HTTP/3 256 KiB 上传）显示 Engine 的这次拷贝占 0.68% CPU，API 要求的 body 拼接占 0.76%，而 AES-GCM 占 3.9%；零拷贝读最多省下那 0.68%，却要为共用一个 64 KiB 槽的 GRO 读引入引用计数，排队的数据报也会占住整个槽 | M | Engine 的拷贝进入 profile 前列时，例如 jumbo 帧或大量 GRO 接收 |
 | Interop Runner 的 `ecn`、`v2`、`connectionmigration` | 有意不做 | 直接来自上面三项；端点以 127 退出，runner 记为"不支持"而不是通过 | — | 同上 |
