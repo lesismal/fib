@@ -602,7 +602,7 @@ func TestPullLateCallbacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.onResponse(&fibhttp.ClientResponse{Response: &http.Response{StatusCode: 200}}, nil)
-	p.request(p.url)
+	p.request(p.url, nil)
 	select {
 	case err := <-done:
 		t.Fatal("OnClose again", err)

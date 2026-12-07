@@ -45,9 +45,10 @@ import (
 // whose method it does not serve is answered 405 Method Not Allowed, with an
 // Allow field naming the methods it does; any other path 404 Not Found.
 //
-// The path routed is the request's URL.RawPath when it has one — the path
-// had an escape such as %2F that its decoded form loses — so that an escaped
-// "/" is part of a value rather than a separator; Param decodes the value.
+// The path routed is the one the handler sees in the request's URL.Path,
+// decoded, so that /%61dmin is routed as /admin is. An escaped "/" (%2F) is
+// the exception: it stays part of a value rather than a separator, and Param
+// decodes the value.
 //
 // Middleware added with Use on the router NewRouter returned wraps all of
 // its routing, so it sees every request, 404s and 405s included. Middleware
@@ -571,9 +572,13 @@ func (t *routeTree) start(c *Context) string {
 		}
 		return ""
 	}
-	path, raw := c.Request.URL.Path, c.Request.URL.RawPath != ""
-	if raw {
-		path = c.Request.URL.RawPath
+	path, raw := c.Request.URL.Path, false
+	if rawPath := c.Request.URL.RawPath; rawPath != "" {
+		// What the route matches is what its handler sees in URL.Path,
+		// /%61dmin as /admin, but for the escapes of "/" and "%".
+		if p, escaped := routedPath(rawPath); escaped {
+			path, raw = p, true
+		}
 	}
 	if st != nil {
 		st.clear()
@@ -582,6 +587,54 @@ func (t *routeTree) start(c *Context) string {
 		c.routeState().raw = true
 	}
 	return path
+}
+
+// routedPath returns the path to route for a request whose URL has a RawPath:
+// rawPath with every escape decoded but those of "/" and "%", which are kept,
+// in upper case, so that an escaped "/" stays part of a value and Param
+// decodes each value once. escaped reports whether any escape is kept; when
+// none is, the path is URL.Path's, which is routed instead.
+func routedPath(rawPath string) (path string, escaped bool) {
+	var b strings.Builder
+	b.Grow(len(rawPath))
+	for i := 0; i < len(rawPath); i++ {
+		c := rawPath[i]
+		if c != '%' || i+2 >= len(rawPath) {
+			b.WriteByte(c)
+			continue
+		}
+		hi, lo := unhexByte(rawPath[i+1]), unhexByte(rawPath[i+2])
+		if hi < 0 || lo < 0 {
+			b.WriteByte(c)
+			continue
+		}
+		switch d := byte(hi<<4 | lo); d {
+		case '/', '%':
+			b.WriteByte('%')
+			b.WriteByte(upperHex[hi])
+			b.WriteByte(upperHex[lo])
+			escaped = true
+		default:
+			b.WriteByte(d)
+		}
+		i += 2
+	}
+	return b.String(), escaped
+}
+
+const upperHex = "0123456789ABCDEF"
+
+// unhexByte returns the value of the hex digit c, or -1 if it is none.
+func unhexByte(c byte) int {
+	switch {
+	case '0' <= c && c <= '9':
+		return int(c - '0')
+	case 'a' <= c && c <= 'f':
+		return int(c-'a') + 10
+	case 'A' <= c && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
 }
 
 // routeState is what routing a request left in its Context: the Context's

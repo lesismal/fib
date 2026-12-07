@@ -46,7 +46,9 @@ type ListenerConfig struct {
 	// PBKDF2 of 2048 iterations, which any caller at a real address can
 	// ask for, passphrase or not; a conclusion past the bound is dropped
 	// for the caller to send again, and one sent again with the same salt
-	// needs no new derivation.
+	// needs no new derivation. One caller's IP address (an IPv6 one's
+	// /64) gets at most a tenth of them, and at least one a second, so
+	// that it cannot keep the others out.
 	KeyDerivations int
 }
 
@@ -191,7 +193,7 @@ func (l *Listener) conclusion(h *header, hs *handshake, from netip.AddrPort, now
 		return reject(RejectUnsecure)
 	case hs.km != nil:
 		km, err := unmarshalKMWith(hs.km, func(km *keyMaterial) ([]byte, error) {
-			return l.kek.kek(km, cfg.Passphrase, now)
+			return l.kek.kek(km, cfg.Passphrase, from.Addr(), now)
 		})
 		if err == errKEKBusy {
 			return nil

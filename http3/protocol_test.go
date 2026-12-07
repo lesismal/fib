@@ -520,3 +520,30 @@ func TestMissingAuthorityIsReset(t *testing.T) {
 		t.Fatal("the request was served")
 	}
 }
+
+// A request with two content-length values that disagree is malformed (RFC
+// 9114 section 4.1.2, RFC 9110 section 8.6): which one frames the body is
+// for a proxy in front and the server behind to disagree about.
+func TestConflictingContentLengthIsReset(t *testing.T) {
+	r := dialRaw(t, startServer(t, Config{}, echo))
+	s, err := r.qc.OpenStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Write(headersFrame(
+		qpack.HeaderField{Name: ":method", Value: "POST"},
+		qpack.HeaderField{Name: ":scheme", Value: "https"},
+		qpack.HeaderField{Name: ":authority", Value: "localhost"},
+		qpack.HeaderField{Name: ":path", Value: "/"},
+		qpack.HeaderField{Name: "content-length", Value: "1"},
+		qpack.HeaderField{Name: "content-length", Value: "2"},
+	), false)
+	select {
+	case code := <-r.resets:
+		if ErrorCode(code) != ErrCodeMessageError {
+			t.Fatalf("reset with %v", ErrorCode(code))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request was served")
+	}
+}

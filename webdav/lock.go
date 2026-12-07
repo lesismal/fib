@@ -103,11 +103,20 @@ type MemLS struct {
 	// answers ErrTooManyLocks. Zero is no limit. It is set before the
 	// MemLS is first used, and changed after only with SetMaxLocks.
 	MaxLocks int
+	// MaxLocksPerPrincipal bounds the live locks the MemLS holds for each
+	// LockDetails.Principal, the anonymous "" being one principal: past
+	// it Create answers ErrTooManyLocks, so that no one principal can take
+	// all of MaxLocks from the others. Zero is no limit. It is set before
+	// the MemLS is first used, and changed after only with
+	// SetMaxLocksPerPrincipal.
+	MaxLocksPerPrincipal int
 
 	mu      sync.Mutex
 	byToken map[string]*memLock
-	root    lockNode
-	expiry  expiryHeap
+	// held counts the live locks of each principal that holds any.
+	held   map[string]int
+	root   lockNode
+	expiry expiryHeap
 }
 
 // memLock is a Lock in a MemLS.
@@ -130,7 +139,7 @@ type lockNode struct {
 }
 
 // NewMemLS returns an empty MemLS.
-func NewMemLS() *MemLS { return &MemLS{byToken: map[string]*memLock{}} }
+func NewMemLS() *MemLS { return &MemLS{byToken: map[string]*memLock{}, held: map[string]int{}} }
 
 // isBelow reports whether name is strictly below root.
 func isBelow(name, root string) bool {
@@ -225,6 +234,10 @@ func (m *MemLS) add(l *memLock) {
 	n.locks = append(n.locks, l)
 	l.node = n
 	m.byToken[l.Token] = l
+	if m.held == nil {
+		m.held = map[string]int{}
+	}
+	m.held[l.Principal]++
 	l.index = -1
 	if !l.Expires.IsZero() {
 		heap.Push(&m.expiry, l)
@@ -233,6 +246,9 @@ func (m *MemLS) add(l *memLock) {
 
 func (m *MemLS) remove(l *memLock) {
 	delete(m.byToken, l.Token)
+	if m.held[l.Principal]--; m.held[l.Principal] <= 0 {
+		delete(m.held, l.Principal)
+	}
 	if l.index >= 0 {
 		heap.Remove(&m.expiry, l.index)
 	}
@@ -270,6 +286,15 @@ func (m *MemLS) SetMaxLocks(n int) {
 	m.mu.Unlock()
 }
 
+// SetMaxLocksPerPrincipal changes MaxLocksPerPrincipal of a MemLS in use.
+// Locks already held past a lower bound stay; only new ones are refused
+// until they go.
+func (m *MemLS) SetMaxLocksPerPrincipal(n int) {
+	m.mu.Lock()
+	m.MaxLocksPerPrincipal = n
+	m.mu.Unlock()
+}
+
 // Len returns how many live locks the MemLS holds.
 func (m *MemLS) Len(now time.Time) int {
 	m.mu.Lock()
@@ -288,6 +313,9 @@ func (m *MemLS) Create(now time.Time, details LockDetails) (string, error) {
 		}
 	}
 	if m.MaxLocks > 0 && len(m.byToken) >= m.MaxLocks {
+		return "", ErrTooManyLocks
+	}
+	if m.MaxLocksPerPrincipal > 0 && m.held[details.Principal] >= m.MaxLocksPerPrincipal {
 		return "", ErrTooManyLocks
 	}
 	token := newToken()

@@ -31,8 +31,8 @@ const (
 const DefaultNonceLifetime = 5 * time.Minute
 
 // authServer checks the Authorization of requests. Its nonces carry their
-// time and a MAC of it, so any connection can check any nonce without the
-// server keeping them.
+// time and a MAC of it, so it checks them without keeping them; each
+// connection has its own (forConn), whose nonces no other takes.
 type authServer struct {
 	realm    string
 	methods  AuthMethod
@@ -50,6 +50,21 @@ func newAuthServer(realm string, methods AuthMethod, lifetime time.Duration) *au
 	}
 	_, _ = rand.Read(a.secret[:])
 	return a
+}
+
+// forConn returns the authServer of one connection: its nonces are
+// MACed with a key derived from the server's and a random ID of the
+// connection, so a nonce, and Digest credentials made with it, are taken
+// only on the connection it was given on. Credentials seen on the wire
+// cannot be replayed on another connection while the nonce is fresh.
+func (a *authServer) forConn() *authServer {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	m := hmac.New(sha256.New, a.secret[:])
+	m.Write(id[:])
+	c := *a
+	copy(c.secret[:], m.Sum(nil))
+	return &c
 }
 
 func (a *authServer) nonce(now time.Time) string {

@@ -480,3 +480,30 @@ func TestMaxLocks(t *testing.T) {
 		t.Fatal("MaxLocks < 0 bounds the MemLS")
 	}
 }
+
+// TestMaxLocksPerPrincipal checks that the MemLS a Handler makes bounds the
+// locks of each principal, answering 503 past them while other principals
+// still lock, and the defaults: DefaultMaxLocksPerPrincipal with a
+// Principal, no bound without one or when negative.
+func TestMaxLocksPerPrincipal(t *testing.T) {
+	h := &Handler{FileSystem: NewMemFS(), MaxLocksPerPrincipal: 1,
+		Principal: func(c *fibhttp.Context) string { return c.Request.Header.Get("X-User") }}
+	c := newClient(t, serve(t, h, fibhttp.DefaultConfig()), false)
+	a := map[string]string{"X-User": "a"}
+	resp, _ := c.expect(201, "LOCK", "/a", a, exclusiveLock)
+	c.expect(503, "LOCK", "/z", a, exclusiveLock)
+	c.expect(201, "LOCK", "/b", map[string]string{"X-User": "b"}, exclusiveLock)
+	c.expect(204, "UNLOCK", "/a", map[string]string{"X-User": "a", "Lock-Token": resp.Header.Get("Lock-Token")}, "")
+	c.expect(201, "LOCK", "/c", a, exclusiveLock)
+
+	principal := func(*fibhttp.Context) string { return "" }
+	if n := (&Handler{Principal: principal}).locks().(*MemLS).MaxLocksPerPrincipal; n != DefaultMaxLocksPerPrincipal {
+		t.Fatalf("with a Principal: %d", n)
+	}
+	if n := (&Handler{}).locks().(*MemLS).MaxLocksPerPrincipal; n != 0 {
+		t.Fatalf("without a Principal: %d", n)
+	}
+	if n := (&Handler{Principal: principal, MaxLocksPerPrincipal: -1}).locks().(*MemLS).MaxLocksPerPrincipal; n != 0 {
+		t.Fatalf("MaxLocksPerPrincipal < 0: %d", n)
+	}
+}

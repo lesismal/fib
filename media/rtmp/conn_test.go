@@ -320,9 +320,11 @@ func TestControlMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// A window makes the Conn acknowledge.
-	write(TypeWindowAckSize, []byte{0, 0, 0, 20})
-	write(TypeAck, []byte{0, 0, 0, 1})
+	// A window makes the Conn acknowledge, once the peer has sent it.
+	write(TypeWindowAckSize, []byte{0, 0, 0x10, 0})
+	for i := 0; len(out) == 0 && i < 1000; i++ {
+		write(TypeAck, []byte{0, 0, 0, 1})
+	}
 	if len(out) == 0 || out[7] != TypeAck {
 		t.Fatalf("no ack: %x", out)
 	}
@@ -583,5 +585,31 @@ func TestStatusCode(t *testing.T) {
 	e := &StatusError{Code: "c", Description: "d"}
 	if !errors.Is(e, ErrRejected) || e.Error() == "" {
 		t.Fatal(e)
+	}
+}
+
+// TestPeerWindowFloor checks that a tiny acknowledgement window a peer
+// sets is raised to minPeerWindow, so that it does not have an
+// Acknowledgement sent for every chunk.
+func TestPeerWindowFloor(t *testing.T) {
+	var out []byte
+	c := serverConn(t, func(*Message) error { return nil }, &out)
+	write := func(typ uint8, payload []byte) {
+		t.Helper()
+		b := append(chunkHeader(0, 2, 0, uint32(len(payload)), typ, 0), payload...)
+		if err := c.Feed(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(TypeWindowAckSize, []byte{0, 0, 0, 1})
+	out = out[:0] // the handshake
+	const n = 1000
+	for range n {
+		write(TypeAck, []byte{0, 0, 0, 1})
+	}
+	// Each message is 16 bytes: one acknowledgement, of at most 16 bytes,
+	// per minPeerWindow.
+	if max := (n*16/minPeerWindow + 1) * 16; len(out) == 0 || len(out) > max {
+		t.Fatalf("%d bytes of acknowledgements for %d messages, want 1..%d", len(out), n, max)
 	}
 }

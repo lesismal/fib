@@ -952,3 +952,47 @@ func TestTransport(t *testing.T) {
 		t.Fatal("sent after close")
 	}
 }
+
+// The queries' transaction IDs are random, not a counter's next values an
+// off-path forger could guess, and unique among those waiting for the
+// same address.
+func TestQueryTransactionIDsRandom(t *testing.T) {
+	n := newRawNode(t, Config{})
+	const queries = 64
+	for range queries {
+		n.query(peerA, "ping", &args{}, queryOpts{}, nil)
+	}
+	seen := map[string]bool{}
+	sequential := 0
+	var last []byte
+	for range queries {
+		var b []byte
+		select {
+		case b = <-n.out:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a query was not sent")
+		}
+		m, err := parseMsg(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tid := []byte(m.T)
+		if len(tid) != tidLen {
+			t.Fatalf("transaction ID %x: %d bytes, want %d", tid, len(tid), tidLen)
+		}
+		if seen[m.T] {
+			t.Fatalf("transaction ID %x twice", tid)
+		}
+		seen[m.T] = true
+		if last != nil && bytes.Equal(tid[:len(tid)-1], last[:len(last)-1]) && tid[len(tid)-1] == last[len(last)-1]+1 {
+			sequential++
+		}
+		last = tid
+	}
+	if sequential > 2 {
+		t.Fatalf("%d of %d transaction IDs followed the one before", sequential, queries-1)
+	}
+	if got := n.Stats().Transactions; got != queries {
+		t.Fatalf("%d transactions waiting, want %d", got, queries)
+	}
+}

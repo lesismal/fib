@@ -867,6 +867,7 @@ func (hc *h2ClientConn) handleSettings(f *h2Frame) error {
 	hc.settingsSeen = true
 	maxStreams := -1
 	hc.mu.Lock()
+	var window h2PeerWindowSetting
 	err := h2ParseSettings(f.payload, func(id h2SettingID, value uint32) error {
 		switch id {
 		case h2SettingHeaderTableSize:
@@ -878,17 +879,7 @@ func (hc *h2ClientConn) handleSettings(f *h2Frame) error {
 		case h2SettingMaxConcurrentStreams:
 			maxStreams = int(min(value, 1<<20))
 		case h2SettingInitialWindowSize:
-			if value > h2MaxWindow {
-				return h2ConnErr(H2FlowControlError, "INITIAL_WINDOW_SIZE %d", value)
-			}
-			delta := int64(value) - hc.peerWindow
-			hc.peerWindow = int64(value)
-			for _, st := range hc.streams {
-				st.sendWindow += delta
-				if st.sendWindow > h2MaxWindow {
-					return h2ConnErr(H2FlowControlError, "stream window overflow")
-				}
-			}
+			return window.note(value)
 		case h2SettingMaxFrameSize:
 			if value < h2DefaultMaxFrameSize || value > h2MaxFrameSizeLimit {
 				return h2ConnErr(H2ProtocolError, "MAX_FRAME_SIZE %d", value)
@@ -899,6 +890,15 @@ func (hc *h2ClientConn) handleSettings(f *h2Frame) error {
 		}
 		return nil
 	})
+	if err == nil {
+		err = window.apply(&hc.peerWindow, func(yield func(*int64) bool) {
+			for _, st := range hc.streams {
+				if !yield(&st.sendWindow) {
+					return
+				}
+			}
+		})
+	}
 	if err == nil {
 		out := h2AppendFrameHeader(nil, h2FrameSettings, h2FlagAck, 0, 0)
 		hc.sendLocked(hc.flushLocked(out))

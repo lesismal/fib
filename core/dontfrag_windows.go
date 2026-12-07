@@ -20,10 +20,15 @@ func (c *Connection) SetDontFragment() error {
 	if c.udp == nil {
 		return ErrNotUDP
 	}
-	fd := c.socket()
 	if l := c.udp.listener; l != nil {
-		fd = l.fd
+		return sys.SetDontFragment(l.fd)
 	}
+	// Under c.mu, which detach takes to give the socket up, so that the
+	// option is never set on a socket that has since been closed and its
+	// handle reused.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fd := c.socket()
 	if fd == syscall.InvalidHandle {
 		return syscall.EBADF
 	}

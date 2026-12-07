@@ -58,7 +58,14 @@ const (
 	alertBadRecordMAC      = 20
 	alertRecordOverflow    = 22
 	alertProtocolVersion   = 70
-	alertNoRenegotiation   = 100
+	// alertInappropriateFallback answers a fallbackSCSV from a client that
+	// offers less than the server's highest version (RFC 7507).
+	alertInappropriateFallback = 86
+	alertNoRenegotiation       = 100
+
+	// fallbackSCSV is TLS_FALLBACK_SCSV, the suite a client offers when it
+	// retries a handshake with a lower version than it supports (RFC 7507).
+	fallbackSCSV = 0x5600
 )
 
 // A record protection's shape.

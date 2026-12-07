@@ -46,9 +46,11 @@ type Config struct {
 	// rebinding); a rule about addresses belongs here. The proxy resolves the
 	// name itself, asks AllowResolved about each address in turn, and dials
 	// the first it grants, by its address. It applies to CONNECT and to each
-	// destination of a UDP association, and only when Dial is nil: a Dial of
-	// the caller's own, such as a Dialer's chaining to another proxy,
-	// resolves names itself, and AllowResolved is then never called. It runs
+	// destination of a UDP association, whether Dial is nil or the caller's
+	// own: a Dial of the caller's own is then handed the granted address,
+	// never the name, so a Dialer's chaining to another proxy has that proxy
+	// connect to the address resolved here; leave AllowResolved nil, and
+	// rule on names with Allow, to have the next proxy resolve them. It runs
 	// on the connection's worker or on the goroutine that resolved the name,
 	// and should not block for long.
 	AllowResolved func(r *Request, addr netip.AddrPort) error
@@ -117,10 +119,6 @@ type Request struct {
 // relayed connections to their peers, or to the shutdown's context.
 type Server struct {
 	config Config
-	// direct says Dial is DialDirect because Config.Dial was nil, which
-	// AllowResolved needs; see Server.dial.
-	direct bool
-
 	// associations are the UDP associations open, by their clients' IP.
 	mu           sync.Mutex
 	associations map[netip.Addr][]*association
@@ -135,8 +133,7 @@ var (
 
 // NewServer returns a Server, with the defaults in place of config's zeros.
 func NewServer(config Config) *Server {
-	direct := config.Dial == nil
-	if direct {
+	if config.Dial == nil {
 		config.Dial = DialDirect
 	}
 	if config.HandshakeTimeout == 0 {
@@ -159,7 +156,7 @@ func NewServer(config Config) *Server {
 	if config.MaxBinds == 0 {
 		config.MaxBinds = DefaultMaxBinds
 	}
-	return &Server{config: config, direct: direct, associations: make(map[netip.Addr][]*association)}
+	return &Server{config: config, associations: make(map[netip.Addr][]*association)}
 }
 
 // serverConn is a client's connection, from its greeting until it is

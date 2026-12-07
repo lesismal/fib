@@ -770,6 +770,11 @@ func (pc *PeerConnection) handleRTP(b []byte, now time.Time) {
 	if tr.ready.Load() && tr.onRTP.Load() == nil {
 		return
 	}
+	if len(pc.events) >= maxQueuedRTP {
+		// The callbacks are behind: the packet is dropped, as a congested
+		// network would drop it, rather than queued without bound.
+		return
+	}
 	buf := rtpPool.Get().(*[]byte)
 	*buf = append((*buf)[:0], pkt...)
 	pc.events = append(pc.events, event{track: tr, buf: buf})

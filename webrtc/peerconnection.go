@@ -139,6 +139,12 @@ type Configuration struct {
 	// 64 KiB, a fraction of what an association keeps on its own, which
 	// suits a server with many peers; a negative value keeps none.
 	SCTPPoolBytes int
+	// MaxDataChannels caps the data channels open at once, both sides'
+	// together: see sctp.Config.MaxChannels. A channel the peer opens past
+	// it is refused, and CreateDataChannel's channel closes at once.
+	// sctp.DefaultMaxChannels (1024) when zero; negative means no limit
+	// beyond the 65535 SCTP streams.
+	MaxDataChannels int
 
 	// ICEDisconnectedTimeout, ICEFailedTimeout and ICEKeepaliveInterval
 	// tune the ICE agent: how long the selected pair may go unanswered
@@ -193,6 +199,14 @@ const (
 // mutex, one at a time and in order, on whichever goroutine finds them
 // queued: they may call back into the PeerConnection, but a callback that
 // blocks delays every later one, and the packets of the worker it runs on.
+//
+// What waits for the callbacks is bounded, since the peer decides how much
+// arrives while they are behind: RTP packets for tracks are dropped while
+// 1024 callbacks wait, as a congested network would drop them, and a
+// PeerConnection with more than 8192 callbacks waiting, or more than 16 MiB
+// of data channel messages, is closed, as one whose application cannot
+// keep up, since a data channel's messages cannot be dropped. No worker
+// ever waits for room.
 type PeerConnection struct {
 	cfg         Configuration
 	mux         *Mux
@@ -209,6 +223,11 @@ type PeerConnection struct {
 	events      []event
 	spare       []event
 	dispatching bool
+	// queuedBytes are the bytes of the data channel messages waiting for
+	// their callbacks, or running in a batch; overflowed is set once more
+	// were waiting than the bounds allow, for unlock to close pc.
+	queuedBytes int
+	overflowed  bool
 	timer       *time.Timer
 	timerAt     time.Time
 
@@ -548,17 +567,40 @@ func randomUint32() uint32 {
 
 // event is a callback queued to run once the mutex is released: either a
 // function, or an RTP packet for a track, which a buffer from rtpPool
-// holds.
+// holds. size is the bytes of the data channel message fn delivers.
 type event struct {
 	fn    func()
 	track *TrackRemote
 	buf   *[]byte
+	size  int
 }
+
+// The bounds of what waits for a PeerConnection's callbacks; see
+// PeerConnection.
+const (
+	// maxQueuedRTP is how many callbacks may wait before RTP packets are
+	// dropped rather than queued.
+	maxQueuedRTP = 1024
+	// maxQueuedEvents and maxQueuedBytes are how many callbacks, and how
+	// many bytes of data channel messages, may wait before the
+	// PeerConnection is closed.
+	maxQueuedEvents = 8192
+	maxQueuedBytes  = 16 << 20
+)
 
 // queue runs fn after the mutex is released, after the callbacks queued
 // before it.
-func (pc *PeerConnection) queue(fn func()) {
-	pc.events = append(pc.events, event{fn: fn})
+func (pc *PeerConnection) queue(fn func()) { pc.queueSized(fn, 0) }
+
+// queueSized is queue for fn that delivers a data channel message of n
+// bytes. Past maxQueuedEvents or maxQueuedBytes it still queues fn, and
+// has unlock close pc, which ends what arrives after.
+func (pc *PeerConnection) queueSized(fn func(), n int) {
+	pc.events = append(pc.events, event{fn: fn, size: n})
+	pc.queuedBytes += n
+	if !pc.closed && (len(pc.events) > maxQueuedEvents || pc.queuedBytes > maxQueuedBytes) {
+		pc.overflowed = true
+	}
 }
 
 // unlock rearms the timer, releases the mutex, and runs the queued
@@ -569,6 +611,10 @@ func (pc *PeerConnection) unlock() { pc.unlockAt(nil) }
 // unlockAt is unlock for a caller that guards against panics with
 // afterPanic: *locked says whether the mutex is held throughout.
 func (pc *PeerConnection) unlockAt(locked *bool) {
+	if pc.overflowed && !pc.closed {
+		// The callbacks are too far behind: see PeerConnection.
+		pc.closeLocked(true)
+	}
 	pc.rearm()
 	for {
 		if pc.dispatching || len(pc.events) == 0 {
@@ -585,6 +631,7 @@ func (pc *PeerConnection) unlockAt(locked *bool) {
 			*locked = false
 		}
 		pc.mu.Unlock()
+		ran := 0
 		for i := range evs {
 			e := &evs[i]
 			switch {
@@ -594,12 +641,14 @@ func (pc *PeerConnection) unlockAt(locked *bool) {
 			case e.fn != nil:
 				e.fn()
 			}
+			ran += e.size
 			*e = event{}
 		}
 		pc.mu.Lock()
 		if locked != nil {
 			*locked = true
 		}
+		pc.queuedBytes -= ran
 		pc.spare = evs[:0]
 		pc.dispatching = false
 	}
@@ -628,7 +677,7 @@ func (pc *PeerConnection) afterPanic(locked *bool, rethrow bool) {
 	pc.closed = true
 	pc.timer.Stop()
 	evs := pc.events
-	pc.events, pc.dispatching = nil, false
+	pc.events, pc.dispatching, pc.queuedBytes = nil, false, 0
 	pc.mu.Unlock()
 	for i := range evs {
 		if fn := evs[i].fn; fn != nil {
@@ -1264,6 +1313,7 @@ func (pc *PeerConnection) newSCTP() {
 		RemoteMaxMessageSize: 0,
 		ReceiveWindow:        pc.cfg.SCTPReceiveWindow,
 		PoolBytes:            pc.cfg.SCTPPoolBytes,
+		MaxChannels:          pc.cfg.MaxDataChannels,
 		OnDataChannel:        pc.onRemoteChannel,
 		OnClose:              pc.onSCTPClose,
 	})

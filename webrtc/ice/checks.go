@@ -107,6 +107,13 @@ func (a *Agent) handleRequest(local LocalID, from netip.AddrPort, m *stun.Messag
 	}
 
 	a.sendSuccess(local, from, m)
+	if a.rufrag != "" && string(user[len(a.ufrag)+1:]) != a.rufrag {
+		// The check knows this agent's password but names a peer other
+		// than the one signaled, such as the one before an ICE restart:
+		// answered, as a check is, but nothing is learned from it, and the
+		// pair it would nominate is not selected.
+		return nil
+	}
 
 	r := a.remoteIndex[from]
 	if r == nil {

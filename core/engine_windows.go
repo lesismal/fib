@@ -47,12 +47,6 @@ const (
 	// outstanding. Connections beyond them wait in the listen backlog, so this
 	// only bounds how many one completion round can admit.
 	acceptsPerListener = 32
-	// acceptRetryMin and acceptRetryMax bound how long an accept slot that
-	// could not be posted again, for want of a socket or because AcceptEx
-	// failed, waits before it is tried again: from the first, doubling with
-	// each failure in a row, up to the second.
-	acceptRetryMin = 10 * time.Millisecond
-	acceptRetryMax = time.Second
 	// closeDrainTimeout bounds how long Close waits for the kernel to report
 	// the operations it cancelled.
 	closeDrainTimeout = 5 * time.Second
@@ -208,9 +202,21 @@ func (l *udpListener) sockname() (syscall.Sockaddr, error) { return syscall.Gets
 // udpClosed says the socket is closed, as one on the retired list is.
 func (l *udpListener) udpClosed() bool { return l.closed }
 
-func (c *Connection) peerSockaddr() (syscall.Sockaddr, error) { return syscall.Getpeername(c.socket()) }
+// peerSockaddr and sockname ask the connection's socket for its addresses
+// under c.mu, which detach takes to give the socket up: a call that raced
+// with the close and the handle's reuse would otherwise ask another
+// connection's socket. Once the socket is given up they fail.
+func (c *Connection) peerSockaddr() (syscall.Sockaddr, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return syscall.Getpeername(c.socket())
+}
 
-func (c *Connection) sockname() (syscall.Sockaddr, error) { return syscall.Getsockname(c.socket()) }
+func (c *Connection) sockname() (syscall.Sockaddr, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return syscall.Getsockname(c.socket())
+}
 
 // sysSendDatagrams sends datagrams one at a time, Windows having no batched
 // send that sendmmsg would be, and reports how many it sent. Callers hold
@@ -778,19 +784,6 @@ func (e *Engine) repostAccept(op *acceptOp) {
 	})
 }
 
-// nextAcceptRetry is how long an accept slot waits before its next attempt,
-// after waiting last before its previous one: acceptRetryMin first, then
-// twice the last wait, up to acceptRetryMax.
-func nextAcceptRetry(last time.Duration) time.Duration {
-	switch {
-	case last < acceptRetryMin:
-		return acceptRetryMin
-	case last >= acceptRetryMax/2:
-		return acceptRetryMax
-	}
-	return 2 * last
-}
-
 // acceptedPeer is the address of the peer an AcceptEx accepted, which it
 // wrote into the operation's buffer after the listener's own.
 func acceptedPeer(op *acceptOp) netip.AddrPort {
@@ -985,7 +978,12 @@ func (e *Engine) detach(c *Connection) {
 		e.detachPeer(c)
 		return
 	}
-	if h := syscall.Handle(c.handle.Swap(uintptr(syscall.InvalidHandle))); h != syscall.InvalidHandle {
+	// Taken under c.mu, so that a call that reads the handle under it, such
+	// as LocalAddr's, is done with it before it is closed and maybe reused.
+	c.mu.Lock()
+	h := syscall.Handle(c.handle.Swap(uintptr(syscall.InvalidHandle)))
+	c.mu.Unlock()
+	if h != syscall.InvalidHandle {
 		c.closingSocket = h
 		if c.bindingID != 0 {
 			e.accepted.leave()

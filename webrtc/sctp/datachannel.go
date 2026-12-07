@@ -11,6 +11,9 @@ var (
 	ErrChannelNotOpen = errors.New("sctp: data channel not open yet")
 	ErrStreamInUse    = errors.New("sctp: stream id in use")
 	ErrNoStreamID     = errors.New("sctp: no stream id left")
+	// ErrTooManyChannels is what OpenChannel reports when Config.MaxChannels
+	// data channels are open already.
+	ErrTooManyChannels = errors.New("sctp: too many data channels")
 )
 
 // ChannelType is a DCEP channel type (RFC 8832 section 5.1): whether
@@ -120,6 +123,9 @@ func (a *Association) OpenChannel(o ChannelOptions) (*DataChannel, error) {
 	if a.closed || a.state > StateEstablished {
 		return nil, ErrClosed
 	}
+	if a.channelsFull() {
+		return nil, ErrTooManyChannels
+	}
 	limit := 65535
 	if a.state == StateEstablished {
 		limit = int(a.outStreams)
@@ -172,6 +178,11 @@ func (a *Association) OpenChannel(o ChannelOptions) (*DataChannel, error) {
 		c.openFired = true
 	}
 	return c, nil
+}
+
+// channelsFull reports whether Config.MaxChannels data channels are open.
+func (a *Association) channelsFull() bool {
+	return a.cfg.MaxChannels > 0 && len(a.chans) >= a.cfg.MaxChannels
 }
 
 func (a *Association) inUse(id uint16) bool {
@@ -266,6 +277,13 @@ func (a *Association) handleDCEP(sid uint16, st *stream, b []byte) {
 		ll := int(binary.BigEndian.Uint16(b[8:]))
 		pl := int(binary.BigEndian.Uint16(b[10:]))
 		if len(b) < dcepOpenHeaderSize+ll+pl || st.ch != nil || st.resetting {
+			return
+		}
+		if a.channelsFull() {
+			// Refused: a stream reset is the answer to an OPEN that
+			// cannot be taken (RFC 8832 section 6), and the peer's
+			// channel closes.
+			_ = a.ResetStream(sid)
 			return
 		}
 		c := &DataChannel{

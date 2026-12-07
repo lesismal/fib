@@ -53,6 +53,15 @@ const (
 	// DefaultMaxLocks bounds the locks of the MemLS a Handler makes for
 	// itself when Handler.MaxLocks is zero.
 	DefaultMaxLocks = 10000
+	// DefaultMaxLocksPerPrincipal bounds the locks each principal may hold
+	// in the MemLS a Handler makes for itself when Handler.Principal is set
+	// and Handler.MaxLocksPerPrincipal is zero: a tenth of DefaultMaxLocks,
+	// far more than a client holds while it writes, so that no one user can
+	// take every lock from the others.
+	DefaultMaxLocksPerPrincipal = DefaultMaxLocks / 10
+	// DefaultMaxListing bounds the members a collection's HTML listing
+	// shows when Handler.MaxListing is zero.
+	DefaultMaxListing = 10000
 
 	infiniteDepth = -1
 )
@@ -79,6 +88,13 @@ type Handler struct {
 	// LockSystem of your own keeps its own bound, answering
 	// ErrTooManyLocks.
 	MaxLocks int
+	// MaxLocksPerPrincipal bounds the locks each principal, as Principal
+	// names them, may hold in the MemLS the Handler makes when LockSystem is
+	// nil, so that one user cannot take all of MaxLocks: when zero,
+	// DefaultMaxLocksPerPrincipal if Principal is set and no limit if it is
+	// not, as every request is then the same anonymous principal; no limit
+	// when negative. A LOCK past it is answered 503 Service Unavailable.
+	MaxLocksPerPrincipal int
 	// MaxLockTimeout is the longest a lock is granted for, whatever its
 	// Timeout header asks: DefaultMaxLockTimeout when zero, and no limit,
 	// Infinite included, when negative.
@@ -154,6 +170,24 @@ type Handler struct {
 	// temporary file removed and the target left as it was, and answered
 	// 413 at once.
 	MaxPutBytes int64
+	// InlineActiveContent serves the files a browser would run script in,
+	// HTML, SVG and other XML, and JavaScript, as any other file. Without
+	// it, GET and HEAD of such a file answer with "Content-Security-Policy:
+	// sandbox", with which a browser still shows it, but in an origin of its
+	// own and with no script, so that a file anyone with write access
+	// uploaded cannot run as the server's origin, with the cookies and
+	// credentials its visitors hold there (stored cross-site scripting).
+	// Set it for a tree only trusted users write that serves pages with
+	// script of their own. Every file is served with "X-Content-Type-Options:
+	// nosniff" either way.
+	InlineActiveContent bool
+	// MaxListing bounds the members the HTML listing of a collection, its
+	// answer to GET, reads and shows: DefaultMaxListing when zero, and no
+	// limit when negative. Past it the listing stops reading the collection,
+	// shows the members it read, sorted, and says that it left the rest out,
+	// so that a collection of millions costs no more than one of
+	// MaxListing. PROPFIND has its own bound, MaxPropfindResponses.
+	MaxListing int
 	// NoListing answers GET and HEAD of a collection 403 Forbidden, as
 	// nginx's autoindex off does, rather than with an HTML list of its
 	// members.
@@ -184,6 +218,12 @@ func (h *Handler) locks() LockSystem {
 				ls.MaxLocks = DefaultMaxLocks
 			case h.MaxLocks > 0:
 				ls.MaxLocks = h.MaxLocks
+			}
+			switch {
+			case h.MaxLocksPerPrincipal == 0 && h.Principal != nil:
+				ls.MaxLocksPerPrincipal = DefaultMaxLocksPerPrincipal
+			case h.MaxLocksPerPrincipal > 0:
+				ls.MaxLocksPerPrincipal = h.MaxLocksPerPrincipal
 			}
 			h.ls = ls
 		}
@@ -740,6 +780,42 @@ func contentType(name string) string {
 	return "application/octet-stream"
 }
 
+// activeContent reports whether a file of media type ctype is one a browser
+// runs script in, or that can pull script in, when it opens it: HTML, SVG and
+// other XML, and JavaScript.
+func activeContent(ctype string) bool {
+	t, _, err := mime.ParseMediaType(ctype)
+	if err != nil {
+		// Unparsable: taken as active, which costs nothing but the sandbox.
+		return true
+	}
+	switch {
+	case t == "text/html", t == "application/xhtml+xml", t == "image/svg+xml",
+		t == "text/xml", t == "application/xml", strings.HasSuffix(t, "+xml"),
+		t == "text/xsl", t == "application/xslt+xml",
+		t == "text/javascript", t == "application/javascript", t == "application/x-javascript",
+		t == "application/ecmascript", t == "text/ecmascript":
+		return true
+	}
+	return false
+}
+
+// fileHeader sets the header GET and HEAD of a file answer with: its
+// Etag and Content-Type, nosniff, so that a browser keeps to that type
+// rather than guess an active one from what the file holds, and, for a file
+// of an active type, unless InlineActiveContent, a sandbox, so that HTML or
+// SVG anyone could upload opens in an origin of its own, with no script, and
+// cannot act on the server's origin with its visitors' credentials.
+func (h *Handler) fileHeader(header stdhttp.Header, name string, info os.FileInfo) {
+	ctype := contentType(name)
+	header.Set("Etag", etagOf(info))
+	header.Set("Content-Type", ctype)
+	header.Set("X-Content-Type-Options", "nosniff")
+	if !h.InlineActiveContent && activeContent(ctype) {
+		header.Set("Content-Security-Policy", "sandbox")
+	}
+}
+
 func (h *Handler) get(c *fibhttp.Context, name string) {
 	ctx := c.Context()
 	info, err := h.FileSystem.Stat(ctx, name)
@@ -765,21 +841,33 @@ func (h *Handler) get(c *fibhttp.Context, name string) {
 		h.listing(c, name, f)
 		return
 	}
-	c.Header().Set("Etag", etagOf(info))
-	c.Header().Set("Content-Type", contentType(name))
+	h.fileHeader(c.Header(), name, info)
 	stdhttp.ServeContent(c, c.Request, path.Base(name), info.ModTime(), f)
 }
 
-// listing answers GET on a collection with an HTML list of its members.
+// errListingFull stops a listing's read of its collection at MaxListing.
+var errListingFull = errors.New("webdav: listing full")
+
+// listing answers GET on a collection with an HTML list of its members, at
+// most MaxListing of them.
 func (h *Handler) listing(c *fibhttp.Context, name string, f File) {
+	limit := h.MaxListing
+	if limit == 0 {
+		limit = DefaultMaxListing
+	}
 	var infos []os.FileInfo
+	truncated := false
 	if err := readdirAll(f, func(info os.FileInfo) error {
 		if h.Hide != nil && h.Hide(info.Name()) {
 			return nil
 		}
+		if limit > 0 && len(infos) >= limit {
+			truncated = true
+			return errListingFull
+		}
 		infos = append(infos, info)
 		return nil
-	}); err != nil {
+	}); err != nil && err != errListingFull {
 		h.fail(c, err)
 		return
 	}
@@ -802,6 +890,9 @@ func (h *Handler) listing(c *fibhttp.Context, name string, f File) {
 		b.WriteString("<li><a href=\"" + html.EscapeString(ref) + "\">" + html.EscapeString(n) + "</a></li>\n")
 	}
 	b.WriteString("</ul>\n")
+	if truncated {
+		b.WriteString("<p>Only " + strconv.Itoa(len(infos)) + " members are listed; the others are left out.</p>\n")
+	}
 	if c.Request.Method == stdhttp.MethodHead {
 		_ = c.WriteResponse(fibhttp.Response{StatusCode: stdhttp.StatusOK, Header: stdhttp.Header{
 			"Content-Type": {"text/html; charset=utf-8"},

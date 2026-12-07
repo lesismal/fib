@@ -14,7 +14,8 @@ import (
 
 // A ticket offered with a binder that is not right costs the server no
 // verification of the client chain the ticket carries: the binder is checked
-// first. One with the right binder is verified and resumed.
+// first, and fails the handshake with decrypt_error (RFC 8446 section
+// 4.2.11). One with the right binder is verified and resumed.
 func TestResumeChecksBinderBeforeChain(t *testing.T) {
 	serverCA, clientCA := newTestCA(t, "server CA"), newTestCA(t, "client CA")
 	config := &stdtls.Config{Certificates: []stdtls.Certificate{serverCA.issue(t, "ecdsa-p256", "localhost", false)},
@@ -36,9 +37,11 @@ func TestResumeChecksBinderBeforeChain(t *testing.T) {
 	forged := bytes.Clone(hello)
 	forged[len(forged)-1] ^= 1 // the last byte of the binder
 	srv := newSrvHS(config, keys)
-	if _, _, _, herr := srv.process(forged); herr != nil || srv.resumed {
-		t.Fatalf("a wrong binder: resumed %v, %v", srv.resumed, herr)
+	_, _, _, herr := srv.process(forged)
+	if srv.resumed {
+		t.Fatal("a wrong binder resumed")
 	}
+	wantAlert(t, "a wrong binder", herr, alertDecryptError)
 	if checked != 0 {
 		t.Fatalf("a wrong binder: the chain was checked %d times", checked)
 	}

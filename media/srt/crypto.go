@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net/netip"
 	"sync"
 	"time"
 )
@@ -73,14 +74,22 @@ const kekCacheSize = 256
 // refreshed keys. PBKDF2 is the costliest thing a peer can ask for, and
 // one that knows no passphrase can still ask: a deriver remembers the KEKs
 // of the last salts, so retransmissions cost nothing, and derives new ones
-// at no more than rate a second, burst included. It is safe for
-// concurrent use.
+// at no more than rate a second, burst included. A listener's deriver
+// also bounds each peer, by its IP address (an IPv6 one by its /64), to a
+// kekPeerShare-th of rate, so that one peer cannot take every token and
+// keep the others out. It is safe for concurrent use.
 type kekDeriver struct {
 	mu     sync.Mutex
 	rate   float64 // 0 for no limit
 	tokens float64
 	last   time.Time
 	cache  map[kekKey][]byte
+	// peers are the buckets of the peers that asked lately, at peerRate
+	// each; at most kekPeerCap, which a sweep at most once a second
+	// (swept) frees of the full ones.
+	peers    map[netip.Addr]*kekBucket
+	peerRate float64
+	swept    time.Time
 }
 
 type kekKey struct {
@@ -89,12 +98,72 @@ type kekKey struct {
 	keyLen     int
 }
 
-func newKEKDeriver(rate float64) *kekDeriver {
-	return &kekDeriver{rate: rate, tokens: rate, cache: make(map[kekKey][]byte)}
+// kekBucket is a peer's token bucket.
+type kekBucket struct {
+	tokens float64
+	last   time.Time
 }
 
-// kek returns the KEK of passphrase for km's salt, or errKEKBusy.
-func (d *kekDeriver) kek(km *keyMaterial, passphrase string, now time.Time) ([]byte, error) {
+// kekPeerShare is how many peers it takes to use a listener's whole rate
+// of derivations, and kekPeerCap the most peers a deriver keeps a bucket
+// for. Past the cap, with none of them idle, a new peer is bounded by the
+// overall rate alone.
+const (
+	kekPeerShare = 10
+	kekPeerCap   = 4096
+)
+
+func newKEKDeriver(rate float64) *kekDeriver {
+	return &kekDeriver{rate: rate, tokens: rate, cache: make(map[kekKey][]byte),
+		peers: make(map[netip.Addr]*kekBucket), peerRate: max(rate/kekPeerShare, 1)}
+}
+
+// refill adds the tokens of the time since last, up to burst.
+func refill(tokens *float64, last *time.Time, rate float64, now time.Time) {
+	if el := now.Sub(*last); el > 0 {
+		*tokens = min(*tokens+el.Seconds()*rate, rate)
+	}
+	*last = now
+}
+
+// peerKey is the key of peer's bucket: its IPv4 address, or the /64 of
+// its IPv6 one, which one host has to itself.
+func peerKey(peer netip.Addr) netip.Addr {
+	peer = peer.Unmap()
+	if peer.Is6() {
+		if p, err := peer.Prefix(64); err == nil {
+			return p.Addr()
+		}
+	}
+	return peer
+}
+
+// bucket returns the bucket of peer, under mu, or nil when there is no
+// room for it.
+func (d *kekDeriver) bucket(peer netip.Addr, now time.Time) *kekBucket {
+	k := peerKey(peer)
+	if b := d.peers[k]; b != nil {
+		return b
+	}
+	if len(d.peers) >= kekPeerCap && now.Sub(d.swept) >= time.Second {
+		d.swept = now
+		for a, b := range d.peers {
+			if b.tokens+now.Sub(b.last).Seconds()*d.peerRate >= d.peerRate {
+				delete(d.peers, a)
+			}
+		}
+	}
+	if len(d.peers) >= kekPeerCap {
+		return nil
+	}
+	b := &kekBucket{tokens: d.peerRate, last: now}
+	d.peers[k] = b
+	return b
+}
+
+// kek returns the KEK of passphrase for km's salt, or errKEKBusy. peer is
+// the address of the peer that asks, the zero Addr for none.
+func (d *kekDeriver) kek(km *keyMaterial, passphrase string, peer netip.Addr, now time.Time) ([]byte, error) {
 	k := kekKey{passphrase, [8]byte(km.salt[kmSaltSize-8:]), km.keyLen}
 	d.mu.Lock()
 	if v, ok := d.cache[k]; ok {
@@ -102,13 +171,20 @@ func (d *kekDeriver) kek(km *keyMaterial, passphrase string, now time.Time) ([]b
 		return v, nil
 	}
 	if d.rate > 0 {
-		if el := now.Sub(d.last); el > 0 {
-			d.tokens = min(d.tokens+el.Seconds()*d.rate, d.rate)
-		}
-		d.last = now
+		refill(&d.tokens, &d.last, d.rate, now)
 		if d.tokens < 1 {
 			d.mu.Unlock()
 			return nil, errKEKBusy
+		}
+		if peer.IsValid() {
+			if b := d.bucket(peer, now); b != nil {
+				refill(&b.tokens, &b.last, d.peerRate, now)
+				if b.tokens < 1 {
+					d.mu.Unlock()
+					return nil, errKEKBusy
+				}
+				b.tokens--
+			}
 		}
 		d.tokens--
 	}

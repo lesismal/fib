@@ -193,6 +193,8 @@ func TestH2ServerRejectsMalformedRequests(t *testing.T) {
 		{":authority with CRLF", []string{":method", "GET", ":scheme", "http", ":authority", "a\r\nInjected: 1\x00", ":path", "/"}},
 		{":path with a space", get("/a b")},
 		{"invalid content-length", append(get("/"), "content-length", "-1")},
+		{"two content-lengths", append(get("/"), "content-length", "0", "content-length", "5")},
+		{"an empty content-length beside another", append(get("/"), "content-length", "", "content-length", "0")},
 	} {
 		tc.headers(id, true, tt.fields...)
 		if code := h2covReset(t, tc, id); code != H2ProtocolError {
@@ -210,6 +212,12 @@ func TestH2ServerRejectsMalformedRequests(t *testing.T) {
 	id += 2
 	tc.headers(id, true, get("/after")...)
 	if _, body := tc.response(id); string(body) != "GET /after " {
+		t.Fatalf("body %q", body)
+	}
+	// Content-lengths that agree are taken, as HTTP/1's are.
+	id += 2
+	tc.headers(id, true, append(get("/same"), "content-length", "0", "content-length", "0")...)
+	if _, body := tc.response(id); string(body) != "GET /same " {
 		t.Fatalf("body %q", body)
 	}
 }

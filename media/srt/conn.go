@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net/netip"
 	"strconv"
 	"time"
 )
@@ -876,7 +877,7 @@ func (c *Conn) handleKMRefresh(cif []byte, now time.Time) {
 		if c.kmKEK == nil {
 			c.kmKEK = newKEKDeriver(1)
 		}
-		return c.kmKEK.kek(km, c.cfg.Passphrase, now)
+		return c.kmKEK.kek(km, c.cfg.Passphrase, netip.Addr{}, now)
 	})
 	if err == errKEKBusy {
 		return // the peer sends it again

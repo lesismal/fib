@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -67,6 +68,12 @@ type enginePlatform struct {
 	udpSpread      bool
 	udpHanded      bool
 	nextGeneration atomic.Uint64
+	// acceptStalled are the listeners, by descriptor, whose accept ran out
+	// of descriptors or memory, to be accepted from again once acceptWait is
+	// over, and acceptWait is how long the loop last waited, zero once a
+	// backlog was drained; see retryAccept. The loop owns both.
+	acceptStalled []int
+	acceptWait    time.Duration
 	// listenMu guards stopping the listeners, which Stop does from whatever
 	// goroutine calls it, and listenAddrs, the addresses they were bound to
 	// when they stopped: on Darwin and the BSDs a stopped listener's
@@ -251,9 +258,22 @@ func (l *udpListener) sockname() (syscall.Sockaddr, error) { return syscall.Gets
 // once, so one on the list is open.
 func (l *udpListener) udpClosed() bool { return false }
 
-func (c *Connection) peerSockaddr() (syscall.Sockaddr, error) { return syscall.Getpeername(c.FD()) }
+// peerSockaddr and sockname ask the connection's socket for its addresses
+// under c.mu, which detach takes to give the descriptor up: a call that
+// raced with the close and the descriptor's reuse would otherwise ask
+// another connection's socket. Once the descriptor is given up they fail
+// with EBADF.
+func (c *Connection) peerSockaddr() (syscall.Sockaddr, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return syscall.Getpeername(c.FD())
+}
 
-func (c *Connection) sockname() (syscall.Sockaddr, error) { return syscall.Getsockname(c.FD()) }
+func (c *Connection) sockname() (syscall.Sockaddr, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return syscall.Getsockname(c.FD())
+}
 
 // sysSendDatagram sends one datagram. Callers hold c.mu.
 func (c *Connection) sysSendDatagram(data []byte) error {
@@ -485,7 +505,24 @@ func (e *Engine) closeListeners() {
 // poller, which accepting on sockets of their own lets happen, still comes
 // back with a token of its own.
 func (e *Engine) newToken(fd int) uint64 {
-	return uint64(uint32(fd)) | e.root().nextGeneration.Add(1)<<32
+	return uint64(uint32(fd)) | uint64(drawGeneration(&e.root().nextGeneration))<<32
+}
+
+// drawGeneration draws the next generation from counter. A generation is
+// 32 bits, and wraps after 2^32 connections, which a busy server reaches in
+// hours: the values below firstGeneration are skipped, since a connection
+// token with one of them would read as a listener's, the wake-up's or a UDP
+// socket's, and its events would never reach it. That a generation comes
+// round again is harmless: it only tells apart the owners of one descriptor
+// whose events meet in a single batch the loop is handling, the stale event
+// of a connection that closed and the one that took its descriptor since,
+// and 2^32 connections cannot be opened in between.
+func drawGeneration(counter *atomic.Uint64) uint32 {
+	for {
+		if g := uint32(counter.Add(1)); g >= uint32(firstGeneration) {
+			return g
+		}
+	}
 }
 
 func listenerToken(fd int) uint64 { return uint64(uint32(fd)) | listenerKind<<32 }
@@ -795,12 +832,22 @@ func (e *Engine) acceptConnections(listenFD int) {
 		if err == syscall.EINTR {
 			continue
 		}
-		if err != nil && acceptRetryable(err) {
-			// The listener is edge-triggered: stopping here would leave
-			// the clients queued behind this one until the next arrives.
-			continue
-		}
 		if err != nil {
+			switch {
+			case acceptRetryable(err):
+				// The listener is edge-triggered: stopping here would
+				// leave the clients queued behind this one until the next
+				// arrives.
+				continue
+			case err == syscall.EAGAIN:
+				// The backlog is drained.
+				e.acceptWait = 0
+			case acceptExhausted(err):
+				// On Linux the client stays queued, and it and those
+				// behind it would wait, as above, for one more to
+				// arrive: the listener is tried again shortly.
+				e.retryAccept(listenFD)
+			}
 			return
 		}
 		// A peer the binding's Filter refuses is closed before it costs a
@@ -847,6 +894,53 @@ func (e *Engine) acceptConnections(listenFD int) {
 	}
 }
 
+// acceptExhausted reports whether an accept failed for want of descriptors
+// or memory, which leaves the connection queued in the backlog for a later
+// accept to take.
+func acceptExhausted(err error) bool {
+	switch err {
+	case syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM:
+		return true
+	}
+	return false
+}
+
+// retryAccept has the loop accept from the listener on listenFD again after
+// a wait, which doubles with each exhausted accept in a row (see
+// nextAcceptRetry): a listener is edge-triggered, so the backlog an accept
+// that ran out of descriptors left as it was would otherwise wait for the
+// next connection to arrive, which might never come. One wait at a time is
+// due, for every listener of the loop that stalled; the loop's own events
+// may accept before it. Callers run on the event loop.
+func (e *Engine) retryAccept(listenFD int) {
+	if e.stopping.Load() || slices.Contains(e.acceptStalled, listenFD) {
+		return
+	}
+	e.acceptStalled = append(e.acceptStalled, listenFD)
+	if len(e.acceptStalled) > 1 {
+		return
+	}
+	e.acceptWait = nextAcceptRetry(e.acceptWait)
+	time.AfterFunc(e.acceptWait, func() {
+		// A loop that has closed its queue is gone, and the wait with it.
+		e.request(command{kind: commandRun, run: e.acceptAgain})
+	})
+}
+
+// acceptAgain accepts from the listeners that stalled, once the wait
+// retryAccept started is over. A listener closed in the meantime is no
+// longer found by its descriptor. Callers run on the event loop.
+func (e *Engine) acceptAgain() {
+	stalled := e.acceptStalled
+	e.acceptStalled = nil
+	if e.stopping.Load() {
+		return
+	}
+	for _, fd := range stalled {
+		e.acceptConnections(fd)
+	}
+}
+
 // admitAccepted admits a connection the engine's own loop accepted and
 // handed to this poller. One that arrives after the poller stopped is closed
 // instead, since nothing would ever serve it. Callers run on the event loop.
@@ -890,7 +984,12 @@ func (e *Engine) detach(c *Connection) {
 		e.detachPeer(c)
 		return
 	}
+	// Taken under c.mu, so that a call that reads the descriptor under it,
+	// such as LocalAddr's, is done with it before it is closed and maybe
+	// handed to another connection.
+	c.mu.Lock()
 	fd := int(c.fd.Swap(-1))
+	c.mu.Unlock()
 	if fd < 0 {
 		return
 	}

@@ -185,6 +185,21 @@ type Config struct {
 	// already open are not asked again until Refilter. Banned peers (Ban)
 	// are refused besides, whatever Filter says.
 	Filter func(peer netip.AddrPort) bool
+	// URLFilter, when set, is asked about each address the client is about
+	// to connect to for a tracker or a web seed, the URLs a torrent or a
+	// magnet link names, with Filter's meaning: true
+	// connects. It sees the address a name resolved to, right before the
+	// connect, each of a name's addresses in turn until it grants one, so
+	// that a rule on addresses, say one refusing loopback, private and
+	// link-local ones, holds against names that resolve to them and
+	// against redirects too: an HTTP tracker or web seed is dialed with
+	// the address it granted, and a UDP tracker sent to it. A URL none of
+	// whose addresses it grants fails as one that cannot be reached. Nil
+	// connects to every address, which lets whoever writes a torrent have
+	// the client make requests to the hosts of its network. It runs on the
+	// client's goroutines and must not block. It is given addresses with an
+	// IPv4 address mapped into IPv6 unmapped.
+	URLFilter func(addr netip.AddrPort) bool
 
 	// DiskWorkers is how many goroutines run the storage's reads and
 	// writes and the pieces' hashing, which never run on a fib worker;
@@ -383,6 +398,9 @@ func (c *Client) listen() error {
 	c.tcpBinding = -1
 	hcfg := fibhttp.DefaultClientConfig()
 	hcfg.Timeout = time.Minute
+	if c.cfg.URLFilter != nil {
+		hcfg.Dial = c.urlDial
+	}
 	c.httpClient = fibhttp.NewClient(engine, hcfg)
 	c.trackers = &tracker.Client{HTTP: tracker.NewHTTPClient(c.httpClient)}
 
@@ -484,7 +502,8 @@ func (c *Client) listen() error {
 	}
 	c.utp.OnOther(c.onUDP)
 	c.udpTracker = tracker.NewUDPClient(tracker.UDPClientConfig{
-		Send: func(to netip.AddrPort, b []byte) error { return c.utp.WriteTo(b, to) },
+		Send:   func(to netip.AddrPort, b []byte) error { return c.utp.WriteTo(b, to) },
+		Filter: c.cfg.URLFilter,
 	})
 	c.trackers.UDP = c.udpTracker
 	if !c.cfg.DisableUTP {

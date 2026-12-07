@@ -25,10 +25,15 @@ func (c *Connection) SetDontFragment() error {
 	if c.udp == nil {
 		return ErrNotUDP
 	}
-	fd := c.FD()
 	if l := c.udp.listener; l != nil {
-		fd = l.fd
+		return sys.SetDontFragment(l.fd)
 	}
+	// Under c.mu, which detach takes to give the descriptor up, so that
+	// the option is never set on a socket another connection has since
+	// been given the descriptor of.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fd := c.FD()
 	if fd < 0 {
 		return syscall.EBADF
 	}

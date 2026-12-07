@@ -535,13 +535,13 @@ func TestKeyDerivationLimit(t *testing.T) {
 	}
 	// Another caller's salt takes the second's one token.
 	other, _ := newKeyMaterial(newRand(7), 16)
-	if _, err := s.lis.kek.kek(other, pass, s.now); err != nil {
+	if _, err := s.lis.kek.kek(other, pass, netip.Addr{}, s.now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.lis.kek.kek(s.caller.conn.km, pass, s.now); err != errKEKBusy {
+	if _, err := s.lis.kek.kek(s.caller.conn.km, pass, netip.Addr{}, s.now); err != errKEKBusy {
 		t.Fatalf("a second derivation in the second: %v", err)
 	}
-	if _, err := s.lis.kek.kek(other, pass, s.now); err != nil {
+	if _, err := s.lis.kek.kek(other, pass, netip.Addr{}, s.now); err != nil {
 		t.Fatalf("the same salt again: %v", err)
 	}
 	s.run(500 * time.Millisecond)

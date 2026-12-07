@@ -136,7 +136,6 @@ type Node struct {
 	fixedID  bool
 	table    *table
 	txns     map[txnKey]*txn
-	nextTID  uint16
 	tokens   *tokens
 	peers    *peerStore
 	items    *itemStore
@@ -159,6 +158,11 @@ type Node struct {
 	onClose func()
 	addr    net.Addr // of Listen's binding
 }
+
+// tidLen is the length of the transaction IDs of the queries a Node sends:
+// four random bytes, 2^32 values for an answer forged off the path to guess
+// among, where BEP 5 suggests two.
+const tidLen = 4
 
 type txnKey struct {
 	addr netip.AddrPort
@@ -231,9 +235,6 @@ func New(cfg Config) (*Node, error) {
 		hosts:   append([]string(nil), cfg.Routers...),
 		routers: map[netip.AddrPort]bool{},
 	}
-	var b [2]byte
-	randomBytes(b[:])
-	n.nextTID = uint16(b[0])<<8 | uint16(b[1])
 	if n.id.IsZero() {
 		if cfg.PublicIP.IsValid() {
 			n.id = SecureID(cfg.PublicIP)
@@ -427,10 +428,16 @@ func (n *Node) query(addr netip.AddrPort, q string, a *args, o queryOpts, done f
 	if n.cfg.ReadOnly {
 		m.RO = 1
 	}
+	// A transaction ID of random bytes, unlike a counter's next value,
+	// cannot be guessed by someone who does not see the query, who could
+	// otherwise answer it in the queried node's name with nodes and peers of
+	// their own; it differs from those of the other queries to addr still
+	// waiting.
 	var key txnKey
 	for {
-		n.nextTID++
-		key = txnKey{addr: addr, t: string([]byte{byte(n.nextTID >> 8), byte(n.nextTID)})}
+		var b [tidLen]byte
+		randomBytes(b[:])
+		key = txnKey{addr: addr, t: string(b[:])}
 		if n.txns[key] == nil {
 			break
 		}

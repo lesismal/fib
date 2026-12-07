@@ -361,14 +361,25 @@ func (e *Engine) noteServeError(err error) {
 }
 
 func (e *Engine) serve(listener boundListener) error {
+	var wait time.Duration
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			if e.stopping.Load() || errors.Is(err, net.ErrClosed) {
 				return nil
 			}
+			if acceptTemporary(err) {
+				// One connection's failure, or a want of descriptors that
+				// leaves the rest queued: the listener is tried again
+				// after a wait, as net/http's server does, rather than
+				// given up. This goroutine is the listener's own.
+				wait = nextAcceptRetry(wait)
+				time.Sleep(wait)
+				continue
+			}
 			return err
 		}
+		wait = 0
 		// A peer the binding's Filter refuses is closed before it costs a
 		// connection or a MaxConns slot. A Unix socket's peer has no
 		// address to ask about.
@@ -384,6 +395,14 @@ func (e *Engine) serve(listener boundListener) error {
 		}
 		e.adoptWith(conn, listener.handler, nil, false, false, int32(listener.binding+1))
 	}
+}
+
+// acceptTemporary reports whether an accept failed in a way that passes,
+// such as for want of descriptors, so that the listener is to be tried
+// again rather than given up.
+func acceptTemporary(err error) bool {
+	var t interface{ Temporary() bool }
+	return errors.As(err, &t) && t.Temporary()
 }
 
 // adopt starts serving an established connection: OnOpen, then done if the

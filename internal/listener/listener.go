@@ -171,14 +171,19 @@ func CreateUDPLike(o Options, like int) (int, error) {
 	return bindUDPSocket(o, family, bound)
 }
 
-// bindUDPSocket binds a UDP socket to bound. A port left to the kernel is
-// bound with neither SO_REUSEADDR nor SO_REUSEPORT: Linux's UDP autobind
-// counts a port held only by sockets that set them, SO_REUSEPORT ones of the
-// same user and SO_REUSEADDR ones of anyone, as free when the new socket sets
-// them too, and gives it out again, so that two servers, of this process or
-// of another, share the port and split its datagrams between them.
-// SO_REUSEPORT is set once the port is bound, for the pollers' sockets to
-// join it with CreateUDPLike.
+// bindUDPSocket binds a UDP socket to bound. It never sets SO_REUSEADDR,
+// as net.ListenPacket does not: UDP has no TIME_WAIT for it to get past on a
+// restart, and the pollers' sockets join the address through SO_REUSEPORT,
+// which ReusePort sets and which Linux grants only to sockets of the same
+// user. SO_REUSEADDR on a Linux UDP socket would instead let any socket of
+// any user that sets it too bind the same port, on the same address or a
+// more specific one, and be handed the datagrams meant for this one. A port
+// left to the kernel is bound without SO_REUSEPORT either: Linux's UDP
+// autobind counts a port held only by sockets that set it, of the same user,
+// as free when the new socket sets it too, and gives it out again, so that
+// two servers, of this process or of another, share the port and split its
+// datagrams between them. SO_REUSEPORT is set once the port is bound, for
+// the pollers' sockets to join it with CreateUDPLike.
 func bindUDPSocket(o Options, family int, bound syscall.Sockaddr) (int, error) {
 	fd, err := sys.NewDatagramSocket(family)
 	if err != nil {
@@ -186,7 +191,6 @@ func bindUDPSocket(o Options, family int, bound syscall.Sockaddr) (int, error) {
 	}
 	autobind := sockaddrPort(bound) == 0
 	if !autobind {
-		_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
 		if o.ReusePort {
 			if err = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, sys.SoReusePort, 1); err != nil {
 				syscall.Close(fd)

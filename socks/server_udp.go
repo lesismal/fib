@@ -16,8 +16,10 @@ import (
 const maxWaitingDatagrams = 16
 
 // associate grants a UDP ASSOCIATE: the client is told the engine's UDP
-// address, and the first datagrams to reach it from the client's IP are
-// the client's.
+// address, and the datagrams to reach it from the client's IP and the port
+// the client named are the client's, or, when it named none, those from the
+// first port of that IP to send one, as RFC 1928 lets a server limit an
+// association to the address its request named.
 func (s *Server) associate(sc *serverConn, req *Request) {
 	relay := relayAddr(sc.c)
 	if relay == nil {
@@ -27,9 +29,11 @@ func (s *Server) associate(sc *serverConn, req *Request) {
 	client := sc.c.RemoteAddrPort()
 	a := &association{s: s, control: sc.c, ip: client.Addr().Unmap(), username: sc.username,
 		targets: make(map[string]*udpTarget)}
-	// The client may name the port it will send from. Its IP may be one a
-	// NAT rewrites, and only datagrams from the IP its connection comes from
-	// are taken anyway.
+	// The client may name the port it will send from, which is then the
+	// only one its datagrams are taken from. An IP other than the one its
+	// connection comes from is one a NAT rewrote, which may have rewritten
+	// the port too, so the port is then taken as unknown; only datagrams
+	// from the IP its connection comes from are taken anyway.
 	if host, port, err := splitHostPort(req.Addr); err == nil {
 		if ip, err := netip.ParseAddr(host); err == nil && (ip.IsUnspecified() || ip.Unmap() == a.ip) {
 			a.port = port
@@ -123,14 +127,16 @@ func (s *Server) claim(c *fib.Connection) *association {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The association already fed from src, or else the first unclaimed one
-	// that named src's port, that named none, or that named another, which
-	// a NAT may have changed.
-	var picks [4]*association
+	// that named src's port, or that named none. One that named another port
+	// is not src's: taking it would let any socket on the client's IP, of
+	// another user of a shared host or behind the same NAT, take over the
+	// association before its client sends.
+	var picks [3]*association
 	for _, a := range s.associations[src.Addr()] {
 		a.mu.Lock()
 		claimed, port := a.src, a.port
 		a.mu.Unlock()
-		rank := 3
+		var rank int
 		switch {
 		case claimed == src:
 			rank = 0
@@ -140,6 +146,8 @@ func (s *Server) claim(c *fib.Connection) *association {
 			rank = 1
 		case port == 0:
 			rank = 2
+		default:
+			continue
 		}
 		if picks[rank] == nil {
 			picks[rank] = a

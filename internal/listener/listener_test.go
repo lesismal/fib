@@ -109,9 +109,45 @@ func TestCreateUDPRefusesAHeldPort(t *testing.T) {
 	}
 }
 
+// A UDP socket bound to a port of its own never sets SO_REUSEADDR, with
+// ReusePort or without, nor one bound beside it: on Linux that would let a
+// socket of another user that sets it too bind the port and take the
+// socket's datagrams.
+func TestCreateUDPFixedPortNoReuseAddr(t *testing.T) {
+	probe, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.LocalAddr().String()
+	probe.Close()
+	for _, reusePort := range []bool{false, true} {
+		o := Options{Network: "udp4", ReusePort: reusePort}
+		fd, err := CreateUDP(o, addr)
+		if err != nil {
+			t.Fatalf("ReusePort %v: %v", reusePort, err)
+		}
+		fds := []int{fd}
+		if reusePort {
+			like, err := CreateUDPLike(o, fd)
+			if err != nil {
+				syscall.Close(fd)
+				t.Fatalf("CreateUDPLike: %v", err)
+			}
+			fds = append(fds, like)
+		}
+		for _, fd := range fds {
+			v, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR)
+			if err != nil || v != 0 {
+				t.Errorf("ReusePort %v: SO_REUSEADDR is %d, %v", reusePort, v, err)
+			}
+			syscall.Close(fd)
+		}
+	}
+}
+
 // A UDP address that leaves its port to the kernel is given one no other
-// socket holds, with ReusePort or without, although the engine's UDP sockets
-// set SO_REUSEADDR and those with ReusePort SO_REUSEPORT too: Linux's UDP
+// socket holds, with ReusePort or without, although the engine's TCP
+// sockets set SO_REUSEADDR and those with ReusePort SO_REUSEPORT too: Linux's UDP
 // autobind counts a port shared through those as free, and handed two test
 // processes running at once the same port, the datagrams of one's clients
 // reaching the other's server. TCP listeners, spread or not, are held to the

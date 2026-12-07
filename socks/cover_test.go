@@ -954,6 +954,34 @@ func TestServerUDPPeers(t *testing.T) {
 	}
 }
 
+// An association whose client named the port it sends from is not taken
+// by a datagram from another port of the same IP, and stays its client's.
+func TestServerUDPNamedPortEnforced(t *testing.T) {
+	proxyAddr, server := proxy(t, Config{})
+	target := udpEcho(t)
+	named := associate(t, proxyAddr, true)
+	thief := &udpClient{t: t, relay: named.relay}
+	sock, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+	thief.sock = sock
+	thief.send(target, "stolen")
+	if got, ok := thief.recv(200 * time.Millisecond); ok {
+		t.Fatalf("another port took the association: answered %q", got)
+	}
+	server.mu.Lock()
+	claimed := server.associations[netip.MustParseAddr("127.0.0.1")][0].src
+	server.mu.Unlock()
+	if claimed.IsValid() {
+		t.Fatalf("the association was claimed by %v", claimed)
+	}
+	if got := named.until(target, "mine"); got != "echo:mine" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 // One association's destinations: the oldest makes room for a new one
 // beyond MaxUDPTargets, a refused one stays refused, and the datagrams for
 // one being dialed wait for it, up to a limit.

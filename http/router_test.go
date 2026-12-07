@@ -343,6 +343,23 @@ func TestRouterEscapedPath(t *testing.T) {
 	expectRoute(t, rec.route(r, "GET", "/files/a/b/meta"), "404")
 }
 
+// TestRouterEscapedPathMatchesDecoded checks that a path with escapes is
+// routed as the handler sees it, decoded, so that /%61dmin cannot pass a
+// route for /admin by to a catch-all, while %2F and %25 stay in values.
+func TestRouterEscapedPathMatchesDecoded(t *testing.T) {
+	rec := new(recorder)
+	r := newTestRouter(rec)
+	r.Get("/admin", rec.handler("admin"))
+	r.Get("/files/{name}", rec.handler("file"))
+	r.Get("/*", rec.handler("rest"))
+	expectRoute(t, rec.route(r, "GET", "/%61dmin"), "admin")
+	expectRoute(t, rec.route(r, "GET", "/%61%64min"), "admin")
+	expectRoute(t, rec.route(r, "GET", "/files/%61%2fb"), "file", "name", "a/b")
+	expectRoute(t, rec.route(r, "GET", "/files/%61%2541"), "file", "name", "a%41")
+	expectRoute(t, rec.route(r, "GET", "/files/a%2Fb%20c"), "file", "name", "a/b c")
+	expectRoute(t, rec.route(r, "GET", "/files%2F%61"), "rest", "*", "files/a")
+}
+
 func TestRouterPanics(t *testing.T) {
 	h := func(*Context) {}
 	tests := map[string]func(r *Router){

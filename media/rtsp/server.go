@@ -283,6 +283,9 @@ type ServerConn struct {
 	s *Server
 	c *fib.Connection
 
+	// auth checks the client's credentials with nonces bound to this
+	// connection (authServer.forConn), nil without authentication.
+	auth   *authServer
 	mu     sync.Mutex
 	parser Parser
 	// user is who the client authenticated as: atomic, so that OnRequest,
@@ -349,6 +352,9 @@ func (s *Server) OnOpen(c *fib.Connection) {
 		return
 	}
 	sc := &ServerConn{s: s, c: c, active: time.Now()}
+	if s.auth != nil {
+		sc.auth = s.auth.forConn()
+	}
 	sc.parser.MaxHeaderBytes, sc.parser.MaxBodyBytes = s.config.MaxHeaderBytes, s.config.MaxBodyBytes
 	c.SetAttachment(sc)
 	sc.mu.Lock()
@@ -505,16 +511,16 @@ func (sc *ServerConn) serve(req *Request, now time.Time) *Response {
 	if !ok && req.URL != "*" {
 		return &Response{StatusCode: StatusBadRequest}
 	}
-	if sc.s.auth != nil && req.Method != MethodOptions {
+	if sc.auth != nil && req.Method != MethodOptions {
 		lookupPath := path
 		if p, n := splitTrackID(path); n >= 0 {
 			lookupPath = p
 		}
-		user, ok, stale := sc.s.auth.verify(req.Method, req.URL, req.Header.Get("Authorization"), now,
+		user, ok, stale := sc.auth.verify(req.Method, req.URL, req.Header.Get("Authorization"), now,
 			func(user string) (string, bool) { return sc.s.config.Password(lookupPath, user) })
 		if !ok {
 			resp := &Response{StatusCode: StatusUnauthorized}
-			for _, v := range sc.s.auth.challenges(now, stale) {
+			for _, v := range sc.auth.challenges(now, stale) {
 				resp.Header.Add("WWW-Authenticate", v)
 			}
 			return resp
@@ -683,6 +689,9 @@ func (sc *ServerConn) announce(req *Request, path, query string) *Response {
 	if len(formats) == 0 {
 		return &Response{StatusCode: StatusUnsupportedMediaType}
 	}
+	if len(formats) > maxSessionStreams {
+		return &Response{StatusCode: StatusNotEnoughBandwidth}
+	}
 	if sc.sess != nil && sc.sess.mode != modeNone {
 		return &Response{StatusCode: StatusMethodNotValidInState}
 	}
@@ -720,7 +729,14 @@ func (sc *ServerConn) setup(req *Request, path, query string) *Response {
 	default:
 		base := req.URL
 		if track >= 0 {
-			base = req.URL[:strings.LastIndex(req.URL, "trackID=")]
+			// The path is unescaped, the URL not: "trackID%3D0" names a
+			// track in the one but leaves no "trackID=" to cut in the
+			// other.
+			i := strings.LastIndex(req.URL, "trackID=")
+			if i < 0 {
+				return &Response{StatusCode: StatusBadRequest}
+			}
+			base = req.URL[:i]
 		} else if !strings.HasSuffix(base, "/") {
 			base += "/"
 		}

@@ -110,18 +110,59 @@ func TestServerAllowResolvedGrants(t *testing.T) {
 	}
 }
 
-// A Dial of the caller's own resolves names itself, and AllowResolved is
-// not asked.
+// A Dial of the caller's own is held to AllowResolved too: a refused
+// destination is never handed to it, and a granted one is handed to it as
+// the address AllowResolved granted, not the name.
 func TestServerAllowResolvedWithOwnDial(t *testing.T) {
 	r := &refuseLoopback{}
-	proxyAddr, _ := proxy(t, Config{Dial: DialDirect, AllowResolved: r.allow})
+	var mu sync.Mutex
+	var dialed []string
+	own := func(engine *fib.Engine, network, addr string, timeout time.Duration,
+		handler fib.Handler, done func(*fib.Connection, error)) error {
+		mu.Lock()
+		dialed = append(dialed, addr)
+		mu.Unlock()
+		return DialDirect(engine, network, addr, timeout, handler, done)
+	}
+	proxyAddr, _ := proxy(t, Config{Dial: own, AllowResolved: r.allow})
+	_, port, _ := net.SplitHostPort(echo(t))
+	for _, addr := range []string{"localhost:" + port, "127.0.0.1:" + port} {
+		conn := dialRaw(t, proxyAddr)
+		connect5(t, conn, 1, addr)
+		if reply := readN(t, conn, 2); reply[1] != ReplyNotAllowed {
+			t.Fatalf("%s: reply %x", addr, reply)
+		}
+	}
+	if n := r.count(); n < 2 {
+		t.Fatalf("AllowResolved asked %d times with Dial set", n)
+	}
+	mu.Lock()
+	if len(dialed) != 0 {
+		t.Fatalf("Dial was handed refused destinations %v", dialed)
+	}
+	mu.Unlock()
+
+	// Granted: the own Dial gets the address, not the name.
+	var asked []netip.AddrPort
+	proxyAddr, _ = proxy(t, Config{Dial: own, AllowResolved: func(_ *Request, addr netip.AddrPort) error {
+		mu.Lock()
+		asked = append(asked, addr)
+		mu.Unlock()
+		return nil
+	}})
+	target := echo(t)
+	_, port, _ = net.SplitHostPort(target)
 	conn := dialRaw(t, proxyAddr)
-	connect5(t, conn, 1, echo(t))
+	connect5(t, conn, 1, "localhost:"+port)
 	if reply := readN(t, conn, 10); reply[1] != 0 {
 		t.Fatalf("reply %x", reply)
 	}
-	if n := r.count(); n != 0 {
-		t.Fatalf("AllowResolved asked %d times with Dial set", n)
+	write(t, conn, []byte("hi"))
+	expect(t, conn, []byte("hi"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 1 || len(dialed) != 1 || dialed[0] != asked[0].String() {
+		t.Fatalf("asked about %v, Dial handed %v", asked, dialed)
 	}
 }
 

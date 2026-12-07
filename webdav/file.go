@@ -149,7 +149,7 @@ func (d *Dir) rel(name string) (string, error) {
 		return d.base, nil
 	}
 	for _, part := range strings.Split(name[1:], "/") {
-		if isPropsElem(part) {
+		if isPropsElem(part) || shortNames && isShortName(part) {
 			return "", errInvalidName
 		}
 	}
@@ -157,6 +157,42 @@ func (d *Dir) rel(name string) (string, error) {
 		return filepath.Join(d.base, filepath.FromSlash(name[1:])), nil
 	}
 	return filepath.FromSlash(name[1:]), nil
+}
+
+// shortNames says that the platform's file systems may give a file a second,
+// 8.3 short name, by which it can be opened too: Windows', where NTFS makes
+// them unless the volume turns them off, and FAT always.
+var shortNames = filepath.Separator == '\\'
+
+// isShortName reports whether a path element has the shape of an 8.3 short
+// name, which on Windows may name a file whose own name Dir or the Handler
+// refuses, a temporary file (".fib-webdav-..." as "FIB-WE~1") or one Hide
+// hides (".git" as "GIT~1"): a base of at most eight characters ending in '~'
+// and digits, and an extension of at most three. What Windows drops from a
+// name, trailing dots and spaces and a ":" stream suffix, is dropped first. A
+// file whose own name has that shape cannot be reached on Windows.
+func isShortName(elem string) bool {
+	if i := strings.IndexByte(elem, ':'); i >= 0 {
+		elem = elem[:i]
+	}
+	elem = strings.TrimRight(elem, ". ")
+	base, ext := elem, ""
+	if i := strings.LastIndexByte(elem, '.'); i >= 0 {
+		base, ext = elem[:i], elem[i+1:]
+	}
+	if len(base) > 8 || len(ext) > 3 {
+		return false
+	}
+	i := strings.LastIndexByte(base, '~')
+	if i < 0 || i == len(base)-1 {
+		return false
+	}
+	for _, c := range base[i+1:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *Dir) Mkdir(_ context.Context, name string, perm os.FileMode) error {

@@ -61,9 +61,12 @@ func (a *Association) flushReconfig() {
 		// A stream joins the request once all it had queued has a TSN, so
 		// the peer resets it after the last of it.
 		a.reqStreams = a.reqStreams[:0]
+		// As many streams as fit one packet go in a request; the rest wait
+		// for the next.
+		most := (a.mtu - headerSize - chunkHeaderSize - 16) / 2
 		n := 0
 		for _, id := range a.resetQueue {
-			if a.stream(id).queued == 0 {
+			if a.stream(id).queued == 0 && len(a.reqStreams) < most {
 				a.reqStreams = append(a.reqStreams, id)
 			} else {
 				a.resetQueue[n] = id

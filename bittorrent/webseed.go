@@ -96,12 +96,28 @@ func (t *Torrent) fetchWebSeed(ws *webSeed, i int, p *partial) {
 	off := info.PieceOffset(i)
 	buf := make([]byte, info.PieceSize(i))
 	err := t.webSeedRead(ctx, ws.url, info, off, buf[:n])
+	// The piece may have been had and checked while the request ran, from
+	// peers, or p dropped for another: then what the seed sent is not
+	// written over it. p's write count keeps a check from starting while
+	// the write runs, as a peer's block write does.
+	stale := false
 	if err == nil && st != nil {
+		t.mu.Lock()
+		stale = t.pieces[i].have || t.partials[i] != p || p.busy
+		if !stale {
+			p.writing++
+		}
+		t.mu.Unlock()
+	}
+	if err == nil && st != nil && !stale {
 		st, _, done := t.useStorage()
 		if st != nil {
 			err = writeData(st, info, off, buf[:n])
 		}
 		done()
+		t.mu.Lock()
+		p.writing--
+		t.mu.Unlock()
 	}
 	t.mu.Lock()
 	for b := range p.blocks {
@@ -115,7 +131,7 @@ func (t *Torrent) fetchWebSeed(ws *webSeed, i int, p *partial) {
 		t.markFreeLocked(p)
 	}
 	verify := false
-	if err == nil && t.partials[i] == p && !p.busy {
+	if err == nil && !stale && t.partials[i] == p && !p.busy {
 		for b := range p.blocks {
 			if !p.blocks[b].done {
 				p.blocks[b].done = true

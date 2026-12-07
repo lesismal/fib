@@ -267,6 +267,12 @@ func (c *Conn) read(b []byte) (int, error) {
 	return off, nil
 }
 
+// minPeerWindow is the smallest acknowledgement window a peer may set: a
+// smaller one is raised to it, so that a peer asking for a window of a few
+// bytes does not have an Acknowledgement sent for each chunk it sends.
+// Real peers ask for megabytes.
+const minPeerWindow = 4096
+
 // maybeAck acknowledges what the peer sent once its window is full.
 func (c *Conn) maybeAck() error {
 	if c.peerWindow == 0 || c.bytesIn-c.ackedIn < uint64(c.peerWindow) {
@@ -433,6 +439,9 @@ func (c *Conn) message(s *inStream, csid uint32, payload []byte) error {
 	case TypeWindowAckSize:
 		if len(payload) >= 4 {
 			c.peerWindow = binary.BigEndian.Uint32(payload)
+			if c.peerWindow != 0 && c.peerWindow < minPeerWindow {
+				c.peerWindow = minPeerWindow
+			}
 		}
 		return nil
 	case TypeSetPeerBandwidth:

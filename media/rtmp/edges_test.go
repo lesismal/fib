@@ -78,7 +78,13 @@ func TestConnFeedStops(t *testing.T) {
 	}
 	fail = true
 	b = append(chunkHeader(0, 2, 0, 4, TypeWindowAckSize, 0), 0, 0, 0, 1)
-	if err := c.Feed(b); err == nil {
+	err := c.Feed(b)
+	// The window is raised to minPeerWindow: the acknowledgement comes
+	// once that much has been sent.
+	for i := 0; err == nil && i < 1000; i++ {
+		err = c.Feed(append(chunkHeader(0, 2, 0, 4, TypeAck, 0), 0, 0, 0, 1))
+	}
+	if err == nil {
 		t.Fatal("acknowledgement failure not reported")
 	}
 }

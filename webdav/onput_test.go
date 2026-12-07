@@ -127,3 +127,62 @@ func TestMemLSSetMaxLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestMemLSMaxLocksPerPrincipal checks that MaxLocksPerPrincipal bounds the
+// locks of each principal on its own, the anonymous one included, that a
+// lock gone frees its place, and that SetMaxLocksPerPrincipal changes it.
+func TestMemLSMaxLocksPerPrincipal(t *testing.T) {
+	ls := NewMemLS()
+	ls.MaxLocksPerPrincipal = 2
+	now := time.Now()
+	create := func(principal, root string) (string, error) {
+		return ls.Create(now, LockDetails{Root: root, Duration: time.Minute, Principal: principal})
+	}
+	var tokens []string
+	for _, root := range []string{"/a1", "/a2"} {
+		token, err := create("a", root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokens = append(tokens, token)
+	}
+	if _, err := create("a", "/a3"); err != ErrTooManyLocks {
+		t.Fatalf("a's third lock: %v", err)
+	}
+	for _, p := range []string{"b", "b", ""} {
+		if _, err := create(p, fmt.Sprintf("/%s%d", p, len(tokens))); err != nil {
+			t.Fatalf("%q's lock beside a's: %v", p, err)
+		}
+		tokens = append(tokens, "")
+	}
+	if _, err := create("b", "/b9"); err != ErrTooManyLocks {
+		t.Fatalf("b's third lock: %v", err)
+	}
+	if err := ls.Unlock(now, tokens[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := create("a", "/a3"); err != nil {
+		t.Fatalf("a's lock after an unlock: %v", err)
+	}
+	// Expired locks free their places too.
+	now = now.Add(2 * time.Minute)
+	for i := range 2 {
+		if _, err := create("a", fmt.Sprintf("/later%d", i)); err != nil {
+			t.Fatalf("a's lock after the others expired: %v", err)
+		}
+	}
+	ls.SetMaxLocksPerPrincipal(0)
+	if _, err := create("a", "/unbounded"); err != nil {
+		t.Fatal(err)
+	}
+	// A MemLS made without NewMemLS counts principals too.
+	var zero MemLS
+	zero.byToken = map[string]*memLock{}
+	zero.MaxLocksPerPrincipal = 1
+	if _, err := zero.Create(now, LockDetails{Root: "/x", Duration: -1, Principal: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zero.Create(now, LockDetails{Root: "/y", Duration: -1, Principal: "a"}); err != ErrTooManyLocks {
+		t.Fatalf("past the bound: %v", err)
+	}
+}

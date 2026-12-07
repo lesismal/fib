@@ -860,6 +860,11 @@ func (h *serverHS) clientHello(msg []byte, out *[]byte) *hsError {
 		}
 		switch v {
 		case stdtls.VersionTLS12:
+			if h.allow13 && slices.Contains(ch.suites, fallbackSCSV) {
+				// A client that offers less than it could, having failed
+				// before with more, is being downgraded (RFC 7507).
+				return fail(alertInappropriateFallback, "client using inappropriate protocol fallback")
+			}
 			h.version = stdtls.VersionTLS12
 			return h.clientHello12(ch, msg, out)
 		case stdtls.VersionTLS13:
@@ -929,7 +934,11 @@ func (h *serverHS) clientHello(msg []byte, out *[]byte) *hsError {
 	h.psk, h.resumed = nil, false
 	var pskIndex int
 	var ticket ticketState
-	if psk, index, state, ok := h.resume(ch, h.transcript[:prior]); ok {
+	psk, index, state, ok, herr := h.resume(ch, h.transcript[:prior])
+	if herr != nil {
+		return herr
+	}
+	if ok {
 		h.psk, h.resumed, pskIndex, ticket = psk, true, index, state
 	}
 	if h.quic == nil && ch.earlyData {
@@ -1015,14 +1024,19 @@ func (h *serverHS) earlyAcceptable(ch *clientHelloMsg, ticket ticketState, index
 // and a suite with the hash of the one chosen now, and its binder, which
 // proves the client holds the secret, is right over the transcript and the
 // ClientHello as far as the binders (RFC 8446 section 4.2.11.2).
-func (h *serverHS) resume(ch *clientHelloMsg, prior []byte) (psk []byte, index int, state ticketState, ok bool) {
+//
+// Only the first maxPSKIdentities identities are looked at, and a binder that
+// does not verify fails the handshake with decrypt_error (RFC 8446 section
+// 4.2.11) rather than moving on to the next, so that a ClientHello cannot
+// make the server open and verify more than a few tickets.
+func (h *serverHS) resume(ch *clientHelloMsg, prior []byte) (psk []byte, index int, state ticketState, ok bool, herr *hsError) {
 	if h.tickets == nil || len(ch.psks) == 0 || !slices.Contains(ch.pskModes, 1) {
-		return nil, 0, ticketState{}, false
+		return nil, 0, ticketState{}, false, nil
 	}
 	f := h.suite.hash
 	truncated := ch.raw[:len(ch.raw)-ch.bindersLen]
-	hashed := hashBytes(f, append(append([]byte(nil), prior...), truncated...))
-	for i, id := range ch.psks {
+	var hashed []byte
+	for i, id := range ch.psks[:min(len(ch.psks), maxPSKIdentities)] {
 		state, found := h.tickets.open(id.identity, h.now())
 		if !found || state.server != ch.serverName {
 			continue
@@ -1042,10 +1056,13 @@ func (h *serverHS) resume(ch *clientHelloMsg, prior []byte) (psk []byte, index i
 		if err != nil {
 			continue
 		}
+		if hashed == nil {
+			hashed = hashBytes(f, append(append([]byte(nil), prior...), truncated...))
+		}
 		mac := hmac.New(f, key)
 		mac.Write(hashed)
 		if !hmac.Equal(mac.Sum(nil), ch.binders[i]) {
-			continue
+			return nil, 0, ticketState{}, false, fail(alertDecryptError, "invalid PSK binder")
 		}
 		// Only once the binder has shown that the client holds the
 		// ticket's secret: anyone who saw a ticket go by can offer it, as
@@ -1056,10 +1073,14 @@ func (h *serverHS) resume(ch *clientHelloMsg, prior []byte) (psk []byte, index i
 			continue
 		}
 		h.peerRaw, h.peerCerts, h.peerChains = state.certs, certs, chains
-		return state.psk, i, state, true
+		return state.psk, i, state, true, nil
 	}
-	return nil, 0, ticketState{}, false
+	return nil, 0, ticketState{}, false, nil
 }
+
+// maxPSKIdentities is how many of the identities a ClientHello offers resume
+// looks at, as crypto/tls looks at no more either.
+const maxPSKIdentities = 5
 
 // selectProtocol picks the ALPN protocol as crypto/tls does: the first of the
 // server's that the client offered, no protocol for a client that offered none,

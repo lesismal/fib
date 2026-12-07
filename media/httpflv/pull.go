@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,6 +40,9 @@ var (
 	// ErrTooManyRedirects ends a pull redirected more than
 	// PullConfig.MaxRedirects times.
 	ErrTooManyRedirects = errors.New("httpflv: too many redirects")
+	// ErrRedirectRefused ends a pull redirected to a scheme other than
+	// http or https, or from https to http.
+	ErrRedirectRefused = errors.New("httpflv: redirect to another scheme refused")
 )
 
 // StatusError is the response of an origin that did not answer the pull
@@ -61,7 +65,11 @@ type PullConfig struct {
 	// origin that chooses it, unless TLSConfig.NextProtos says otherwise.
 	TLSConfig *stdtls.Config
 	// Header is sent with the request, as a Referer or a token a CDN asks
-	// for.
+	// for, and with the requests of the redirects it follows; to a host
+	// other than the URL's, without the credentials among it
+	// (Authorization, Proxy-Authorization, Cookie, Cookie2 and
+	// WWW-Authenticate), as net/http does. CheckRedirect may add them
+	// back.
 	Header http.Header
 	// Dial opens the connection in place of the engine's DialWithHandler,
 	// as ClientConfig.Dial of fib/http does: a socks.Dialer's Dial reaches
@@ -82,6 +90,13 @@ type PullConfig struct {
 	// follows, as CDNs send to an edge. Zero means DefaultMaxRedirects,
 	// and a negative value none.
 	MaxRedirects int
+	// CheckRedirect, when set, is asked before a redirect is followed:
+	// next is where it leads, header what will be sent there, which it
+	// may change, and via the URLs requested so far, the pull's own first.
+	// An error it returns ends the pull. A redirect to a scheme other than
+	// http or https, or from https to http, is refused with
+	// ErrRedirectRefused before it is asked.
+	CheckRedirect func(next *url.URL, header http.Header, via []*url.URL) error
 	// BufferSize is how much of the body may wait to be demuxed before the
 	// connection stops being read. Zero means DefaultPullBuffer.
 	BufferSize int
@@ -104,6 +119,10 @@ type PullConfig struct {
 type Puller struct {
 	config PullConfig
 	url    *url.URL
+	// first is the URL Pull was given, and via the URLs requested, for
+	// redirects.
+	first  *url.URL
+	via    []*url.URL
 	h      *hub.Hub
 	path   string
 	query  string
@@ -176,7 +195,7 @@ func Pull(config PullConfig, rawURL string, h *hub.Hub, path string) (*Puller, e
 	if config.BufferSize <= 0 {
 		config.BufferSize = DefaultPullBuffer
 	}
-	p := &Puller{config: config, url: u, h: h, path: path, query: u.RawQuery,
+	p := &Puller{config: config, url: u, first: u, h: h, path: path, query: u.RawQuery,
 		dmx: flv.NewDemuxer(flv.DemuxerConfig{MaxTagSize: config.MaxTagSize})}
 	p.dec = flv.NewDecoder(flv.DecoderConfig{OnTracks: p.onTracks, OnPacket: p.onPacket})
 	dial := config.Dial
@@ -208,7 +227,7 @@ func Pull(config PullConfig, rawURL string, h *hub.Hub, path string) (*Puller, e
 			StreamResponseBodyBuffer:    config.BufferSize,
 			TLSConfig:                   config.TLSConfig,
 		})
-		p.request(u)
+		p.request(u, config.Header)
 	case "ws", "wss":
 		p.ws = websocket.NewDialer(config.Engine, websocket.DialerConfig{
 			HandshakeTimeout: config.DialTimeout + config.HeaderTimeout,
@@ -234,13 +253,14 @@ func (p *Puller) protocol() string {
 	return "http-flv-pull"
 }
 
-// request sends the GET of u.
-func (p *Puller) request(u *url.URL) {
+// request sends the GET of u with header.
+func (p *Puller) request(u *url.URL, header http.Header) {
 	req, _ := http.NewRequest(http.MethodGet, u.String(), nil)
-	for k, v := range p.config.Header {
+	for k, v := range header {
 		req.Header[k] = v
 	}
 	p.url = u
+	p.via = append(p.via, u)
 	call := p.client.Start(req, p.onResponse)
 	p.mu.Lock()
 	p.call = call
@@ -300,8 +320,13 @@ func (p *Puller) onResponse(resp *fibhttp.ClientResponse, err error) {
 			p.done(ErrTooManyRedirects)
 			return
 		}
+		header, err := p.redirect(next)
+		if err != nil {
+			p.done(err)
+			return
+		}
 		p.done(nil)
-		p.request(next)
+		p.request(next, header)
 		return
 	default:
 		body, _ := resp.BodyBytes()
@@ -319,6 +344,39 @@ func (p *Puller) onResponse(resp *fibhttp.ClientResponse, err error) {
 	p.mu.Unlock()
 	resp.OnBody(p.onBody)
 	p.done(nil)
+}
+
+// redirect checks a redirect to next and returns the header to send
+// there: Header, without its credentials when next is on another host
+// than the pull's URL, as CheckRedirect leaves it.
+func (p *Puller) redirect(next *url.URL) (http.Header, error) {
+	if (next.Scheme != "http" && next.Scheme != "https") || (p.url.Scheme == "https" && next.Scheme == "http") {
+		return nil, ErrRedirectRefused
+	}
+	crossHost := !strings.EqualFold(next.Hostname(), p.first.Hostname())
+	header := make(http.Header, len(p.config.Header))
+	for k, v := range p.config.Header {
+		if crossHost && redirectCredentials[http.CanonicalHeaderKey(k)] {
+			continue
+		}
+		header[k] = slices.Clone(v)
+	}
+	if cb := p.config.CheckRedirect; cb != nil {
+		if err := cb(next, header, slices.Clone(p.via)); err != nil {
+			return nil, err
+		}
+	}
+	return header, nil
+}
+
+// redirectCredentials are the headers not sent on a redirect to another
+// host, as net/http does not.
+var redirectCredentials = map[string]bool{
+	"Authorization":       true,
+	"Proxy-Authorization": true,
+	"Www-Authenticate":    true,
+	"Cookie":              true,
+	"Cookie2":             true,
 }
 
 func (p *Puller) onWebSocket(_ *websocket.Connection, resp *http.Response, err error) {

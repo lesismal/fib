@@ -858,7 +858,8 @@ func (sc *h2ServerConn) bdpAck() {
 // applySettingsLocked applies the client's settings, from a SETTINGS frame
 // or from the HTTP2-Settings header of an h2c upgrade.
 func (sc *h2ServerConn) applySettingsLocked(payload []byte) error {
-	return h2ParseSettings(payload, func(id h2SettingID, value uint32) error {
+	var window h2PeerWindowSetting
+	err := h2ParseSettings(payload, func(id h2SettingID, value uint32) error {
 		switch id {
 		case h2SettingHeaderTableSize:
 			sc.enc.SetMaxTableSize(int(min(value, hpack.MaxEncoderTableSize)))
@@ -870,17 +871,7 @@ func (sc *h2ServerConn) applySettingsLocked(payload []byte) error {
 		case h2SettingMaxConcurrentStreams:
 			sc.peerMaxPush = value
 		case h2SettingInitialWindowSize:
-			if value > h2MaxWindow {
-				return h2ConnErr(H2FlowControlError, "INITIAL_WINDOW_SIZE %d", value)
-			}
-			delta := int64(value) - sc.peerWindow
-			sc.peerWindow = int64(value)
-			for _, st := range sc.streams {
-				st.sendWindow += delta
-				if st.sendWindow > h2MaxWindow {
-					return h2ConnErr(H2FlowControlError, "stream window overflow")
-				}
-			}
+			return window.note(value)
 		case h2SettingMaxFrameSize:
 			if value < h2DefaultMaxFrameSize || value > h2MaxFrameSizeLimit {
 				return h2ConnErr(H2ProtocolError, "MAX_FRAME_SIZE %d", value)
@@ -890,6 +881,16 @@ func (sc *h2ServerConn) applySettingsLocked(payload []byte) error {
 			sc.peerMaxHeaderList.Store(int64(value))
 		}
 		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return window.apply(&sc.peerWindow, func(yield func(*int64) bool) {
+		for _, st := range sc.streams {
+			if !yield(&st.sendWindow) {
+				return
+			}
+		}
 	})
 }
 
@@ -1249,10 +1250,19 @@ func (sc *h2ServerConn) handleHeaderBlock(id uint32, block []byte, endStream boo
 	config := &sc.handler.config
 	atHeader := !endStream && config.StreamRequestBody && config.StreamRequestBodyAtHeader != nil &&
 		config.StreamRequestBodyAtHeader(req)
-	if cl := req.Header.Get("Content-Length"); cl != "" {
+	if cls := req.Header["Content-Length"]; len(cls) > 1 || len(cls) == 1 && cls[0] != "" {
+		cl := cls[0]
 		n, err := strconv.ParseInt(cl, 10, 64)
 		if err != nil || n < 0 {
 			return &H2StreamError{StreamID: id, Code: H2ProtocolError}
+		}
+		// More than one content-length is malformed unless they all agree,
+		// as net/http, which parses HTTP/1 heads here, takes them (RFC 9113
+		// section 8.1.1, RFC 9110 section 8.6).
+		for _, other := range cls[1:] {
+			if other != cl {
+				return &H2StreamError{StreamID: id, Code: H2ProtocolError}
+			}
 		}
 		streams := config.StreamRequestBody && !endStream && (n > config.StreamRequestBodyThreshold || atHeader)
 		if !streams && n > config.MaxBodyBytes || streams && config.MaxStreamedBodyBytes > 0 && n > config.MaxStreamedBodyBytes {

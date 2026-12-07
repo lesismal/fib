@@ -77,13 +77,11 @@ func (r *recorder) Write(p []byte) (int, error) {
 // 416), and the range of the file to send for 200 and 206. A request for
 // several ranges is answered as one for the whole file, which RFC 9110
 // (14.2) allows, so that the file goes in one piece.
-func probe(c *fibhttp.Context, name string, info os.FileInfo, etag string) (rec *recorder, offset, n int64) {
+func (h *Handler) probe(c *fibhttp.Context, name string, info os.FileInfo) (rec *recorder, offset, n int64) {
 	req := c.Request
 	for {
-		rec = &recorder{header: stdhttp.Header{
-			"Etag":         {etag},
-			"Content-Type": {contentType(name)},
-		}}
+		rec = &recorder{header: stdhttp.Header{}}
+		h.fileHeader(rec.header, name, info)
 		p := &rangeProbe{size: info.Size()}
 		stdhttp.ServeContent(rec, req, path.Base(name), info.ModTime(), p)
 		if strings.HasPrefix(rec.header.Get("Content-Type"), "multipart/") {
@@ -105,7 +103,7 @@ func probe(c *fibhttp.Context, name string, info os.FileInfo, etag string) (rec 
 // read and written sendChunk at a time, paced by the client. It owns f,
 // and closes it once the response no longer needs it.
 func (h *Handler) sendFile(c *fibhttp.Context, name string, info os.FileInfo, f File) {
-	rec, offset, n := probe(c, name, info, etagOf(info))
+	rec, offset, n := h.probe(c, name, info)
 	if rec.status != stdhttp.StatusOK && rec.status != stdhttp.StatusPartialContent {
 		_ = f.Close()
 		header := rec.header

@@ -12,15 +12,15 @@ import (
 	"github.com/lesismal/fib/sidepool"
 )
 
-// dial opens a connection to req's destination with Config.Dial. When Dial is
-// the default and AllowResolved is set, the destination is resolved here
-// rather than by the dial, AllowResolved decides the address it resolved to,
-// and that address, not the name, is dialed, so that what is connected to is
-// what AllowResolved granted.
+// dial opens a connection to req's destination with Config.Dial. When
+// AllowResolved is set, the destination is resolved here rather than by the
+// dial, AllowResolved decides the address it resolved to, and that address,
+// not the name, is handed to Dial, the default or the caller's own, so that
+// what is connected to is what AllowResolved granted.
 func (s *Server) dial(engine *fib.Engine, network string, req *Request, handler fib.Handler,
 	done func(*fib.Connection, error)) error {
 	timeout := s.config.DialTimeout
-	if s.config.AllowResolved == nil || !s.direct {
+	if s.config.AllowResolved == nil {
 		return s.config.Dial(engine, network, req.Addr, timeout, handler, done)
 	}
 	host, portText, err := net.SplitHostPort(req.Addr)
@@ -39,7 +39,7 @@ func (s *Server) dial(engine *fib.Engine, network string, req *Request, handler 
 		if err != nil {
 			return err
 		}
-		return DialDirect(engine, network, addr.String(), timeout, handler, done)
+		return s.config.Dial(engine, network, addr.String(), timeout, handler, done)
 	}
 	var deadline time.Time
 	if timeout > 0 {
@@ -64,7 +64,7 @@ func (s *Server) dial(engine *fib.Engine, network string, req *Request, handler 
 					remaining = time.Millisecond
 				}
 			}
-			if err = DialDirect(engine, network, addr.String(), remaining, handler, done); err == nil {
+			if err = s.config.Dial(engine, network, addr.String(), remaining, handler, done); err == nil {
 				return
 			}
 		}

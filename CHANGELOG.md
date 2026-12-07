@@ -29,6 +29,54 @@
   woke the connection: an idle connection could stay at 1200-byte datagrams. A round that pacing
   stops now has the timer send a probe that is due, as it does other data.
 
+### Security: low-severity fixes from the same scan
+
+- **http**: the router matched the raw path but handed the handler the decoded one, so
+  `/%61dmin` skipped a `/admin` route for a catch-all; it now matches the decoded path, with
+  `%2F` and `%25` still kept inside a segment. A SETTINGS frame of many `INITIAL_WINDOW_SIZE`
+  values walks the streams once (server and client), not once per value. An HTTP/2 request with
+  two different `content-length` values is reset with PROTOCOL_ERROR.
+- **http3**: a request with two different `content-length` values is reset with
+  H3_MESSAGE_ERROR.
+- **tls**: the server looks at the first five PSK identities only, and a binder that fails aborts
+  the handshake with decrypt_error rather than falling back to a full one; a TLS 1.2 ClientHello
+  with `TLS_FALLBACK_SCSV` to a server that allows 1.3 gets inappropriate_fallback; the client
+  aborts when a server accepts 0-RTT with another cipher suite or ALPN than the session's.
+- **media**: an RTSP SETUP URL with an escaped `trackID%3D` is answered 400 instead of panicking;
+  an RTSP session has at most 64 streams (453 past that); a digest nonce is good only on the
+  connection that issued it. `httpflv` pulls no longer send Authorization or Cookie headers to
+  another host on a redirect, refuse https-to-http and non-HTTP redirects
+  (`ErrRedirectRefused`), and take `PullConfig.CheckRedirect`. An RTMP peer window under 4 KiB
+  counts as 4 KiB. The SRT key-derivation limit is shared out per peer address as well as
+  overall. A hub sink that panics is ended with `ErrSinkPanicked` instead of leaving the stream
+  locked.
+- **core**: an edge-triggered listener whose accept ran out of descriptors or memory retries
+  after a backoff rather than stranding its backlog until the next connection, and goes past
+  EPERM; the portable engine's listener backs off on temporary errors instead of stopping. The
+  epoll token generation skips the reserved values when it wraps. `LocalAddr`, `RemoteAddr` and
+  `SetDontFragment` no longer act on a descriptor reused after the connection let it go.
+- **socks**: a UDP association that declared a port takes datagrams from that port only, and
+  `AllowResolved` applies to a server with its own `Dial` too, which then gets the resolved IP.
+- **listener**: fixed-port UDP sockets no longer set `SO_REUSEADDR`, which on Linux let another
+  user's socket take the port's datagrams. **prefork**: a child marks the broker descriptor
+  close-on-exec.
+- **webdav**: locks are capped per principal (`Handler.MaxLocksPerPrincipal`,
+  `DefaultMaxLocksPerPrincipal`, 1000, when `Principal` is set); directory listings stop at
+  `Handler.MaxListing` (`DefaultMaxListing`, 10000) entries. Files are served with
+  `X-Content-Type-Options: nosniff`, and active content (HTML, SVG, XML, JavaScript) with
+  `Content-Security-Policy: sandbox`, so an uploaded page runs no script on the server's origin;
+  `Handler.InlineActiveContent` turns that off. On Windows, 8.3 short names are refused, and
+  reserved names match case-insensitively.
+- **bittorrent**: a web seed no longer overwrites a piece already verified; DHT transaction IDs
+  are random; `Config.URLFilter` (and `tracker.UDPClientConfig.Filter`) vets the addresses
+  tracker and web seed URLs dial.
+- **webrtc**: data channels are capped (`sctp.Config.MaxChannels`, `DefaultMaxChannels`, 1024;
+  `Configuration.MaxDataChannels`), and a RE-CONFIG refusing many fits its packet; a TURN relay
+  opens at most `turnserver.Config.MaxRelayPeers` (`DefaultMaxRelayPeers`, 1024) peer
+  connections per allocation; a PeerConnection whose callbacks fall behind drops RTP, and is
+  closed past 8192 waiting callbacks or 16 MiB of queued messages; an ICE check naming another
+  remote ufrag selects nothing.
+
 ### Security: fixes for defects a remote peer could trigger
 
 - **http3**: a QPACK encoder-stream integer too long for 64 bits was taken as a complete capacity

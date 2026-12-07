@@ -2,6 +2,7 @@ package hub
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -20,6 +21,11 @@ var (
 	// ErrUnpublished is what a subscription's OnClose hears when the
 	// publisher leaves and the subscription does not wait for another.
 	ErrUnpublished = errors.New("hub: stream unpublished")
+	// ErrSinkPanicked is what a subscription's OnClose hears, wrapped with
+	// the panic's value, when one of its sink's calls panicked: the hub
+	// recovers the panic and ends that subscription, so the stream and
+	// its other subscribers go on.
+	ErrSinkPanicked = errors.New("hub: sink panicked")
 )
 
 // DefaultGOPCacheBytes is the GOP cache bound of a Config that leaves
@@ -77,7 +83,9 @@ type SubscribeInfo struct {
 // when the connection's write queue is over a limit, which NewDropper
 // does. A sink must not call into the hub from these calls, with one
 // exception: Subscription.Close, which marks the subscription closed and
-// leaves unlinking it to whoever holds the stream.
+// leaves unlinking it to whoever holds the stream. A sink whose OnTracks or
+// OnPacket panics is ended with OnClose of an error wrapping
+// ErrSinkPanicked; a panic in OnClose is dropped.
 type Sink interface {
 	// OnTracks gives the stream's tracks: first when the subscription
 	// starts, again whenever the publisher changes them (SetTracks) or a
@@ -434,7 +442,7 @@ func (st *stream) goLive(tracks []*av.Track) {
 		s.stopTimer()
 		s.started = true
 		s.waitKey = st.hasVideo
-		s.sink.OnTracks(tracks)
+		s.onTracks(tracks)
 	}
 }
 
@@ -484,11 +492,14 @@ func (h *Hub) Subscribe(path string, sink Sink, opts SubscribeOptions) (*Subscri
 		return s, nil
 	}
 	s.started = true
-	sink.OnTracks(st.tracks)
+	s.onTracks(st.tracks)
 	s.waitKey = st.hasVideo
 	if !opts.NoGOPCache && (st.gopValid || !st.hasVideo) {
 		for _, pkt := range st.gop[st.gopHead:] {
-			sink.OnPacket(pkt)
+			if s.closed.Load() {
+				break
+			}
+			s.onPacket(pkt)
 		}
 		s.waitKey = false
 	}
@@ -576,7 +587,7 @@ func (h *Hub) Close() {
 		for _, s := range st.subs {
 			if s.closed.CompareAndSwap(false, true) {
 				s.stopTimer()
-				s.sink.OnClose(ErrClosed)
+				s.onClose(ErrClosed)
 			}
 		}
 		clear(st.subs)
@@ -627,7 +638,7 @@ func (p *Publisher) WritePacket(pkt *av.Packet) {
 			}
 			s.waitKey = false
 		}
-		s.sink.OnPacket(pkt)
+		s.onPacket(pkt)
 	}
 	st.unlock()
 }
@@ -664,7 +675,7 @@ func (p *Publisher) SetTracks(tracks []*av.Track) {
 			continue
 		}
 		s.waitKey = st.hasVideo
-		s.sink.OnTracks(tracks)
+		s.onTracks(tracks)
 	}
 	st.unlock()
 }
@@ -704,7 +715,7 @@ func (p *Publisher) Close() {
 		}
 		s.closed.Store(true)
 		st.sweep.Store(true)
-		s.sink.OnClose(ErrUnpublished)
+		s.onClose(ErrUnpublished)
 	}
 	st.unlock()
 	if cb := st.hub.cfg.OnUnpublish; cb != nil {
@@ -726,6 +737,40 @@ type Subscription struct {
 	started  bool
 	timer    *time.Timer
 	timerGen uint64
+}
+
+// onTracks, onPacket and onClose call the sink under st.mu, recovering a
+// panic of it so that the mutex is released and the stream goes on: a
+// panic in OnTracks or OnPacket ends the subscription (recoverSink), one
+// in OnClose is dropped.
+func (s *Subscription) onTracks(tracks []*av.Track) {
+	defer s.recoverSink()
+	s.sink.OnTracks(tracks)
+}
+
+func (s *Subscription) onPacket(pkt *av.Packet) {
+	defer s.recoverSink()
+	s.sink.OnPacket(pkt)
+}
+
+func (s *Subscription) onClose(err error) {
+	defer func() { _ = recover() }()
+	s.sink.OnClose(err)
+}
+
+// recoverSink, deferred under st.mu, ends the subscription whose sink
+// panicked, with OnClose of an error wrapping ErrSinkPanicked; whoever
+// holds st.mu unlinks it.
+func (s *Subscription) recoverSink() {
+	r := recover()
+	if r == nil {
+		return
+	}
+	if s.closed.CompareAndSwap(false, true) {
+		s.stopTimer()
+		s.st.sweep.Store(true)
+		s.onClose(fmt.Errorf("%w: %v", ErrSinkPanicked, r))
+	}
 }
 
 func (s *Subscription) armTimer() {
@@ -757,9 +802,9 @@ func (s *Subscription) expire(gen uint64) {
 	s.timer = nil
 	st.sweep.Store(true)
 	if s.started {
-		s.sink.OnClose(ErrUnpublished)
+		s.onClose(ErrUnpublished)
 	} else {
-		s.sink.OnClose(ErrNotFound)
+		s.onClose(ErrNotFound)
 	}
 	st.unlock()
 }

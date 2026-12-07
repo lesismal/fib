@@ -57,6 +57,7 @@ const (
 	DefaultRemoteMaxMessage  = 64 << 10
 	DefaultReceiveWindow     = 1 << 20
 	DefaultStreams           = 65535
+	DefaultMaxChannels       = 1024
 	DefaultRTOInitial        = time.Second
 	DefaultRTOMin            = 200 * time.Millisecond
 	DefaultRTOMax            = 60 * time.Second
@@ -103,6 +104,15 @@ type Config struct {
 
 	// Streams is the number of streams offered each way, 65535 when zero.
 	Streams uint16
+
+	// MaxChannels caps the data channels open at once, those of both
+	// sides together, so that a peer cannot have the association keep one
+	// for each of its streams: an OPEN from the peer past it is refused,
+	// its stream reset at once as RFC 8832 section 6 has a channel that
+	// cannot be opened refused, and OpenChannel fails with
+	// ErrTooManyChannels. DefaultMaxChannels when zero; a negative value
+	// means no limit beyond Streams.
+	MaxChannels int
 
 	// RTOInitial, RTOMin and RTOMax bound the retransmission timeout
 	// (RFC 9260 section 6.3). The minimum defaults below RFC 9260's 1s,
@@ -263,6 +273,9 @@ func NewAssociation(cfg Config) *Association {
 	}
 	if cfg.Streams == 0 {
 		cfg.Streams = DefaultStreams
+	}
+	if cfg.MaxChannels == 0 {
+		cfg.MaxChannels = DefaultMaxChannels
 	}
 	if cfg.RTOInitial <= 0 {
 		cfg.RTOInitial = DefaultRTOInitial

@@ -63,6 +63,8 @@ func TestIsReserved(t *testing.T) {
 		"/.fib-webdav-/b":       true,
 		"/a.fib-webdav-x":       false,
 		"/fib-webdav-x/.hidden": false,
+		"/.FIB-WEBDAV-x":        true,
+		"/a/.Fib-WebDav-x/b":    true,
 	} {
 		if got := isReserved(name); got != want {
 			t.Errorf("isReserved(%q) = %v, want %v", name, got, want)

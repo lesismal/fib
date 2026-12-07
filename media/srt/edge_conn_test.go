@@ -2,6 +2,7 @@ package srt
 
 import (
 	"math"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -16,7 +17,7 @@ func TestKEKCacheBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.kek(km, "0123456789abc", time.Now()); err != nil {
+	if _, err := d.kek(km, "0123456789abc", netip.Addr{}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.cache) != 1 {
@@ -25,7 +26,7 @@ func TestKEKCacheBound(t *testing.T) {
 	// A KEK PBKDF2 refuses, of a key length of zero, fails the derivation
 	// and the KM message.
 	bad := &keyMaterial{}
-	if _, err := d.kek(bad, "0123456789abc", time.Now()); err == nil {
+	if _, err := d.kek(bad, "0123456789abc", netip.Addr{}, time.Now()); err == nil {
 		t.Fatal("a KEK of no length derived")
 	}
 	if _, err := bad.marshal("0123456789abc"); err == nil {

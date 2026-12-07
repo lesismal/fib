@@ -47,7 +47,17 @@ type UDPClientConfig struct {
 	// LookupNetIP resolves the host names of tracker URLs;
 	// net.DefaultResolver's when nil.
 	LookupNetIP func(ctx context.Context, network, host string) ([]netip.Addr, error)
+	// Filter, when set, is asked about each address a tracker URL names or
+	// resolves to, in the order the client would take them, before anything
+	// is sent there: true lets the client use it. A URL none of whose
+	// addresses it grants fails with ErrFiltered. Nil grants every address.
+	// It must not block.
+	Filter func(addr netip.AddrPort) bool
 }
+
+// ErrFiltered is the failure of a request to a tracker none of whose
+// addresses UDPClientConfig.Filter grants.
+var ErrFiltered = errors.New("tracker: every address of the tracker refused by Filter")
 
 // UDPClient announces to and scrapes UDP trackers (BEP 15), with the URL
 // data of BEP 41. It does no I/O of its own: it sends through
@@ -226,16 +236,35 @@ func (c *UDPClient) resolve(ctx context.Context, tracker string) (netip.AddrPort
 		return netip.AddrPort{}, "", err
 	}
 	var v6 netip.Addr
+	filtered := false
 	for _, a := range addrs {
 		a = a.Unmap()
+		if (a.Is4() && network == "ip6") || (!a.Is4() && network == "ip4") {
+			continue
+		}
+		if a.IsUnspecified() && c.cfg.Filter != nil {
+			// What a datagram to it reaches, which Filter is to judge.
+			if a.Is4() {
+				a = netip.AddrFrom4([4]byte{127, 0, 0, 1})
+			} else {
+				a = netip.IPv6Loopback()
+			}
+		}
+		if c.cfg.Filter != nil && !c.cfg.Filter(netip.AddrPortFrom(a, uint16(port))) {
+			filtered = true
+			continue
+		}
 		switch {
-		case a.Is4() && network != "ip6":
+		case a.Is4():
 			return netip.AddrPortFrom(a, uint16(port)), urlData, nil
-		case !a.Is4() && network != "ip4" && !v6.IsValid():
+		case !v6.IsValid():
 			v6 = a
 		}
 	}
 	if !v6.IsValid() {
+		if filtered {
+			return netip.AddrPort{}, "", ErrFiltered
+		}
 		return netip.AddrPort{}, "", errors.New("tracker: no address of the network for " + host)
 	}
 	return netip.AddrPortFrom(v6, uint16(port)), urlData, nil

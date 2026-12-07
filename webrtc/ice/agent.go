@@ -91,6 +91,19 @@ type Config struct {
 	// It sends no consent checks either, so it never reports
 	// StateDisconnected or StateFailed: its caller times out a peer that
 	// went quiet.
+	//
+	// Having no checks of its own, a lite agent takes the address a check
+	// came from on trust: a check must carry this agent's ufrag and the
+	// signaled peer's, and the integrity of this agent's password, but a
+	// party that knows them, the peer itself or one that read the
+	// signaling, can send one with USE-CANDIDATE from a forged source
+	// address, and the agent then sends its data to that address, a
+	// victim's, until another nomination comes. A full agent would first
+	// check the address and find no answer there. This is inherent to ICE
+	// lite (RFC 8445 section 2.5); a server that must not be turned on
+	// others this way keeps its signaling private and bounds what it sends
+	// to a peer that does not answer, as DTLS and SCTP do, or runs as a
+	// full agent.
 	Lite bool
 	// Ufrag and Pwd are the local credentials; random ones are made if
 	// empty.

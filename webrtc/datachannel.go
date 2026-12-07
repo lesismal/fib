@@ -130,11 +130,11 @@ func (d *DataChannel) wire(ch *sctp.DataChannel) {
 	ch.OnOpen = d.fireOpen
 	ch.OnMessage = func(data []byte, text bool) {
 		m := DataChannelMessage{Data: append([]byte(nil), data...), IsString: text}
-		d.pc.queue(func() {
+		d.pc.queueSized(func() {
 			if fn := d.onMessage.Load(); fn != nil && *fn != nil {
 				(*fn)(m)
 			}
-		})
+		}, len(data))
 	}
 	ch.OnClose = d.closedLocked
 	ch.SetBufferedAmountLowThreshold(d.low)

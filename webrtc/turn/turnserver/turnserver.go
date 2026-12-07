@@ -61,6 +61,8 @@ const (
 	// Config's stream bounds.
 	DefaultMaxStreamMessage  = 8 << 10
 	DefaultStreamIdleTimeout = 30 * time.Second
+	// DefaultMaxRelayPeers is Config.MaxRelayPeers's default.
+	DefaultMaxRelayPeers = 1024
 )
 
 // maxPeerBacklog is how many datagrams wait for a peer's connection to
@@ -106,6 +108,18 @@ type Config struct {
 	// its allocation ended, DefaultStreamIdleTimeout if zero. It is checked
 	// every SweepInterval.
 	StreamIdleTimeout time.Duration
+
+	// MaxRelayPeers caps the peers, by address and port, that one relayed
+	// address opens connections to for its client, DefaultMaxRelayPeers
+	// if zero; a negative value means no cap. A permission is for an IP
+	// address and lets the client reach every port of it, each a
+	// connection of the engine's, so the allocation quotas alone do not
+	// bound them. What the client sends to a peer past the cap is dropped,
+	// and counted in Unsent, until one of the relay's peers is closed for
+	// being idle (fib.Config.UDPIdleTimeout). Peers that reach the relayed
+	// address first are bounded by the engine's fib.Config.MaxUDPPeers
+	// instead.
+	MaxRelayPeers int
 }
 
 // Server is a TURN server running on a fib engine. It is the fib.Handler of
@@ -131,7 +145,8 @@ type Server struct {
 	portsMu sync.Mutex
 	ports   map[uint16]struct{}
 	// unsent counts the datagrams dropped for want of a connection to send
-	// them on: its open failed, or the setup queue was full.
+	// them on: its open failed, the setup queue was full, or the relay had
+	// Config.MaxRelayPeers open already.
 	unsent atomic.Uint64
 
 	done      chan struct{}
@@ -170,6 +185,9 @@ func New(config Config) (*Server, error) {
 	}
 	if config.StreamIdleTimeout <= 0 {
 		config.StreamIdleTimeout = DefaultStreamIdleTimeout
+	}
+	if config.MaxRelayPeers == 0 {
+		config.MaxRelayPeers = DefaultMaxRelayPeers
 	}
 	s := &Server{
 		cfg:   config,
@@ -420,12 +438,15 @@ type relay struct {
 	// a port just bound may come before then, and is dropped.
 	ready atomic.Bool
 
-	// mu guards peers, the connections to peers by address, and backlog,
-	// the datagrams for peers whose connections are being opened. It is
-	// the allocation's alone, and never held while waiting.
+	// mu guards peers, the connections to peers by address, backlog, the
+	// datagrams for peers whose connections are being opened, and opened,
+	// the peers of peers the relay opened for its client, which
+	// Config.MaxRelayPeers caps with backlog. It is the allocation's
+	// alone, and never held while waiting.
 	mu      sync.Mutex
 	peers   map[netip.AddrPort]*fib.Connection
 	backlog map[netip.AddrPort][][]byte
+	opened  map[netip.AddrPort]struct{}
 }
 
 // allocateRelay opens a relayed address for the core, on a setup
@@ -541,12 +562,18 @@ func (s *Server) releasePort(port uint16) {
 func (r *relay) Addr() netip.AddrPort { return r.addr }
 
 // SendTo sends b to peer on the peer's connection, or, when the peer has
-// none yet, queues it and has a setup goroutine open one.
+// none yet, queues it and has a setup goroutine open one, unless the relay
+// has Config.MaxRelayPeers open or opening already.
 func (r *relay) SendTo(peer netip.AddrPort, b []byte) {
 	r.mu.Lock()
 	c := r.peers[peer]
 	if c == nil {
 		q, opening := r.backlog[peer]
+		if !opening && r.full() {
+			r.s.unsent.Add(1)
+			r.mu.Unlock()
+			return
+		}
 		if len(q) < maxPeerBacklog {
 			r.backlog[peer] = append(q, append([]byte(nil), b...))
 		} else {
@@ -565,6 +592,13 @@ func (r *relay) SendTo(peer netip.AddrPort, b []byte) {
 	_ = c.Send(b)
 }
 
+// full reports whether the relay has Config.MaxRelayPeers connections to
+// peers open or opening for its client. Callers hold r.mu.
+func (r *relay) full() bool {
+	most := r.s.cfg.MaxRelayPeers
+	return most > 0 && len(r.opened)+len(r.backlog) >= most
+}
+
 // open opens the connection to peer on the relay's binding, on a setup
 // goroutine, and sends what waited for it.
 func (r *relay) open(peer netip.AddrPort) {
@@ -576,8 +610,16 @@ func (r *relay) open(peer netip.AddrPort) {
 	r.mu.Lock()
 	q := r.backlog[peer]
 	delete(r.backlog, peer)
-	if err == nil && r.peers[peer] == nil {
-		r.peers[peer] = c
+	if err == nil {
+		if r.peers[peer] == nil {
+			r.peers[peer] = c
+		}
+		if r.peers[peer] == c {
+			if r.opened == nil {
+				r.opened = make(map[netip.AddrPort]struct{})
+			}
+			r.opened[peer] = struct{}{}
+		}
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -623,6 +665,7 @@ func (r *relay) OnClose(c *fib.Connection, _ error) {
 	r.mu.Lock()
 	if r.peers[remote(c)] == c {
 		delete(r.peers, remote(c))
+		delete(r.opened, remote(c))
 	}
 	r.mu.Unlock()
 }

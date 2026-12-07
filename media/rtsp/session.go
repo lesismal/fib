@@ -162,10 +162,18 @@ func (s *session) channelTaken(ch int) bool {
 	return false
 }
 
+// maxSessionStreams bounds the streams one session sets up, and so the UDP
+// senders (two a stream) one connection holds: no real stream comes near
+// it, while an ANNOUNCE of a large SDP could otherwise list thousands.
+const maxSessionStreams = 64
+
 // setupPlay sets up track of the described stream for playing.
 func (s *session) setupPlay(req *Request, transports []Transport, track int) *Response {
 	if s.mode != modePlayReady && s.mode != modePaused {
 		return &Response{StatusCode: StatusMethodNotValidInState}
+	}
+	if len(s.streams) >= maxSessionStreams {
+		return &Response{StatusCode: StatusNotEnoughBandwidth}
 	}
 	for _, st := range s.streams {
 		if st.index == track {
@@ -202,6 +210,9 @@ func (s *session) setupPlay(req *Request, transports []Transport, track int) *Re
 func (s *session) setupRecord(req *Request, transports []Transport) *Response {
 	if s.mode != modeAnnounced {
 		return &Response{StatusCode: StatusMethodNotValidInState}
+	}
+	if len(s.streams) >= maxSessionStreams {
+		return &Response{StatusCode: StatusNotEnoughBandwidth}
 	}
 	idx := -1
 	used := func(i int) bool {

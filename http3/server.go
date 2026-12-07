@@ -1987,12 +1987,17 @@ func (rs *requestStream) onFields(fields []qpack.HeaderField, err error) error {
 	// What the server reads of the header it finds among the fields, which
 	// are few and at hand, rather than looking each up in the map.
 	var cl, expect string
-	hasCL, expects, protocol := false, 0, false
+	hasCL, clConflict, expects, protocol := false, false, 0, false
 	for i := range fields {
 		switch f := &fields[i]; f.Name {
 		case "content-length":
 			if !hasCL {
 				cl, hasCL = f.Value, true
+			} else if f.Value != cl {
+				// More than one content-length is malformed unless they all
+				// agree (RFC 9114 section 4.1.2, RFC 9110 section 8.6), as
+				// HTTP/1 and HTTP/2 take them here.
+				clConflict = true
 			}
 		case "expect":
 			if expects++; expects == 1 {
@@ -2001,6 +2006,10 @@ func (rs *requestStream) onFields(fields []qpack.HeaderField, err error) error {
 		case ":protocol":
 			protocol = true
 		}
+	}
+	if clConflict {
+		rs.abort(ErrCodeMessageError)
+		return nil
 	}
 	if protocol || req.Method == stdhttp.MethodConnect {
 		// A CONNECT, extended or to a host and port: its handler runs now,

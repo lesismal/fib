@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"net/textproto"
 	"strings"
 )
@@ -257,6 +258,46 @@ func h2AppendPushPromise(dst []byte, streamID, promisedID uint32, block []byte, 
 		dst = append(dst, chunk...)
 	}
 	return dst
+}
+
+// h2PeerWindowSetting gathers the INITIAL_WINDOW_SIZE values of one SETTINGS
+// frame, so that the streams' send windows are walked once per frame rather
+// than once per value: a frame of many values would otherwise cost a walk of
+// every stream for each. Applied in order, the values leave the windows
+// moved by the last one, and overflow one if the largest does (RFC 9113
+// section 6.9.2), which is what apply checks.
+type h2PeerWindowSetting struct {
+	last, max int64
+	set       bool
+}
+
+// note records a value, refusing one past the largest window.
+func (w *h2PeerWindowSetting) note(value uint32) error {
+	if value > h2MaxWindow {
+		return h2ConnErr(H2FlowControlError, "INITIAL_WINDOW_SIZE %d", value)
+	}
+	if !w.set || int64(value) > w.max {
+		w.max = int64(value)
+	}
+	w.last, w.set = int64(value), true
+	return nil
+}
+
+// apply moves each send window windows yields by what the values noted
+// change *peerWindow by, and sets *peerWindow to the last of them.
+func (w *h2PeerWindowSetting) apply(peerWindow *int64, windows iter.Seq[*int64]) error {
+	if !w.set {
+		return nil
+	}
+	delta, maxDelta := w.last-*peerWindow, w.max-*peerWindow
+	*peerWindow = w.last
+	for window := range windows {
+		if *window+maxDelta > h2MaxWindow {
+			return h2ConnErr(H2FlowControlError, "stream window overflow")
+		}
+		*window += delta
+	}
+	return nil
 }
 
 // h2ParseSettings calls apply for each setting in a SETTINGS payload.

@@ -1352,6 +1352,12 @@ func (h *clientHS) encryptedExtensions(msg []byte) *hsError {
 			h.accepted = true
 		}
 	}
+	if h.accepted && (h.suiteID != h.session.suite || h.protocol != h.session.alpn) {
+		// Early data was sent under the session's suite and for its
+		// protocol, and a server that accepts it must keep both (RFC 8446
+		// section 4.2.10).
+		return fail(alertIllegalParameter, "server accepted early data with a cipher suite or ALPN protocol other than the session's")
+	}
 	if h.earlyActive && !h.accepted {
 		h.rejectEarly()
 	} else if h.accepted && h.quic == nil && h.decided != nil {

@@ -24,14 +24,15 @@ import (
 const tempPrefix = ".fib-webdav-"
 
 // isReserved reports whether a FileSystem name has a member that starts with
-// tempPrefix.
+// tempPrefix, in any case, as a case-insensitive file system, such as those
+// of Windows and macOS, finds the temporary files by.
 func isReserved(name string) bool {
 	for name != "" {
 		i := strings.IndexByte(name, '/')
 		if i < 0 {
-			return strings.HasPrefix(name, tempPrefix)
+			return isTempMember(name)
 		}
-		if strings.HasPrefix(name[:i], tempPrefix) {
+		if isTempMember(name[:i]) {
 			return true
 		}
 		name = name[i+1:]
@@ -40,8 +41,11 @@ func isReserved(name string) bool {
 }
 
 // isTempMember reports whether a collection member's name is reserved, so
-// that a listing leaves it out.
-func isTempMember(base string) bool { return strings.HasPrefix(base, tempPrefix) }
+// that a listing leaves it out: whether it starts with tempPrefix, in any
+// case.
+func isTempMember(base string) bool {
+	return len(base) >= len(tempPrefix) && strings.EqualFold(base[:len(tempPrefix)], tempPrefix)
+}
 
 // tempName is a fresh reserved name in the collection dir.
 func tempName(dir string) string {
