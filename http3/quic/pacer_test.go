@@ -159,23 +159,25 @@ func TestPacingSpreadsRound(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := make([]byte, 60<<10)
+	start := time.Now()
 	if err := s.Write(payload, true); err != nil {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
-	burst := int(max(float64(maxBurstPackets*maxDatagram), c.pacingRate()*2*minPacingDelay.Seconds()))
+	rate := c.pacingRate()
+	burst := int(max(float64(maxBurstPackets*maxDatagram), rate*2*minPacingDelay.Seconds()))
 	sendAt, timerAt := c.sendAt, c.timerAt
 	c.mu.Unlock()
-	n, size := pc.sent()
-	if size > burst+maxDatagram || n == 0 {
-		t.Fatalf("the first round sent %d bytes in %d datagrams, past a burst of %d", size, n, burst)
+	if n, _ := pc.sent(); n == 0 {
+		t.Fatal("nothing sent")
 	}
 	if sendAt.IsZero() || timerAt.IsZero() || timerAt.After(sendAt) {
 		t.Fatalf("paced round left sendAt %v, timer %v", sendAt, timerAt)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, size := pc.sent(); size >= len(payload) {
+		_, size := pc.sent()
+		if size >= len(payload) {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -185,6 +187,20 @@ func TestPacingSpreadsRound(t *testing.T) {
 	}
 	pc.mu.Lock()
 	spread := pc.times[len(pc.times)-1].Sub(pc.times[0])
+	// By the time each datagram was sent, what had gone was no more than a
+	// burst, and a datagram over the budget, past what the rate gave since
+	// the write began. A datagram is sent after pacing let it go, so a slow
+	// runner only makes this looser; it does not depend on catching the
+	// first round before the timer's next.
+	sent := 0
+	for i, d := range pc.datagrams {
+		sent += len(d)
+		allowed := burst + maxDatagram + int(rate*pc.times[i].Sub(start).Seconds())
+		if sent > allowed {
+			pc.mu.Unlock()
+			t.Fatalf("%d bytes sent %v after the write, past the %d pacing allows", sent, pc.times[i].Sub(start), allowed)
+		}
+	}
 	pc.mu.Unlock()
 	// At 625KB a second, the 40KB or more past a burst of 12KB (20KB on
 	// Windows) take 65ms or more.

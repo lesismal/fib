@@ -201,6 +201,11 @@ func TestReadBodyTimeoutH2(t *testing.T) {
 			config := DefaultConfig()
 			config.StreamRequestBody = true
 			config.StreamRequestBodyThreshold = 0
+			// The handler runs on the header, so the body is streaming to it
+			// when the timeout passes, however late the client's first DATA
+			// frame comes: a body still being collected has its stream reset
+			// instead (TestReadBodyTimeoutH2BeforeHandler).
+			config.StreamRequestBodyAtHeader = func(*stdhttp.Request) bool { return true }
 			tc.configure(&config)
 			url := "http://" + serve(t, NewHandlerWithConfig(config, HandlerFunc(fibUploadSink)))
 			h2config := uploadClientConfig()
