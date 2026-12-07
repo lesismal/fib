@@ -321,7 +321,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs these in conformance-macos, one job for all four.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -374,7 +375,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs these in conformance-macos, one job for all four.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -416,7 +418,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs these in conformance-macos, one job for all four.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -590,7 +593,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS runs these in conformance-macos, one job for all four.
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -629,6 +633,113 @@ jobs:
         with:
           name: http3-conformance-log-${{ matrix.os }}
           path: ${{ runner.temp }}/h3conformance.log
+          if-no-files-found: ignore
+
+  # The four conformance jobs above on macOS, in one job: GitHub's hosted
+  # macOS runners are few, and a run that asked for one per suite, beside the
+  # two test jobs, queued them past what the account runs at once and had
+  # some dropped unstarted ("not acquired by Runner"). The suites run one
+  # after another with the commands and checks of their own jobs, each
+  # whether or not one before it failed.
+  conformance-macos:
+    name: Conformance (macos-latest)
+    if: ${{ !(github.event_name == 'pull_request' || inputs.scope == 'quick' || startsWith(github.ref_name, 'ci-quick-')) }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache-dependency-path: |
+            go.mod
+            http3/interop/go.sum
+      - name: Install h2spec
+        run: go install github.com/summerwind/h2spec/cmd/h2spec@v2.2.1
+      - name: Versions
+        shell: bash
+        run: |
+          curl --version
+          "$(go env GOPATH)/bin/h2spec" --version || true
+      - name: Build the HTTP/3 interop peer
+        working-directory: http3/interop
+        run: |
+          go vet ./...
+          go build ./...
+      - name: HTTP/1.x conformance
+        id: http1
+        shell: bash
+        env:
+          FIB_REQUIRE_CURL: '1'
+        run: |
+          set +e
+          go test -race -count=1 -timeout 10m -v \
+            -run 'TestHTTP1Conformance|TestSendFile|TestSendableFileOf|TestResponseWriter|TestStreamRequestBody|TestChunkedDecoder|TestHoldReads|TestServerRead|TestServerIdle|TestServerTimeout|TestServerWithoutTimeouts|TestReadDeadline|TestWriteDeadline|TestZeroDeadline|TestConnectionAddresses|TestRetain|TestOnBody|TestOnCancel' \
+            . ./http/ 2>&1 | tee "$RUNNER_TEMP/conformance.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -a -E -B2 -A20 -- '--- FAIL|^panic:|^FAIL|fatal error:' "$RUNNER_TEMP/conformance.log" | head -c 60000)
+            summary=${summary//'%'/'%25'}
+            summary=${summary//$'\r'/'%0D'}
+            summary=${summary//$'\n'/'%0A'}
+            echo "::error title=HTTP/1.x conformance failed::$summary"
+          fi
+          exit "$status"
+      - name: Static files
+        if: ${{ !cancelled() }}
+        run: go test -race -count=1 -timeout 10m -v -run 'TestStaticFiles|TestFileCache' ./http/ ./http3/
+      - name: HTTP/2 conformance
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIB_REQUIRE_CURL: '1'
+          FIB_REQUIRE_H2SPEC: '1'
+        run: |
+          set +e
+          PATH="$(go env GOPATH)/bin:$PATH"
+          go test -race -count=1 -timeout 10m -v \
+            -run 'TestHTTP2Conformance|TestH2|TestClientHTTP2|TestClientDisableHTTP2|TestClientUnencryptedHTTP2|TestPushOnHTTP1|TestInterim|TestRequestTLS|TestConfigureTLS' \
+            ./http/ 2>&1 | tee "$RUNNER_TEMP/h2conformance.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -a -E -B2 -A20 -- '--- FAIL|^panic:|^FAIL|fatal error:' "$RUNNER_TEMP/h2conformance.log" | head -c 60000)
+            summary=${summary//'%'/'%25'}
+            summary=${summary//$'\r'/'%0D'}
+            summary=${summary//$'\n'/'%0A'}
+            echo "::error title=HTTP/2 conformance failed::$summary"
+          fi
+          exit "$status"
+      - name: HPACK tests
+        if: ${{ !cancelled() }}
+        run: go test -race -count=1 ./hpack/
+      - name: HTTP/3 conformance
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FIB_REQUIRE_H3_INTEROP: '1'
+        run: |
+          set +e
+          go test -race -count=1 -timeout 10m -v ./http3/... 2>&1 | tee "$RUNNER_TEMP/h3conformance.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            summary=$(grep -a -E -B2 -A20 -- '--- FAIL|^panic:|^FAIL|fatal error:' "$RUNNER_TEMP/h3conformance.log" | head -c 60000)
+            summary=${summary//'%'/'%25'}
+            summary=${summary//$'\r'/'%0D'}
+            summary=${summary//$'\n'/'%0A'}
+            echo "::error title=HTTP/3 conformance failed::$summary"
+          fi
+          exit "$status"
+      # An annotation is capped at a few kilobytes, which one failing test can
+      # fill, so the whole logs are kept for the failures behind them.
+      - name: Upload the test logs
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: conformance-logs-macos-latest
+          path: |
+            ${{ runner.temp }}/conformance.log
+            ${{ runner.temp }}/h2conformance.log
+            ${{ runner.temp }}/h3conformance.log
           if-no-files-found: ignore
 
   # The QUIC Interop Runner endpoint, run against itself: the same image is
@@ -1138,7 +1249,7 @@ jobs:
   badges:
     name: Badges
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-    needs: [build-clean, lint, test, coverage, http1-conformance, static-files, http2-conformance, h2spec-report, http3-conformance, http3-interop-image, http3-interop-runner, media-interop, webrtc-interop, kcp-interop, webdav-litmus, bittorrent-interop, fuzz, fuzz-bittorrent, taskpool-benchmark, vulncheck, cross-build, c, autobahn]
+    needs: [build-clean, lint, test, coverage, http1-conformance, static-files, http2-conformance, h2spec-report, http3-conformance, conformance-macos, http3-interop-image, http3-interop-runner, media-interop, webrtc-interop, kcp-interop, webdav-litmus, bittorrent-interop, fuzz, fuzz-bittorrent, taskpool-benchmark, vulncheck, cross-build, c, autobahn]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -586,7 +586,8 @@ TLS 1.3 或 1.2 的 AES-GCM、ChaCha20-Poly1305，TLS 1.2 或 1.1 的 AES-CBC）
   ChaCha20-Poly1305 的用例在带 `GODEBUG=cpu.aes=off` 的子进程里跑。
 
 对端只有标准库和 curl 可执行文件，Go module 不增加任何依赖。CI 中单独的
-**HTTP/1.x conformance** job 在 Linux、macOS、Windows 上运行这些测试，并设置
+**HTTP/1.x conformance** job 在 Linux、Windows 上运行这些测试（macOS 上与其他一致性测试一起在
+**Conformance (macos-latest)** job 中运行），并设置
 `FIB_REQUIRE_CURL=1`：缺少 curl 时直接失败而不是跳过 curl 用例。本地运行：
 
 ```sh

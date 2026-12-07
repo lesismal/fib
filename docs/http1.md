@@ -853,7 +853,8 @@ are not fib:
 
 The peers are the standard library and the curl binary, so the Go module takes
 no new dependency. CI runs the suite as its own job, **HTTP/1.x conformance**,
-on Linux, macOS and Windows with `FIB_REQUIRE_CURL=1`, which makes a missing
+on Linux and Windows, and on macOS in **Conformance (macos-latest)** with the other
+conformance suites, with `FIB_REQUIRE_CURL=1`, which makes a missing
 curl fail the job instead of skipping those cases. To run it locally:
 
 ```sh

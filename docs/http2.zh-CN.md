@@ -221,7 +221,7 @@ header block 之间能保留多少。
 ## 一致性测试
 
 测试集在 `http/http2_conformance_test.go`，测试名统一以 `TestHTTP2Conformance`
-开头，CI 的 `HTTP/2 conformance` job 在 Linux、macOS、Windows 上运行。对端全部使用
+开头，CI 的 `HTTP/2 conformance` job 在 Linux、Windows 上运行，macOS 上在 `Conformance (macos-latest)` job 中运行。对端全部使用
 标准库或 CI 上安装的工具，fib 本身不因此增加任何第三方依赖：
 
 | 对端 | 验证内容 |

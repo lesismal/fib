@@ -309,8 +309,8 @@ The complete list, including the HTTP/1, HTTP/3, engine and test-infrastructure 
 ## Conformance testing
 
 `http/http2_conformance_test.go` holds the suite, every test named
-`TestHTTP2Conformance…`, and CI runs it on Linux, macOS and Windows in the
-`HTTP/2 conformance` job. The peers are the standard library and tools the
+`TestHTTP2Conformance…`, and CI runs it on Linux and Windows in the
+`HTTP/2 conformance` job, and on macOS in `Conformance (macos-latest)`. The peers are the standard library and tools the
 runners already have or install as tools, so the module itself gains no
 dependency:
 
