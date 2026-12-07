@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/lesismal/fib/internal/preforkenv"
 )
 
 // Placement says which CPUs each child may run on. Whatever it says, a child
@@ -49,12 +51,12 @@ func (p Placement) String() string {
 }
 
 // nodeEnv carries, to a child placed on a node, the node's number; see Node.
-const nodeEnv = "FIB_PREFORK_NODE"
+const nodeEnv = preforkenv.Node
 
 // Node reports, in a child that Config.Placement placed on a NUMA node, the
 // node's number, and -1 in any other process.
 func Node() int {
-	n, err := strconv.Atoi(os.Getenv(nodeEnv))
+	n, err := strconv.Atoi(preforkenv.Get(nodeEnv))
 	if err != nil || n < 0 || !IsChild() {
 		return -1
 	}

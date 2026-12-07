@@ -13,11 +13,11 @@
 package poolsize
 
 import (
-	"os"
 	"runtime"
 	"strconv"
 	"sync"
 
+	"github.com/lesismal/fib/internal/preforkenv"
 	"github.com/lesismal/fib/internal/sys"
 )
 
@@ -41,7 +41,7 @@ type Machine struct {
 
 // preforkChildrenEnv is the variable fib's prefork sets in each child to the
 // number of children; see package prefork.
-const preforkChildrenEnv = "FIB_PREFORK_CHILDREN"
+const preforkChildrenEnv = preforkenv.Children
 
 // Detect reports the machine this process runs on. It is read once.
 func Detect() Machine { return detect() }
@@ -57,7 +57,7 @@ var detect = sync.OnceValue(func() Machine {
 		// A 32-bit process cannot address much more than this.
 		m.Memory = 2 << 30
 	}
-	if n, err := strconv.Atoi(os.Getenv(preforkChildrenEnv)); err == nil && n > 1 {
+	if n, err := strconv.Atoi(preforkenv.Get(preforkChildrenEnv)); err == nil && n > 1 {
 		m.Processes = n
 	}
 	return m

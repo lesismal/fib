@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
 	"strconv"
 	"syscall"
 
 	"github.com/lesismal/fib/internal/listener"
 	"github.com/lesismal/fib/internal/netaddr"
+	"github.com/lesismal/fib/internal/preforkenv"
 	"github.com/lesismal/fib/internal/reuseportbpf"
 	"github.com/lesismal/fib/log"
 )
@@ -249,12 +249,12 @@ func preforkBalancing() bool {
 // selector broker and its place among the prefork children, when it is one
 // and was handed a pair; see Config.BalanceReusePort and package prefork.
 func preforkBalance() (conn, child, children int, ok bool) {
-	conn, err := strconv.Atoi(os.Getenv(reuseportbpf.BrokerEnv))
+	conn, err := strconv.Atoi(preforkenv.Get(reuseportbpf.BrokerEnv))
 	if err != nil || conn < 0 {
 		return -1, 0, 0, false
 	}
-	child, _ = strconv.Atoi(os.Getenv(preforkChildEnv))
-	children, _ = strconv.Atoi(os.Getenv(preforkChildrenEnv))
+	child, _ = strconv.Atoi(preforkenv.Get(preforkChildEnv))
+	children, _ = strconv.Atoi(preforkenv.Get(preforkChildrenEnv))
 	if child < 1 || children < 2 {
 		return -1, 0, 0, false
 	}

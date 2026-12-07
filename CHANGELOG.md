@@ -62,7 +62,9 @@
   `AllowResolved` applies to a server with its own `Dial` too, which then gets the resolved IP.
 - **listener**: fixed-port UDP sockets no longer set `SO_REUSEADDR`, which on Linux let another
   user's socket take the port's datagrams. **prefork**: a child marks the broker descriptor
-  close-on-exec.
+  close-on-exec, and takes the `FIB_PREFORK_*` variables out of its environment as fib loads, so
+  that a program it starts does not take itself for a prefork child; `prefork.Child`,
+  `Children` and `Node` read what the child was started with.
 - **webdav**: locks are capped per principal (`Handler.MaxLocksPerPrincipal`,
   `DefaultMaxLocksPerPrincipal`, 1000, when `Principal` is set); directory listings stop at
   `Handler.MaxListing` (`DefaultMaxListing`, 10000) entries. Files are served with

@@ -3,10 +3,10 @@
 package prefork
 
 import (
-	"os"
 	"strconv"
 	"syscall"
 
+	"github.com/lesismal/fib/internal/preforkenv"
 	"github.com/lesismal/fib/internal/reuseportbpf"
 )
 
@@ -20,10 +20,10 @@ import (
 // process that merely inherited the variables, with a file or another kind
 // of socket at that number, keeps it as it was.
 func takeBrokerFD() {
-	if os.Getenv(childEnv) == "" {
+	if preforkenv.Get(childEnv) == "" {
 		return
 	}
-	fd, err := strconv.Atoi(os.Getenv(reuseportbpf.BrokerEnv))
+	fd, err := strconv.Atoi(preforkenv.Get(reuseportbpf.BrokerEnv))
 	if err != nil || fd < 0 {
 		return
 	}

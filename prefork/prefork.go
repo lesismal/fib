@@ -43,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lesismal/fib/internal/preforkenv"
 	"github.com/lesismal/fib/internal/reuseportbpf"
 )
 
@@ -50,8 +51,8 @@ import (
 // engines read it too, to listen with SO_REUSEPORT. childrenEnv carries how
 // many children there are.
 const (
-	childEnv    = "FIB_PREFORK_CHILD"
-	childrenEnv = "FIB_PREFORK_CHILDREN"
+	childEnv    = preforkenv.Child
+	childrenEnv = preforkenv.Children
 )
 
 // balanceFD is the descriptor a child finds its end of the socket pair to
@@ -129,7 +130,7 @@ func IsChild() bool { return Child() > 0 }
 // Child reports which child this process is, numbered from 1, or 0 for a
 // process Run did not start.
 func Child() int {
-	n, err := strconv.Atoi(os.Getenv(childEnv))
+	n, err := strconv.Atoi(preforkenv.Get(childEnv))
 	if err != nil || n < 1 {
 		return 0
 	}
@@ -142,7 +143,7 @@ func Child() int {
 // a database's connection limit, for one, which each child's pool should
 // take its share of rather than the whole.
 func Children() int {
-	n, err := strconv.Atoi(os.Getenv(childrenEnv))
+	n, err := strconv.Atoi(preforkenv.Get(childrenEnv))
 	if err != nil || n < 1 || !IsChild() {
 		return 1
 	}

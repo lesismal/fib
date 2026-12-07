@@ -17,7 +17,11 @@
 // ErrUnsupported and the caller keeps the kernel's hash.
 package reuseportbpf
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/lesismal/fib/internal/preforkenv"
+)
 
 // ErrUnsupported is what the calls return where the selector cannot be
 // used: a platform without it, a kernel too old, or a process without
@@ -26,7 +30,7 @@ var ErrUnsupported = errors.New("fib: reuseport balancing is not supported here"
 
 // BrokerEnv names the variable a prefork child finds the descriptor of its
 // end of the socket pair to the master's Broker in.
-const BrokerEnv = "FIB_PREFORK_BALANCE_FD"
+const BrokerEnv = preforkenv.BrokerFD
 
 // Debug keeps EINVAL from bpf(2) from being taken for ErrUnsupported, so a
 // test can see a real bug in the maps or the program rather than a skip. It

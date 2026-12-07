@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lesismal/fib/bufferpool"
+	"github.com/lesismal/fib/internal/preforkenv"
 	"github.com/lesismal/fib/log"
 )
 
@@ -464,8 +465,8 @@ func sendFileCopy(c *Connection, f File, offset, count int64, send func([]byte) 
 // by reuseportbpf.BrokerEnv when Config.BalanceReusePort asks; see
 // balanceGroups.
 const (
-	preforkChildEnv    = "FIB_PREFORK_CHILD"
-	preforkChildrenEnv = "FIB_PREFORK_CHILDREN"
+	preforkChildEnv    = preforkenv.Child
+	preforkChildrenEnv = preforkenv.Children
 )
 
 // preforkChild reports whether this process is one of the children package
@@ -473,7 +474,7 @@ const (
 // listens with SO_REUSEPORT, as Config.ReusePort asks, so that the kernel
 // spreads the connections, and the datagrams, over the children rather than
 // refusing the address to all of them but the first.
-var preforkChild = os.Getenv(preforkChildEnv) != ""
+var preforkChild = preforkenv.Get(preforkChildEnv) != ""
 
 // Name reports the engine's name: Config.Name, or DefaultName when that was
 // empty.

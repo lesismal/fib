@@ -17,6 +17,7 @@ import (
 	"time"
 
 	fib "github.com/lesismal/fib"
+	"github.com/lesismal/fib/internal/preforkenv"
 	"github.com/lesismal/fib/internal/reuseportbpf"
 	"github.com/lesismal/fib/prefork"
 )
@@ -75,7 +76,7 @@ func runChild() int {
 			// The child also says where it found its socket to the master's
 			// reuseport broker.
 			config.BalanceReusePort = true
-			reply += " " + os.Getenv(reuseportbpf.BrokerEnv)
+			reply += " " + preforkenv.Get(reuseportbpf.BrokerEnv)
 		}
 		engine, err := fib.New(config, fib.Binding{Addr: os.Getenv(addrEnv), Handler: fib.HandlerFuncs{Data: func(c *fib.Connection, _ []byte) {
 			_ = c.Send([]byte(reply))
