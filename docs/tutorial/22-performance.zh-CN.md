@@ -29,8 +29,11 @@ fib 服务端默认就很快，但"默认"是一组只针对某一类负载的�
 
 `WorkerCount` 是上限而不是实际数量：自适应池只在有任务需要时才启动 worker，所以在负载涨到上限之前，
 调高上限不花任何代价。`DefaultPoolSizing` 计算
-`WorkerCount = max(GOMAXPROCS×1000, NumCPU×20)`，队列为
-`clamp(WorkerCount×10, 10000, 100000)`；`DefaultConfig` 装的就是这些值。`MinWorkerCount` 是自适应池
+`WorkerCount = max(GOMAXPROCS×1000, NumCPU×20)`；`ModeAdaptive` 下队列能容纳进程可持有的每个连接
+各一个 round（软 `RLIMIT_NOFILE`，限定在 10,000 到 4,194,304 之间），`WorkerCount×10` 更大时取后者；
+`DefaultConfig` 装的就是这些值。队列内存按最深的积压增长，任务发现自己的 shard 满了会放到别的 shard，
+所以只有整个队列都满时提交才会等待空位。`ModeElastic` 和 `ModeAdaptiveChan` 的队列一次分配好，仍为
+`clamp(WorkerCount×10, 10000, 100000)`。`MinWorkerCount` 是自适应池
 回收到的常驻下限；为零时闲置的池会回收所有 worker。
 
 ```go

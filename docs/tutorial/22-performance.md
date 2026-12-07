@@ -35,8 +35,12 @@ round would then run on the event loop.
 
 `WorkerCount` is a ceiling, not a population: adaptive pools start workers only when work needs
 them, so a high ceiling costs nothing until the load reaches it. `DefaultPoolSizing` computes
-`WorkerCount = max(GOMAXPROCS×1000, NumCPU×20)` and a queue of
-`clamp(WorkerCount×10, 10000, 100000)`; `DefaultConfig` installs those. `MinWorkerCount` is the
+`WorkerCount = max(GOMAXPROCS×1000, NumCPU×20)` and, under `ModeAdaptive`, a queue with room for a
+round of every connection the process can hold (its soft `RLIMIT_NOFILE`, between 10,000 and
+4,194,304), or `WorkerCount×10` where that is more; `DefaultConfig` installs those. The queue's
+memory follows its deepest backlog, and a task whose shard is full is queued on another, so a
+submission waits for room only once the whole queue is full. `ModeElastic` and `ModeAdaptiveChan`
+allocate their queue whole and keep `clamp(WorkerCount×10, 10000, 100000)`. `MinWorkerCount` is the
 resident floor an adaptive pool retires down to; zero lets an idle pool retire every worker.
 
 ```go

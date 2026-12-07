@@ -41,7 +41,26 @@ func TestSharesAddUp(t *testing.T) {
 
 func TestDetect(t *testing.T) {
 	m := Detect()
-	if m.CPUs < 1 || m.Processes < 1 || m.Memory < 0 {
+	if m.CPUs < 1 || m.Processes < 1 || m.Memory < 0 || m.FDs < 0 {
 		t.Fatalf("Detect() = %+v", m)
+	}
+}
+
+// ConnQueue gives a cell for every descriptor the process may hold, within
+// its bounds, and UnknownQueue where the limit cannot be read.
+func TestConnQueue(t *testing.T) {
+	for _, tc := range []struct{ fds, want int }{
+		{0, UnknownQueue},
+		{1024, MinQueue},
+		{65536, 65536},
+		{1 << 20, 1 << 20},
+		{1 << 40, MaxQueue},
+	} {
+		if got := (Machine{FDs: tc.fds}).ConnQueue(); got != tc.want {
+			t.Errorf("FDs %d: ConnQueue() = %d, want %d", tc.fds, got, tc.want)
+		}
+	}
+	if q := Detect().ConnQueue(); q < MinQueue || q > MaxQueue {
+		t.Errorf("ConnQueue() on this machine = %d, want within [%d, %d]", q, MinQueue, MaxQueue)
 	}
 }

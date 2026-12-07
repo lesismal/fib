@@ -83,7 +83,7 @@ marked *dynamic* and explained in [How the machine sizes the defaults](#how-the-
 | Field | Default | Description |
 | --- | --- | --- |
 | `WorkerCount` | *dynamic* | Ceiling on the pool's workers: `max(GOMAXPROCS×1000, NumCPU×20)`, held under what the engine pool's share of the memory pays for (see [Pool sizing](#pool-sizing)). The pool grows and shrinks with load, so the ceiling costs nothing until work reaches it. |
-| `MaxEvents` | *dynamic* | Tasks the pool may hold waiting for a worker: `clamp(WorkerCount×10, 10,000, 100,000)`. |
+| `MaxEvents` | *dynamic* | Tasks the pool may hold waiting for a worker. Under `ModeAdaptive`, a round of every connection the process can hold: `min(max(C, WorkerCount×10), 4,194,304)`, where C is the soft `RLIMIT_NOFILE` held between 10,000 and 4,194,304 (1,048,576 where it cannot be read). Under `ModeElastic` and `ModeAdaptiveChan`, whose queue is a channel allocated whole, `clamp(WorkerCount×10, 10,000, 100,000)`. |
 | `TaskPoolMode` | `ModeAdaptive` | How the pool grows and shrinks: `elastic` forks a worker per submission, `adaptive` keeps parked workers and grows on demand, `adaptive-chan` does the same through a channel, and `inline` runs each task on its submitter. Prefer `SetTaskPoolMode`, which also moves the sizing. |
 | `MinWorkerCount` | `0` | Resident floor an adaptive pool retires down to. Zero retires every idle worker and starts one again when work arrives; the other modes ignore it. |
 | `StreamWorkerCount` | `0` → *dynamic* | Ceiling of `<Name>-streams`, the pool HTTP/2 and HTTP/3 run their handlers on: twice `WorkerCount`, held under that pool's share of the memory but never below `WorkerCount`. Engines of one name share the pool, whose ceiling is the largest any of them asks for. |
@@ -169,16 +169,22 @@ so a cgroup's quota and a prefork child's share count; the memory is the machine
 limit, whichever is lower, and half of it is the budget the pools may plan for, divided among
 fib's prefork children. Each pool keeps at least a floor per CPU. A machine whose memory cannot be
 read keeps the CPU-based ceilings. Queues are not sized from memory: a queue takes memory only as
-deep as it has been.
+deep as it has been, 24 bytes a task. Every pool but `fib-notify` holds at most one task of a
+connection at a time (a connection's next round, handshake or flush, a client's dial or request),
+so its queue has room for a task of every connection the process can hold: C, the soft
+`RLIMIT_NOFILE` held between 10,000 and 4,194,304, or 1,048,576 where it cannot be read (Windows).
+A queue that long never makes a connection's task wait for room. A pool's queue is split among its
+shards, and a task that finds its shard full is queued on another; `Go` waits for room, and `TryGo`
+turns a task away, only once every shard is full.
 
 | Pool | What its work calls for | Memory share | Cost a worker | Floor a CPU | Queue |
 | --- | --- | --- | --- | --- | --- |
-| `<Name>-workers` (`WorkerCount`) | GOMAXPROCS×1000 | 30% | 64 KiB | 64 | `MaxEvents` |
-| `<Name>-streams` (`StreamWorkerCount`) | 2×`WorkerCount`, at least `WorkerCount` | 30% | 64 KiB | 64 | as `MaxEvents` |
-| `fib-tls-handshake` | 65,536 | 15% | 64 KiB | 64 | 10,000 |
-| `fib-client` | 4,096 | 10% | 32 KiB | 32 | 10,000 |
-| `fib-file` | 256 | 5% | 256 KiB | 4 | 10,000 |
-| `fib-flush` | 4,096 | 5% | 16 KiB | 16 | 10,000 |
+| `<Name>-workers` (`WorkerCount`) | GOMAXPROCS×1000 | 30% | 64 KiB | 64 | `MaxEvents`: C, or `WorkerCount`×10 where that is more |
+| `<Name>-streams` (`StreamWorkerCount`) | 2×`WorkerCount`, at least `WorkerCount` | 30% | 64 KiB | 64 | C, or its workers×10 where that is more |
+| `fib-tls-handshake` | 65,536 | 15% | 64 KiB | 64 | C |
+| `fib-client` | 4,096 | 10% | 32 KiB | 32 | C |
+| `fib-file` | 256 | 5% | 256 KiB | 4 | C |
+| `fib-flush` | 4,096 | 5% | 16 KiB | 16 | C |
 | `fib-notify` | 4,096 | 5% | 16 KiB | 16 | 131,072 |
 
 So a container of 8 CPUs and 512 MiB gets 1,228 engine workers instead of 8,000, and 1,228
@@ -189,7 +195,7 @@ each child 4,915 handshakes. The costs are estimates until a benchmark measures 
 `New` logs at debug level what it sized, and from what:
 
 ```text
-DEBUG fib: engine pool sizing engine=fib cpus=14 memory="68719476736 (64 GiB)" processes=1 poolBudget="34359738368 (32 GiB)" workers=14000 maxEvents=100000 streamWorkers=28000 fib-client=4096/10000 fib-tls-handshake=65536/10000 fib-file=256/10000 fib-flush=4096/10000 fib-notify=4096/131072 custom=""
+DEBUG fib: engine pool sizing engine=fib cpus=14 memory="68719476736 (64 GiB)" processes=1 poolBudget="34359738368 (32 GiB)" workers=14000 maxEvents=1048576 streamWorkers=28000 fib-client=4096/1048576 fib-tls-handshake=65536/1048576 fib-file=256/1048576 fib-flush=4096/1048576 fib-notify=4096/131072 custom=""
 ```
 
 `custom` names the sizes the config set; `keptBuilt`, when present, names side pools another

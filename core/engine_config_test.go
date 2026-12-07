@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lesismal/fib/bufferpool"
+	"github.com/lesismal/fib/internal/poolsize"
 	"github.com/lesismal/fib/taskpool"
 )
 
@@ -60,13 +61,31 @@ func TestBindRefusesAnUnusablePool(t *testing.T) {
 }
 
 // The queue that goes with a worker count stays within its bounds, however
-// few or many workers there are.
+// few or many workers there are: under the channel-backed modes, a number per
+// worker within minMaxEvents and maxMaxEvents; under ModeAdaptive, a cell for
+// every connection the process can hold, or a number per worker where that is
+// more, up to poolsize.MaxQueue.
 func TestPoolSizingClampsMaxEvents(t *testing.T) {
-	if got := poolSizing(1).MaxEvents; got != minMaxEvents {
-		t.Errorf("one worker: MaxEvents %d, want %d", got, minMaxEvents)
+	for _, mode := range []taskpool.Mode{taskpool.ModeElastic, taskpool.ModeAdaptiveChan} {
+		if got := poolSizing(mode, poolsize.Machine{FDs: 1 << 20}, 1).MaxEvents; got != minMaxEvents {
+			t.Errorf("%v, one worker: MaxEvents %d, want %d", mode, got, minMaxEvents)
+		}
+		if got := poolSizing(mode, poolsize.Machine{FDs: 1 << 20}, 1<<20).MaxEvents; got != maxMaxEvents {
+			t.Errorf("%v, a million workers: MaxEvents %d, want %d", mode, got, maxMaxEvents)
+		}
 	}
-	if got := poolSizing(1 << 20).MaxEvents; got != maxMaxEvents {
-		t.Errorf("a million workers: MaxEvents %d, want %d", got, maxMaxEvents)
+	for _, tc := range []struct{ fds, workers, want int }{
+		{1024, 1, poolsize.MinQueue},
+		{0, 1, poolsize.UnknownQueue},
+		{1 << 20, 1000, 1 << 20},
+		{100000, 20000, 200000},
+		{1 << 30, 1, poolsize.MaxQueue},
+		{1024, 1 << 30, poolsize.MaxQueue},
+	} {
+		got := poolSizing(taskpool.ModeAdaptive, poolsize.Machine{FDs: tc.fds}, tc.workers).MaxEvents
+		if got != tc.want {
+			t.Errorf("adaptive, %d descriptors, %d workers: MaxEvents %d, want %d", tc.fds, tc.workers, got, tc.want)
+		}
 	}
 	if got := udpIdleTimeout(-time.Second); got != 0 {
 		t.Errorf("a negative UDP idle timeout = %v, want it off", got)

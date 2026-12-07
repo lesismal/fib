@@ -79,7 +79,7 @@ if err := engine.Run(); err != nil {
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `WorkerCount` | *动态* | worker 数上限：`max(GOMAXPROCS×1000, NumCPU×20)`，再以 engine 池分到的内存为上限（见[协程池大小](#协程池大小)）。池随负载伸缩，上限在负载到达前不产生成本。 |
-| `MaxEvents` | *动态* | 池里等待 worker 的任务上限：`clamp(WorkerCount×10, 10,000, 100,000)`。 |
+| `MaxEvents` | *动态* | 池里等待 worker 的任务上限。`ModeAdaptive` 下能容纳进程可持有的每个连接各一个 round：`min(max(C, WorkerCount×10), 4,194,304)`，C 是软 `RLIMIT_NOFILE`，限定在 10,000 到 4,194,304 之间（读不到时为 1,048,576）。`ModeElastic` 和 `ModeAdaptiveChan` 的队列是一次分配好的 channel，仍为 `clamp(WorkerCount×10, 10,000, 100,000)`。 |
 | `TaskPoolMode` | `ModeAdaptive` | 池的伸缩方式：`elastic` 每次提交 fork 一个 worker；`adaptive` 保留 parked worker、按需增长；`adaptive-chan` 通过 channel 做同样的事；`inline` 在提交者 goroutine 上直接跑。优先用 `SetTaskPoolMode`，它会同时调整 sizing。 |
 | `MinWorkerCount` | `0` | adaptive 池缩容后保留的常驻 worker 数。0 表示空闲时全部退休，有任务再启动；其他模式忽略。 |
 | `StreamWorkerCount` | `0` → *动态* | `<Name>-streams`（HTTP/2、HTTP/3 handler 池）的 worker 上限：`WorkerCount` 的 2 倍，再以该池分到的内存为上限，但不低于 `WorkerCount`。同名 Engine 共享这个池，上限取它们要求的最大值。 |
@@ -157,16 +157,20 @@ W    = 向下取整到 16 KiB
 `min(NumCPU, GOMAXPROCS)`，所以 cgroup 的 CPU 配额和 prefork 子进程的份额都会计入；内存取物理
 内存与 cgroup 限制中较小的那个，其中一半作为各个池可以规划的预算，再由 fib 的 prefork 子进程均分。
 每个池每核至少保留一个下限。读不到内存的机器只按 CPU 定上限。队列不按内存定：队列内存按实际用到
-的深度增长。
+的深度增长，每个任务 24 字节。除 `fib-notify` 外，每个池里一个连接同一时刻最多只有一个任务（连接的
+下一个 round、握手或 flush，客户端的一次拨号或请求），所以队列能容纳进程可持有的每个连接各一个任务：
+C，即软 `RLIMIT_NOFILE`，限定在 10,000 到 4,194,304 之间，读不到时（Windows）为 1,048,576。这么长的
+队列不会让连接的任务等待空位。池的队列分在各个 shard 上，任务发现自己的 shard 满了就放到别的 shard；
+只有所有 shard 都满了，`Go` 才等待空位、`TryGo` 才拒绝任务。
 
 | 池 | 工作需要的数量 | 内存份额 | 每个 worker 成本 | 每核下限 | 队列 |
 | --- | --- | --- | --- | --- | --- |
-| `<Name>-workers`（`WorkerCount`） | GOMAXPROCS×1000 | 30% | 64 KiB | 64 | `MaxEvents` |
-| `<Name>-streams`（`StreamWorkerCount`） | 2×`WorkerCount`，不低于 `WorkerCount` | 30% | 64 KiB | 64 | 同 `MaxEvents` 规则 |
-| `fib-tls-handshake` | 65536 | 15% | 64 KiB | 64 | 10000 |
-| `fib-client` | 4096 | 10% | 32 KiB | 32 | 10000 |
-| `fib-file` | 256 | 5% | 256 KiB | 4 | 10000 |
-| `fib-flush` | 4096 | 5% | 16 KiB | 16 | 10000 |
+| `<Name>-workers`（`WorkerCount`） | GOMAXPROCS×1000 | 30% | 64 KiB | 64 | `MaxEvents`：C，`WorkerCount`×10 更大时取后者 |
+| `<Name>-streams`（`StreamWorkerCount`） | 2×`WorkerCount`，不低于 `WorkerCount` | 30% | 64 KiB | 64 | C，其 worker 数×10 更大时取后者 |
+| `fib-tls-handshake` | 65536 | 15% | 64 KiB | 64 | C |
+| `fib-client` | 4096 | 10% | 32 KiB | 32 | C |
+| `fib-file` | 256 | 5% | 256 KiB | 4 | C |
+| `fib-flush` | 4096 | 5% | 16 KiB | 16 | C |
 | `fib-notify` | 4096 | 5% | 16 KiB | 16 | 131072 |
 
 例如 8 核、512 MiB 的容器，engine worker 上限是 1228 而不是 8000，握手池也是 1228 而不是 65536；
@@ -177,7 +181,7 @@ W    = 向下取整到 16 KiB
 `New` 会以 debug 级别打印确定的大小和依据：
 
 ```text
-DEBUG fib: engine pool sizing engine=fib cpus=14 memory="68719476736 (64 GiB)" processes=1 poolBudget="34359738368 (32 GiB)" workers=14000 maxEvents=100000 streamWorkers=28000 fib-client=4096/10000 fib-tls-handshake=65536/10000 fib-file=256/10000 fib-flush=4096/10000 fib-notify=4096/131072 custom=""
+DEBUG fib: engine pool sizing engine=fib cpus=14 memory="68719476736 (64 GiB)" processes=1 poolBudget="34359738368 (32 GiB)" workers=14000 maxEvents=1048576 streamWorkers=28000 fib-client=4096/1048576 fib-tls-handshake=65536/1048576 fib-file=256/1048576 fib-flush=4096/1048576 fib-notify=4096/131072 custom=""
 ```
 
 `custom` 列出配置里设置过的大小；出现 `keptBuilt` 时，表示这些 sidepool 已被别的 Engine 或更早的

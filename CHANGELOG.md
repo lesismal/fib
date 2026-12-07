@@ -44,6 +44,26 @@ in QUIC takes a second Initial packet. To keep the old groups, set `CurvePrefere
   Gemini, per project or per user; `check` reports blocking calls, buffered bodies, kept callback
   bytes and unpaired `Retain`s in fib handlers.
 
+### Changed: ModeAdaptive queues hold a task of every connection, and a full shard spills
+
+Decision record: `.wd2law/decisions/D002-modeadaptive-pools-spill-to-other-shards.md`.
+
+- A `ModeAdaptive` pool's queue is split among its shards, and a submission goes to the shard of
+  the P it runs on, or the less loaded of that one and one other. Before, a submission whose shard
+  was full waited there for room (`Go`, `GoTask`, `GoTasks`) or was turned away (`TryGo`) while
+  other shards had room. It now goes to another shard with room first: a submission waits, or
+  `TryGo` says no, only once every shard is full.
+- In `ModeAdaptive`, `DefaultPoolSizing` and `DefaultStreamPoolSizing` give `MaxEvents` room for a
+  task of every connection the process can hold: its soft `RLIMIT_NOFILE`, held between 10,000 and
+  4,194,304 (1,048,576 where it cannot be read, as on Windows), or `WorkerCount×10` where that is
+  more. It was `clamp(WorkerCount×10, 10,000, 100,000)`. A connection has one round queued at
+  most, so the engine's pool no longer makes a connection wait for room under any load. The
+  client, handshake, file and flush pools of `sidepool` take the same queue; they had 10,000.
+- The queue's memory follows its deepest backlog, 24 bytes a task, so the longer bound costs
+  nothing until a backlog reaches it (96 MiB at the 4,194,304 cap). `ModeElastic` and
+  `ModeAdaptiveChan` allocate their queue as a channel up front and keep the old sizing.
+  `SetPoolSizing` and `SidePools` still set a queue of one's own.
+
 ### Changed: bodies past 4 KiB stream by default
 
 Decision record: `.wd2law/decisions/D001-stream-bodies-past-4-kib-by-default.md`.

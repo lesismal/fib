@@ -139,9 +139,37 @@ func (b *adaptiveBackend) pick() *adaptivePool {
 	return p
 }
 
+// spill queues task on a shard other than full, whose queue turned it away,
+// and reports whether one took it. It starts at a random shard, so that the
+// submitters a full shard turns away do not all fill the same next one, and
+// passes over the shards whose queues are full too. A shard that takes it is
+// counted in and kicked as a submission of its own would be. It is the slow
+// path of a submission whose shard is full: a submission waits for room, or
+// TryGo turns its task away, only once every shard's queue is full.
+func (b *adaptiveBackend) spill(full *adaptivePool, task Task) bool {
+	n := len(b.shards)
+	if n == 1 {
+		return false
+	}
+	from := rand.IntN(n)
+	for i := 0; i < n; i++ {
+		q := b.shards[(from+i)%n]
+		if q == full || q.ring.len() >= int(q.ring.limit) {
+			continue
+		}
+		if q.trySubmit(task) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *adaptiveBackend) submit(task Task) bool { return b.pick().submit(task) }
 
-func (b *adaptiveBackend) trySubmit(task Task) bool { return b.pick().trySubmit(task) }
+func (b *adaptiveBackend) trySubmit(task Task) bool {
+	p := b.pick()
+	return p.trySubmit(task) || b.spill(p, task)
+}
 
 func (b *adaptiveBackend) submitBatch(tasks []Task) int { return b.pick().submitBatch(tasks) }
 
@@ -846,8 +874,9 @@ func (p *adaptivePool) trySubmit(task Task) bool {
 	return true
 }
 
-// pushSlow queues task once the queue was found full, waiting for room
-// while it stays full, and reports false if the pool stopped first.
+// pushSlow queues task once the queue was found full, on another shard if
+// one has room, or else waiting for room while every shard stays full, and
+// reports false if the pool stopped first.
 func (p *adaptivePool) pushSlow(task Task) bool {
 	for {
 		if p.stopped.Load() {
@@ -855,6 +884,9 @@ func (p *adaptivePool) pushSlow(task Task) bool {
 		}
 		r := p.ring.put(task)
 		if r == pushFull {
+			if p.backend.spill(p, task) {
+				return true
+			}
 			var running bool
 			if r, running = p.waitForRoom(task); r == pushFull && !running {
 				return false

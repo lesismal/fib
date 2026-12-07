@@ -73,11 +73,15 @@ const (
 	elasticMinWorkersPerCPU = 20
 
 	// The queue holds connections the loop has made runnable but no worker has
-	// picked up yet, so it is sized from the pool rather than independently,
-	// within bounds that keep a small pool's queue usable and a large pool's
-	// queue from growing far wider than a round can fill. Under ModeAdaptive
-	// the queue's memory follows its backlog, so a bound costs nothing until
-	// the queue reaches it.
+	// picked up yet, one round each at most (see Connection.scheduled). Under
+	// ModeAdaptive, whose queue's memory follows its backlog, it has a cell
+	// for every connection the process can hold (poolsize.ConnQueue), so that
+	// no connection's round ever waits for room; the queue is split among the
+	// pool's shards, and a submission that finds its shard full goes to
+	// another. Under the modes whose queue is a channel allocated whole, it is
+	// sized from the pool instead, within bounds that keep a small pool's
+	// queue usable and a large pool's queue from growing far wider than a
+	// round can fill.
 	eventsPerWorker = 10
 	minMaxEvents    = 10000
 	maxMaxEvents    = 100000
@@ -109,11 +113,13 @@ const (
 //
 // The worker count is what the CPUs call for, held under what the engine
 // pool's share of the process's memory pays for at an estimated cost a
-// worker, on a machine whose memory can be read; see internal/poolsize. The
-// queue follows the worker count.
+// worker, on a machine whose memory can be read; see internal/poolsize. Under
+// ModeAdaptive the queue has room for a round of every connection the process
+// can hold; under the other modes it follows the worker count.
 func DefaultPoolSizing(mode taskpool.Mode) PoolSizing {
 	workerCount := max(runtime.GOMAXPROCS(0)*elasticWorkersPerCPU, runtime.NumCPU()*elasticMinWorkersPerCPU)
-	return poolSizing(poolsize.Engine.Ceiling(poolsize.Detect(), workerCount))
+	m := poolsize.Detect()
+	return poolSizing(mode, m, poolsize.Engine.Ceiling(m, workerCount))
 }
 
 // DefaultStreamPoolSizing reports the sizing of the pool HTTP/2 and HTTP/3
@@ -122,7 +128,8 @@ func DefaultPoolSizing(mode taskpool.Mode) PoolSizing {
 // ceiling is twice the widest of their pools instead, whatever their mode;
 // see streamPoolFactor.
 func DefaultStreamPoolSizing(mode taskpool.Mode) PoolSizing {
-	return poolSizing(streamWorkers(0, DefaultPoolSizing(mode).WorkerCount))
+	// The stream pool is a ModeAdaptive pool whatever the engine's mode.
+	return poolSizing(taskpool.ModeAdaptive, poolsize.Detect(), streamWorkers(0, DefaultPoolSizing(mode).WorkerCount))
 }
 
 // streamWorkers is the stream pool ceiling an engine asks for: set, when the
@@ -136,8 +143,15 @@ func streamWorkers(set, engineWorkers int) int {
 	return max(engineWorkers, poolsize.Streams.Ceiling(poolsize.Detect(), engineWorkers*streamPoolFactor))
 }
 
-// poolSizing pairs a worker count with the queue that goes with it.
-func poolSizing(workerCount int) PoolSizing {
+// poolSizing pairs a worker count with the queue that goes with it in mode on
+// m: under ModeAdaptive, room for a task of every connection m can hold, or
+// eventsPerWorker for each worker where that is more; under the other modes,
+// eventsPerWorker for each worker within minMaxEvents and maxMaxEvents.
+func poolSizing(mode taskpool.Mode, m poolsize.Machine, workerCount int) PoolSizing {
+	if mode == taskpool.ModeAdaptive {
+		maxEvents := min(poolsize.MaxQueue, max(m.ConnQueue(), workerCount*eventsPerWorker))
+		return PoolSizing{WorkerCount: workerCount, MaxEvents: maxEvents}
+	}
 	maxEvents := workerCount * eventsPerWorker
 	if maxEvents < minMaxEvents {
 		maxEvents = minMaxEvents

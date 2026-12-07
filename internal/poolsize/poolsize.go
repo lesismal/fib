@@ -34,6 +34,9 @@ type Machine struct {
 	// Processes is how many processes share Memory: the children of fib's
 	// prefork, which all run in the one cgroup, or 1.
 	Processes int
+	// FDs is the soft limit on the descriptors the process may hold open,
+	// which bounds the connections it can hold; zero when it cannot be read.
+	FDs int
 }
 
 // preforkChildrenEnv is the variable fib's prefork sets in each child to the
@@ -48,6 +51,7 @@ var detect = sync.OnceValue(func() Machine {
 		CPUs:      max(1, min(runtime.NumCPU(), runtime.GOMAXPROCS(0))),
 		Memory:    max(0, sys.MemoryLimit()),
 		Processes: 1,
+		FDs:       max(0, sys.FDLimit()),
 	}
 	if strconv.IntSize == 32 && m.Memory > 2<<30 {
 		// A 32-bit process cannot address much more than this.
@@ -117,4 +121,33 @@ func (p Pool) Ceiling(m Machine, want int) int {
 		return want
 	}
 	return min(want, max(int(afford), p.FloorCPU*max(1, m.CPUs)))
+}
+
+// The bounds of ConnQueue.
+const (
+	// MinQueue is the shortest queue ConnQueue gives, for a process whose
+	// descriptor limit is low, as the common default of 1024 is.
+	MinQueue = 10000
+	// MaxQueue is the longest: 4M cells, 96 MiB once a backlog fills them,
+	// for a process whose descriptor limit is unlimited or near it.
+	MaxQueue = 1 << 22
+	// UnknownQueue is the queue where the descriptor limit cannot be read,
+	// as on Windows: room for a million connections.
+	UnknownQueue = 1 << 20
+)
+
+// ConnQueue is the queue of a pool that holds at most one task for each
+// connection at a time, as an engine's pool holds a connection's next round
+// and the side pools a connection's handshake or flush: a cell for every
+// connection the process can hold, which its descriptor limit bounds, between
+// MinQueue and MaxQueue. A queue that long never turns a connection's task
+// away nor makes it wait for room, whatever the load; a taskpool.ModeAdaptive
+// queue's memory follows the deepest backlog it has had, 24 bytes a cell, so
+// the length costs nothing until a backlog reaches it. A pool whose queue is
+// a channel allocates it whole, and takes a shorter one.
+func (m Machine) ConnQueue() int {
+	if m.FDs <= 0 {
+		return UnknownQueue
+	}
+	return min(MaxQueue, max(MinQueue, m.FDs))
 }

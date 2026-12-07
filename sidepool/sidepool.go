@@ -45,12 +45,6 @@ const (
 	// flushWorkers is the flush pool's ceiling. What it runs writes what a
 	// connection has queued, one non-blocking write, and returns.
 	flushWorkers = 4096
-	// queueSize bounds what waits for a worker in each pool but the notify
-	// pool (see notifyQueue), once it is at its ceiling. A submission to the
-	// client pool that finds the queue full waits for room; package tls
-	// submits to the handshake pool with TryGo, and closes the connection
-	// instead, since it submits from an event loop.
-	queueSize = 10000
 )
 
 // PoolSize is a pool's worker ceiling and queue size. A zero field is fib's
@@ -74,8 +68,18 @@ type Sizing struct {
 // each pool's work calls for, held under what its share of the process's
 // memory pays for at an estimated cost a worker (see internal/poolsize), on
 // a machine whose memory can be read. Prefork children share the memory.
+//
+// Every pool but the notify pool (see notifyQueue) has a queue with room for
+// a task of every connection the process can hold (poolsize.ConnQueue): a
+// connection has one handshake or flush in it at a time, and a client a dial
+// or a request, so a queue that long never makes one wait for room, while
+// its memory follows the deepest backlog it has had. Were one to fill, a
+// submission to the client pool would wait for room, and package tls, which
+// submits to the handshake pool with TryGo from an event loop, would close
+// the connection instead.
 func DefaultSizing() Sizing {
 	m := poolsize.Detect()
+	queueSize := m.ConnQueue()
 	return Sizing{
 		Client:    PoolSize{poolsize.Client.Ceiling(m, clientWorkers), queueSize},
 		Handshake: PoolSize{poolsize.Handshake.Ceiling(m, handshakeWorkers), queueSize},

@@ -510,6 +510,69 @@ func TestAdaptivePickPrefersAnIdleShard(t *testing.T) {
 	}
 }
 
+// A submission whose shard is full goes to another shard with room rather
+// than wait, and TryGo turns a task away only once every shard's queue is
+// full: with every worker held, a submission to a full shard returns at once
+// with its task queued elsewhere, and once TryGo first says no, no shard has
+// a free cell left.
+func TestAdaptiveFullShardSpillsToTheOthers(t *testing.T) {
+	const workers = 16
+	tp, b := shardedAdaptive(t, AdaptiveConfig{MaxWorkers: workers, QueueSize: 64})
+	blocker := newBlocker()
+	defer func() {
+		blocker.open()
+		tp.Stop()
+	}()
+	for i := 0; i < workers; i++ {
+		if !tp.Go(blocker.task()) {
+			t.Fatal("Go turned a task away from a running pool")
+		}
+	}
+	waitFor(t, "every worker to hold a task", func() bool { return blocker.running.Load() == workers })
+
+	full := b.shards[0]
+	for full.ring.len() < int(full.ring.limit) {
+		if !full.trySubmit(taskFunc(blocker.task())) {
+			blocker.done.Done()
+			break
+		}
+	}
+	if full.ring.len() < int(full.ring.limit) {
+		t.Fatalf("shard 0 holds %d of %d with every worker held", full.ring.len(), full.ring.limit)
+	}
+
+	submitted := make(chan bool, 1)
+	go func() { submitted <- full.submit(taskFunc(blocker.task())) }()
+	select {
+	case ok := <-submitted:
+		if !ok {
+			t.Fatal("a submission to a full shard was turned away while others had room")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a submission to a full shard waited for room while others had it\n%s", adaptiveState(tp))
+	}
+
+	accepted := 0
+	for {
+		task := blocker.task()
+		if !tp.TryGo(task) {
+			blocker.done.Done()
+			break
+		}
+		if accepted++; accepted > 64 {
+			t.Fatalf("TryGo took %d tasks past a queue of 64", accepted)
+		}
+	}
+	for i, p := range b.shards {
+		if n, limit := p.ring.len(), int(p.ring.limit); n < limit {
+			t.Fatalf("TryGo turned a task away while shard %d held %d of %d", i, n, limit)
+		}
+	}
+	if running := blocker.running.Load(); running != workers {
+		t.Fatalf("%d tasks running, want the %d workers' own", running, workers)
+	}
+}
+
 // Many submitters waiting for room on a small queue all get their tasks in,
 // each run once, and the pool keeps its workers busy while they wait: a
 // submitter waiting for room once stood between the workers and the shard's

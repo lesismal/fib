@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/lesismal/fib/internal/netaddr"
+	"github.com/lesismal/fib/internal/poolsize"
 	"github.com/lesismal/fib/internal/udpbatch"
 	"github.com/lesismal/fib/taskpool"
 )
@@ -42,13 +43,15 @@ func TestDefaultConfigPoolSizing(t *testing.T) {
 	if config.WorkerCount <= runtime.GOMAXPROCS(0) {
 		t.Fatalf("WorkerCount = %d, want more than GOMAXPROCS %d", config.WorkerCount, runtime.GOMAXPROCS(0))
 	}
-	// The event batch sizes the task queue, which has to be able to hold a
-	// round's worth of runnable connections; a queue narrower than the pool
-	// would make the event loop wait on workers it has already woken. Past
-	// maxMaxEvents it is capped rather than grown with the pool, which it is
-	// on 100 CPUs and more.
-	if config.MaxEvents < config.WorkerCount && config.MaxEvents != maxMaxEvents {
+	// The task queue has to be able to hold a round's worth of runnable
+	// connections; a queue narrower than the pool would make the event loop
+	// wait on workers it has already woken. Under ModeAdaptive it holds a
+	// round of every connection the process can hold.
+	if config.MaxEvents < config.WorkerCount {
 		t.Fatalf("MaxEvents = %d, want at least WorkerCount %d", config.MaxEvents, config.WorkerCount)
+	}
+	if q := poolsize.Detect().ConnQueue(); config.MaxEvents < q {
+		t.Fatalf("MaxEvents = %d, want at least the connection bound %d", config.MaxEvents, q)
 	}
 	if !config.UseWritev {
 		t.Fatal("UseWritev = false, want adaptive writev enabled by default")
@@ -81,26 +84,34 @@ func TestDefaultStreamPoolSizingExceedsTheEnginePool(t *testing.T) {
 			t.Fatalf("%v: stream pool WorkerCount = %d, want more than the engine's %d",
 				mode, streams.WorkerCount, engine.WorkerCount)
 		}
-		if streams.MaxEvents < streams.WorkerCount && streams.MaxEvents != maxMaxEvents {
+		// The stream pool is a ModeAdaptive pool whatever the engine's mode,
+		// and takes its queue.
+		if streams.MaxEvents < streams.WorkerCount || streams.MaxEvents < poolsize.Detect().ConnQueue() {
 			t.Fatalf("%v: stream pool MaxEvents = %d, want at least WorkerCount %d",
 				mode, streams.MaxEvents, streams.WorkerCount)
 		}
 	}
 }
 
-// Every mode's worker count is a ceiling, so they share one default, and its
-// queue stays within the bounds poolSizing keeps it to.
+// Every mode's worker count is a ceiling, so they share one default. The
+// queue of ModeAdaptive, whose memory follows its backlog, holds a task of
+// every connection the process can hold; the modes whose queue is a channel
+// allocated whole keep theirs within the bounds poolSizing keeps it to.
 func TestDefaultPoolSizingIsSharedByModes(t *testing.T) {
 	want := DefaultPoolSizing(taskpool.ModeAdaptive)
 	if want.WorkerCount <= runtime.GOMAXPROCS(0) {
 		t.Fatalf("WorkerCount = %d, want more than GOMAXPROCS %d", want.WorkerCount, runtime.GOMAXPROCS(0))
 	}
-	if want.MaxEvents < minMaxEvents || want.MaxEvents > maxMaxEvents {
-		t.Fatalf("MaxEvents = %d, want within [%d, %d]", want.MaxEvents, minMaxEvents, maxMaxEvents)
+	if q := poolsize.Detect().ConnQueue(); want.MaxEvents < q || want.MaxEvents > poolsize.MaxQueue {
+		t.Fatalf("MaxEvents = %d, want within [%d, %d]", want.MaxEvents, q, poolsize.MaxQueue)
 	}
 	for _, mode := range []taskpool.Mode{taskpool.ModeElastic, taskpool.ModeAdaptiveChan} {
-		if got := DefaultPoolSizing(mode); got != want {
-			t.Fatalf("%v sizing = %+v, want adaptive's %+v", mode, got, want)
+		got := DefaultPoolSizing(mode)
+		if got.WorkerCount != want.WorkerCount {
+			t.Fatalf("%v WorkerCount = %d, want adaptive's %d", mode, got.WorkerCount, want.WorkerCount)
+		}
+		if got.MaxEvents < minMaxEvents || got.MaxEvents > maxMaxEvents {
+			t.Fatalf("%v MaxEvents = %d, want within [%d, %d]", mode, got.MaxEvents, minMaxEvents, maxMaxEvents)
 		}
 	}
 }

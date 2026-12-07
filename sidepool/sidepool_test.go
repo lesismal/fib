@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/lesismal/fib/internal/poolsize"
 )
 
 // Each pool is built once, on first use, and stays the same pool after; Go
@@ -41,6 +43,14 @@ func TestConfigure(t *testing.T) {
 	def := DefaultSizing()
 	if def.Handshake.Workers <= 0 || def.Notify.Queue != notifyQueue {
 		t.Fatalf("DefaultSizing() = %+v", def)
+	}
+	// The pools that hold a task per connection at most have room for one of
+	// every connection the process can hold.
+	q := poolsize.Detect().ConnQueue()
+	for name, size := range map[string]PoolSize{"client": def.Client, "handshake": def.Handshake, "file": def.File, "flush": def.Flush} {
+		if size.Queue != q {
+			t.Errorf("DefaultSizing() %s queue = %d, want the connection bound %d", name, size.Queue, q)
+		}
 	}
 	Notify() // built now, with the default
 	// TestPools builds the client, handshake and file pools; nothing here

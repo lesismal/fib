@@ -234,7 +234,10 @@ func (tp *TaskPool) GoTask(task Task) bool {
 // TryGo is Go for a caller that must not wait for room in the queue, such as
 // an event loop: it reports false, and f does not run, when the queue is full
 // as well as when the pool has stopped. A ModeAdaptive or ModeAdaptiveChan
-// pool turns f away; one of another mode waits for room as Go does.
+// pool turns f away; one of another mode waits for room as Go does. A
+// ModeAdaptive pool's queue is split among shards, and f is turned away only
+// when every shard's part is full; Go, GoTask and GoTasks likewise wait for
+// room only then.
 func (tp *TaskPool) TryGo(f func()) bool {
 	if f == nil {
 		return true
