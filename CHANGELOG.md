@@ -38,7 +38,9 @@
   `/%61dmin` skipped a `/admin` route for a catch-all; it now matches the decoded path, with
   `%2F` and `%25` still kept inside a segment. A SETTINGS frame of many `INITIAL_WINDOW_SIZE`
   values walks the streams once (server and client), not once per value. An HTTP/2 request with
-  two different `content-length` values is reset with PROTOCOL_ERROR.
+  two different `content-length` values is reset with PROTOCOL_ERROR; so is a response to the
+  HTTP/2 client with conflicting values, or an empty one beside another, which it used to take
+  the first of.
 - **http3**: a request with two different `content-length` values is reset with
   H3_MESSAGE_ERROR.
 - **tls**: the server looks at the first five PSK identities only, and a binder that fails aborts

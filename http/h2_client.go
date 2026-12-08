@@ -1251,10 +1251,19 @@ func h2NewResponse(fields []hpack.HeaderField, req *stdhttp.Request) (*stdhttp.R
 		Request:       req,
 		Body:          stdhttp.NoBody,
 	}
-	if cl := header.Get("Content-Length"); cl != "" {
+	if cls := header["Content-Length"]; len(cls) > 1 || len(cls) == 1 && cls[0] != "" {
+		cl := cls[0]
 		n, err := strconv.ParseInt(cl, 10, 64)
 		if err != nil || n < 0 {
 			return nil, errors.New("malformed content-length")
+		}
+		// More than one content-length is malformed unless they all agree,
+		// as the server takes a request's (RFC 9113 section 8.1.1, RFC 9110
+		// section 8.6): the first of two that conflict is not the length.
+		for _, other := range cls[1:] {
+			if other != cl {
+				return nil, errors.New("conflicting content-length")
+			}
 		}
 		resp.ContentLength = n
 	}
