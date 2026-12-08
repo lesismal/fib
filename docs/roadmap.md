@@ -48,6 +48,7 @@ Each protocol document (`http1*.md`, `http2*.md`, `http3*.md`, `webrtc*.md`, `me
 
 | Item | Status | Why | Cost | Reconsider when |
 | --- | --- | --- | --- | --- |
+| A packet device's descriptor on the poller (`AttachPacketFD`, a TUN device) | Planned, designed | fit's A51, for its VPN: a TUN device read and written on fib's poller rather than on a goroutine blocking in `read`. It reuses the dialed-UDP path (read on the loop, drop on overflow) with `read(2)`/`write(2)` in place of the socket calls; Unix only, Windows (Wintun) has no descriptor. Designed in [packet-device.md](packet-device.md) | S | When fit's VPN milestone starts |
 | UDP writability events on Windows | Deliberately not done | Completion ports have no "writable" notion (readability is a zero-byte `WSARecv`, writability is inferred from a `WSASend` completion), so it would degrade to polling; the 1 ms retry timer already approximates it, and Windows rarely serves QUIC | M | Windows becomes a primary QUIC platform |
 | `ENOBUFS` (a full socket) notification on macOS | Deliberately not done | `sendmsg_x` has no "there is room again" signal, so the 1 ms timer stays; `EAGAIN` already goes through the writable event | S–M | A high-throughput QUIC server on macOS |
 | kqueue writable events verified only on darwin/arm64 | Known limit | The `EVFILT_WRITE` path has run on macOS; FreeBSD, NetBSD, OpenBSD and DragonFly have only cross-compilation behind them | S | A BSD production deployment |

@@ -48,6 +48,7 @@
 
 | 项 | 状态 | 原因 | 成本 | 何时重估 |
 | --- | --- | --- | --- | --- |
+| 包设备的描述符挂到 poller 上（`AttachPacketFD`，TUN 设备） | 已设计，待做 | fit 的 A51，用于其 VPN：TUN 设备在 fib 的 poller 上读写，而不是用一个阻塞在 `read` 上的 goroutine。沿用已拨号 UDP 的路径（在事件循环上读、溢出即丢），把 socket 调用换成 `read(2)`/`write(2)`；仅限 Unix，Windows（Wintun）没有描述符。设计见 [packet-device.zh-CN.md](packet-device.zh-CN.md) | S | fit 的 VPN 里程碑开工时 |
 | Windows 上 UDP 的可写事件 | 有意不做 | 完成端口没有"可写"语义（可读靠零字节 `WSARecv`、可写靠 `WSASend` 完成模拟），只能退化成轮询；现在的 1 毫秒重试定时器已经近似，而 Windows 上跑 QUIC 服务端本来就少 | M | Windows 成为 QUIC 的主要部署平台 |
 | macOS 上 `ENOBUFS`（socket 写满）的可写通知 | 有意不做 | 同上：`sendmsg_x` 不报"又有空间了"，仍用 1 毫秒重试；`EAGAIN` 已经走可写事件 | S–M | macOS 上跑高吞吐 QUIC 服务端 |
 | kqueue 可写事件只在 darwin/arm64 验证过 | 已知边界 | `EVFILT_WRITE` 路径在 macOS 上跑过，FreeBSD／NetBSD／OpenBSD／DragonFly 只有交叉编译验证 | S | 有 BSD 生产环境时补一次真机测试 |
