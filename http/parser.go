@@ -279,6 +279,17 @@ type Config struct {
 	// than the field. Interim (1xx) responses and the 200 that opens a
 	// tunnel carry none either way.
 	DisableDefaultDate bool
+	// RecordReceived has the server note when each request's head was read,
+	// for Context.Received, on HTTP/1 and HTTP/2 alike; package http3's
+	// Config has the same option for HTTP/3. Off, the server reads no clock
+	// for it and Received is the zero time. On, a round of reading that
+	// completes one request's head or more reads the clock once, and every
+	// request completed in it carries that time: on HTTP/2 the requests of a
+	// burst share one read, and on HTTP/1 a request that is not pipelined
+	// costs one. A metrics layer that times requests then reads the clock
+	// once more, when the response is done, rather than also when the
+	// request comes in.
+	RecordReceived bool
 	// MaxConcurrentStreams is how many requests an HTTP/2 client may have
 	// open on one connection. Zero means DefaultMaxConcurrentStreams.
 	MaxConcurrentStreams uint32

@@ -262,6 +262,14 @@ type Config struct {
 	// is sent in any case, and never doubled. Interim (1xx) responses and
 	// the 200 that opens a tunnel carry none either way.
 	DisableDefaultDate bool
+	// RecordReceived has the server note when each request's head arrived,
+	// for Context.Received, as package http's Config.RecordReceived does for
+	// HTTP/1 and HTTP/2. The time is the one the connection reads once for
+	// the run of QUIC's calls that delivered the head, which its timeouts
+	// share, so on it costs at most one clock read a run, shared by every
+	// request in it. Off, the server reads no clock for it and Received is
+	// the zero time.
+	RecordReceived bool
 }
 
 // The handshakes a server has under way at once by default, past which
@@ -1974,6 +1982,9 @@ func (rs *requestStream) onFields(fields []qpack.HeaderField, err error) error {
 	req.RemoteAddr = rs.sc.remoteAddr
 	req.TLS = rs.sc.tlsState
 	rs.req = req
+	if sc.h.config.RecordReceived {
+		rs.block.SetReceived(sc.now())
+	}
 	rs.sc.track(rs)
 	if rs.s.EarlyData() {
 		// Sent before the handshake was over, so it may be a replay

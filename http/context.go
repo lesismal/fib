@@ -299,6 +299,7 @@ func (c *Context) recycle() {
 	c.word.Store(withState(gen<<ctxGenShift, ctxDone))
 	c.Conn, c.Request = nil, nil
 	c.wrote, c.ends, c.streamed, c.status = true, 0, false, 0
+	c.received = 0
 	if w := c.w; w != nil {
 		// Nothing reaches the writer but through the Context, so it is as
 		// free to serve another request, once cleared, as the Context is.
@@ -307,7 +308,8 @@ func (c *Context) recycle() {
 		w.reset()
 	}
 	c.stream, c.external = nil, nil
-	c.err, c.body, c.bodyDone = nil, nil, false
+	// OnBody's callback goes with the hooks' reset below.
+	c.err, c.bodyDone = nil, false
 	c.bodyHeld, c.handover = false, nil
 	if h := c.cancel.Load(); h != nil {
 		// Kept for the next request, which is as likely to want it.
@@ -485,6 +487,37 @@ func (c *Context) Status() int {
 	return 0
 }
 
+// Received returns when the request's head was read, from a clock the
+// server reads once for each round of reading that completes a request's
+// head, shared by every request that round completes; the zero time unless
+// the server's Config.RecordReceived (or http3.Config.RecordReceived) is set,
+// and for a request the server made itself, such as an HTTP/2 push. The time
+// carries a monotonic reading, so time.Since(c.Received()) is how long the
+// request has been in the server since then. A request pipelined behind one
+// whose handler retained it is read when its turn comes, and carries that
+// time.
+func (c *Context) Received() time.Time {
+	if c.received == 0 {
+		return time.Time{}
+	}
+	return receivedEpoch.Add(time.Duration(c.received - 1))
+}
+
+// receivedEpoch is what a Context's received time counts from, on the
+// monotonic clock, so that it fits in one word.
+var receivedEpoch = time.Now()
+
+// receivedAt is t as a Context's received keeps it: 0 for the zero time.
+func receivedAt(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return max(int64(t.Sub(receivedEpoch))+1, 1)
+}
+
+// receivedNow is the time now, as a Context's received keeps it.
+func receivedNow() int64 { return int64(time.Since(receivedEpoch)) + 1 }
+
 // Err is why the request ended before its response did — the connection
 // closing, a read timeout, or a body that could not be read — or nil while it
 // is still going. Writing to a Context whose connection has gone fails with
@@ -563,6 +596,10 @@ type cancelHooks struct {
 	// value is what SetValue set, which lives here rather than in Context;
 	// see SetValue.
 	value any
+	// body is OnBody's callback, read and set under the Context's mu. It
+	// lives here, with the other callbacks few requests register, so that
+	// every Context does not carry it.
+	body BodyFunc
 }
 
 // reset clears the hooks for the Context's next request, keeping the room
@@ -815,7 +852,7 @@ func (c *Context) OnBody(fn BodyFunc) {
 		}
 		return
 	}
-	c.body, c.bodyHeld = fn, true
+	c.hooks().body, c.bodyHeld = fn, true
 	// The handover below takes a hold of its own, given back once it has
 	// run: a cancel delivers its error to fn at once and gives back the
 	// body's hold, after which the Context, and the server's buffer the body
@@ -1319,7 +1356,10 @@ func (c *Context) deliverBody(data []byte, fin bool, err error, worker bool) {
 	c.deliverMu.Lock()
 	defer c.deliverMu.Unlock()
 	c.mu.Lock()
-	fn := c.body
+	var fn BodyFunc
+	if h := c.cancel.Load(); h != nil {
+		fn = h.body
+	}
 	last := fin || err != nil
 	if c.bodyDone || fn == nil {
 		if last {

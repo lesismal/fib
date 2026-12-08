@@ -2,6 +2,19 @@
 
 ## Unreleased (v1.13.0)
 
+### Added: `Context.Received`, when a request's head was read
+
+- **http**, **http3**: `Context.Received()` returns when the request's head was read, so that a
+  metrics layer times a request with one clock read, when the response is done, and needs no
+  `OnFinish` hook for a handler that answers before it returns (with `Status` and `Retained`).
+  It is off by default and costs nothing then: `http.Config.RecordReceived` (HTTP/1 and HTTP/2)
+  and `http3.Config.RecordReceived` turn it on, and a round of reading that completes one
+  request's head or more then reads the clock once for all of them. `StreamRequest.SetReceived`
+  lets a protocol served outside package http record it. The time carries a monotonic reading. To keep
+  `Context` at its size (and HTTP/2's and HTTP/3's request streams in their allocation classes),
+  `OnBody`'s callback moved into the hooks a Context makes on first use, with `OnCancel`'s and
+  `SetValue`'s: a request that uses `OnBody` on a Context that is not reused makes them then.
+
 ### Changed defaults: connection, WebSocket send-queue and WebDAV PUT caps
 
 - **core**: `DefaultConfig` (and `DefaultConfigFor`) now sets `Config.MaxConns` to

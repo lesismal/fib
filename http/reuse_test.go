@@ -26,8 +26,8 @@ func TestContextRecycleResetsEveryField(t *testing.T) {
 	kept := map[string]bool{"mu": true, "word": true, "pooled": true, "deliverMu": true}
 	reset := []string{
 		"Conn", "Request", "wrote", "ends", "w", "stream", "external", "err",
-		"body", "bodyDone", "bodyHeld", "handover", "cancel", "server", "parser", "whole", "block", "streamed",
-		"route", "status",
+		"bodyDone", "bodyHeld", "handover", "cancel", "server", "parser", "whole", "block", "streamed",
+		"route", "status", "received",
 	}
 	var fields []string
 	typ := reflect.TypeFor[Context]()

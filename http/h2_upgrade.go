@@ -44,13 +44,17 @@ func (h *ServerHandler) h2cUpgrade(c *fib.Connection, request *stdhttp.Request) 
 // preface onwards, is HTTP/2.
 func (h *ServerHandler) upgradeH2C(c *fib.Connection, parser *Parser, request *stdhttp.Request, settings []byte) {
 	sc := newH2ServerConn(h, c, parser.remoteAddr)
+	var received int64
+	if h.config.RecordReceived {
+		received = receivedNow()
+	}
 	sc.lock()
 	err := sc.applySettingsLocked(settings)
 	sc.unlock()
 	if err != nil {
 		// Settings the server cannot accept: carry on in HTTP/1.1, which
 		// the client has to be ready for anyway.
-		serveRequest(h.handler, &Context{Conn: c, Request: request})
+		serveRequest(h.handler, &Context{Conn: c, Request: request, received: received})
 		return
 	}
 	rest := parser.TakeBuffered()
@@ -85,7 +89,7 @@ func (h *ServerHandler) upgradeH2C(c *fib.Connection, parser *Parser, request *s
 	sc.armWriteTimeout(st)
 	// The server preface has gone out, so the response to this request may
 	// now be framed from wherever it is served.
-	sc.serve(&Context{Conn: c, Request: request, stream: st})
+	sc.serve(&Context{Conn: c, Request: request, stream: st, received: received})
 	if len(rest) > 0 {
 		sc.feed(rest)
 	}

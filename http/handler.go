@@ -107,6 +107,10 @@ type Context struct {
 	// opened, for Status; a response written through the ResponseWriter
 	// methods keeps its own in w. It sits with the flags, in their word.
 	status uint16
+	// received is when the request's head was read, for Received: one more
+	// than the nanoseconds since receivedEpoch on the monotonic clock, or 0
+	// when the server records no such time (Config.RecordReceived).
+	received int64
 	// w is the response being written through the ResponseWriter methods,
 	// or holding the hooks registered on it. Once a request has needed one,
 	// the Context keeps it, cleared, for the requests it serves after,
@@ -126,12 +130,11 @@ type Context struct {
 	word atomic.Uint64
 	mu   sync.Mutex
 	err  error
-	// body is OnBody's callback. handover is the body OnBody was asked for
-	// while the handler ran, owed once it returns; see later. cancel holds
-	// OnCancel's, what Context handed out and SetValue's value; it is set
-	// under mu, and loaded without it by SetValue and Value. deliverMu keeps
-	// body callbacks one at a time.
-	body      BodyFunc
+	// handover is the body OnBody was asked for while the handler ran, owed
+	// once it returns; see later. cancel holds OnCancel's, what Context
+	// handed out, SetValue's value and OnBody's callback; it is set under
+	// mu, and loaded without it by SetValue and Value. deliverMu keeps body
+	// callbacks one at a time.
 	handover  func(worker bool)
 	cancel    atomic.Pointer[cancelHooks]
 	deliverMu sync.Mutex
@@ -272,6 +275,12 @@ func (r *StreamRequest) Context(conn *fib.Connection, stream Stream, body []byte
 	c.external = stream
 	return c
 }
+
+// SetReceived records t as when Request's head arrived, for its Context's
+// Received, by a protocol that records it (see Config.RecordReceived). It is
+// set before Context binds the request, and kept until the StreamRequest is
+// recycled; the zero time clears it.
+func (r *StreamRequest) SetReceived(t time.Time) { r.context.received = receivedAt(t) }
 
 // bind readies the Context for Request, which arrived on conn with body, as
 // Context does, leaving the caller to say what answers it: an external
@@ -1363,6 +1372,9 @@ func (h *ServerHandler) serveParsed(c *fib.Connection, parser *Parser, data []by
 	// One request at a time, since one may switch the connection to HTTP/2
 	// and leave what follows it to the new protocol.
 	var err error
+	// received is the round's time for Context.Received, read for the first
+	// request the round completes; see Config.RecordReceived.
+	var received int64
 	for ; ; data = nil {
 		if parser.stream != nil {
 			// A streamed body owns the connection until its last byte: the
@@ -1431,6 +1443,10 @@ func (h *ServerHandler) serveParsed(c *fib.Connection, parser *Parser, data []by
 		context.Conn, context.Request, context.server, context.parser = c, request, h, parser
 		context.whole, _ = request.Body.(*wholeBody)
 		context.block, context.streamed = block, parser.stream != nil
+		if h.config.RecordReceived && received == 0 {
+			received = receivedNow()
+		}
+		context.received = received
 		// Nothing behind this request is served until its response is
 		// written, so that pipelined responses keep their order, and the
 		// connection knows which request to cancel if it closes first.

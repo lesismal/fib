@@ -1363,7 +1363,10 @@ server, err := fib.New(config, fib.Binding{Addr: ":8080", Handler: fibhttp.NewHa
 
 只关心状态码的统计不必每个请求都注册 `OnFinish`：handler 返回后，`Status()` 不为 0 且
 `Retained()` 为 false，说明响应已经发出，`Status()` 就是它的状态码；仍被持有的请求再用
-`OnFinish`。`SetValue(v)` / `Value()` 是请求上的一个值槽，不加锁：在把请求交给别的
+`OnFinish`。要统计耗时，打开 `Config.RecordReceived`（HTTP/3 是 `http3.Config.RecordReceived`）后，
+`Received()` 给出读到请求头的时间（带单调时钟读数），一轮读取只读一次时钟、这一轮完成的请求共用；响应发出后
+`time.Since(c.Received())` 即为耗时，不必在请求进来时再读一次时钟。不打开时 `Received()` 为零值，也不读时钟。
+`SetValue(v)` / `Value()` 是请求上的一个值槽，不加锁：在把请求交给别的
 goroutine 之前设置，之后（包括 `OnFinish` 里）读取。
 
 钩子按注册的逆序执行（和 defer 一样），外层中间件看到的是内层处理完的结果。compress 要放在
