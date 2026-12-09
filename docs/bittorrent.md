@@ -386,6 +386,21 @@ _, err = io.Copy(w, r)
   ways), PEX (a message a minute per peer), local service discovery (BEP 14, IPv4), a magnet's
   `x.pe`, `AddPeers` and `Config.PeerSources`; a private torrent uses its trackers alone. Web seeds
   (BEP 19) serve whole pieces through range requests on the fib/http client.
+- **The DHT's state across a restart**: `Client.DHTState()` returns a small, versioned bencoded
+  blob of each DHT node's ID and the nodes of its routing table (`dht.State`), and
+  `Config.DHTState` takes it back on the next start: each node takes its ID from it and bootstraps
+  from the saved nodes in place of `Config.DHT.Routers`, so a restart needs neither the routers nor
+  the lookups through them. A state that does not decode, or is of a newer version, is reported as
+  an `EventError` whose `Err` wraps `ErrDHTState`, and the nodes bootstrap from the routers as
+  without it. As fast resume data is, the state is the caller's to keep: save it while the client
+  runs, or after `Client.Close`.
+
+  ```go
+  state, _ := c.DHTState()
+  os.WriteFile(statePath, state, 0o644)
+  // on restart:
+  c, _ = bittorrent.NewClient(bittorrent.Config{DataDir: "downloads", DHTState: state})
+  ```
 - **Trackers, sources and web seeds as they are**: `Torrent.Trackers()` returns a `TrackerInfo` per
   URL of the torrent's announce-list, in tier order (`URL`, `Tier`), with the state of its announces
   (`TrackerStatus`): `Updating`, `Last`, `Err` (nil when it answered; a `*tracker.Error` holds a
@@ -525,7 +540,7 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 hex> go test -run TestDHTPublic -v .   # p
 | BEP | Title | Status | Package |
 | --- | --- | --- | --- |
 | 3 | The BitTorrent Protocol Specification | full | `bencode`, `metainfo`, `tracker`, `peer`, `bittorrent` |
-| 5 | DHT Protocol | full (torrent `nodes` key, `port` message and reserved bit included); the client does not yet persist its node state | `dht`, `metainfo`, `peer`, `bittorrent` |
+| 5 | DHT Protocol | full (torrent `nodes` key, `port` message and reserved bit included); the client keeps its node state across a restart (`Client.DHTState`, `Config.DHTState`) | `dht`, `metainfo`, `peer`, `bittorrent` |
 | 6 | Fast Extension | full (checked against the BEP's test vectors) | `peer` |
 | 7 | IPv6 Tracker Extension | full | `tracker`, `bittorrent` |
 | 9 | Extension for Peers to Send Metadata Files | full (ut_metadata, magnet links) | `peer`, `metainfo` |
@@ -806,6 +821,14 @@ alternative.
   full seed drops seeds and upload-only peers; peer candidates are retried after 2 s << failures
   and dropped after 6 failures unless added by hand.
 - **A `Reader` that raises pieces of an unselected file** reopens `Done()` until they arrive.
+- **The DHT state is a blob the caller keeps too** (`Client.DHTState` / `Config.DHTState`), for the
+  reason fast resume data is: the caller chooses where and when it saves it. Its nodes replace
+  `Config.DHT.Routers` rather than joining them, so that a restart really does not bootstrap from
+  the routers; a state whose nodes are all gone leaves the node with its torrents' nodes and the
+  `PORT` messages it hears until it hears more. Alternative: a file below `Config.DataDir` that the
+  client writes on a timer and at `Close` (libtorrent's session state), which would tie the state to
+  a write policy the client cannot see; or handing `dht.State` values around (one per address
+  family), which leaves the version and the two-in-one blob to the caller.
 - **Fast resume is a blob the caller keeps** (`ResumeData` / `AddOptions.Resume`), not a file the
   client writes: the caller (fit) already persists its torrent list and chooses where and when.
   Alternative: a resume directory in `Config`, written by the client.

@@ -2,6 +2,16 @@
 
 ## Unreleased (v1.13.0)
 
+### Added: the BitTorrent client's DHT node state across a restart
+
+- **bittorrent**: `Client.DHTState()` returns the state of the client's DHT nodes for the next
+  start: each node's ID and the nodes of its routing table, in a small, versioned bencoded blob,
+  and `Config.DHTState` takes it back. A client started with it keeps those IDs and bootstraps from
+  the saved nodes in place of `Config.DHT.Routers`, so a restart needs neither the routers nor the
+  lookups through them; a state that cannot be used is reported as an `EventError` wrapping the new
+  `ErrDHTState`, and the nodes bootstrap from the routers as before. The state is the caller's to
+  keep, as fast resume data is.
+
 ### Added: `Context.Received`, when a request's head was read
 
 - **http**, **http3**: `Context.Received()` returns when the request's head was read, so that a
