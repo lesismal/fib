@@ -55,6 +55,16 @@
   woke the connection: an idle connection could stay at 1200-byte datagrams. A round that pacing
   stops now has the timer send a probe that is due, as it does other data.
 
+### Fixed: an acknowledgement in a discarded packet number space
+
+- **http3/quic**: a server confirmed the handshake when it read the client's Finished, and an ACK
+  frame after it in the same packet — as mvfst sends them — then named Handshake packets of a
+  space that was already gone. Its numbers started at zero again, so the server took it for an
+  acknowledgement of a packet never sent and closed the connection with PROTOCOL_VIOLATION before
+  the mvfst client could download anything. An acknowledgement of a discarded space is ignored
+  (RFC 9001 section 4.9.1), as one in a packet of a discarded space already was; in a space still
+  in use it is the violation RFC 9000 section 19.3.1 makes it.
+
 ### Security: low-severity fixes from the same scan
 
 - **http**: the router matched the raw path but handed the handler the decoded one, so
