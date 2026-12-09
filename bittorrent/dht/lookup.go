@@ -463,6 +463,12 @@ func (n *Node) GetMutable(ctx context.Context, key [32]byte, salt []byte) (*Item
 // Put stores an item (BEP 44) on the K nodes closest to its target that
 // gave a token, and returns how many took it. Items expire from nodes
 // after two hours; a client puts them again sooner.
+//
+// A mutable item with Cas set asks each node to compare and swap: the node
+// stores the put only if the sequence number it holds is Cas, and answers
+// error 301 otherwise. A writer that got an item, changed it and puts it
+// back with the sequence number it got that way does not overwrite a newer
+// item another writer stored in between.
 func (n *Node) Put(ctx context.Context, it *Item) (int, error) {
 	if err := it.Verify(); err != nil {
 		return 0, err
@@ -483,6 +489,7 @@ func (n *Node) Put(ctx context.Context, it *Item) (int, error) {
 		a := &args{Token: c.token, V: it.V, Seq: &seq}
 		if it.Mutable() {
 			a.K, a.Sig, a.Salt = it.K[:], it.Sig[:], it.Salt
+			a.Cas = it.Cas
 		}
 		return a
 	})

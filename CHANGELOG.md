@@ -15,6 +15,17 @@
   `OnBody`'s callback moved into the hooks a Context makes on first use, with `OnCancel`'s and
   `SetValue`'s: a request that uses `OnBody` on a Context that is not reused makes them then.
 
+### Added: `cas` on DHT puts (BEP 44)
+
+- **dht**: `Item.Cas` is BEP 44's compare and swap for a mutable put: the sequence number of the
+  item it replaces. `Node.Put` sends it when it is set, for mutable items only, and a node compares
+  it with the sequence number it holds, storing the put only if they match and answering error 301
+  otherwise. A writer that gets an item with `GetMutable`, changes it and puts it back with `Cas`
+  set to the sequence number it got no longer overwrites a newer item another writer stored between
+  the get and the put; the item carries no cas from a get, and `Item.Verify` rejects one on an
+  immutable item. The field is added to the struct, so an application's positional `Item{...}`
+  literal, if any, must name its fields.
+
 ### Changed defaults: connection, WebSocket send-queue and WebDAV PUT caps
 
 - **core**: `DefaultConfig` (and `DefaultConfigFor`) now sets `Config.MaxConns` to

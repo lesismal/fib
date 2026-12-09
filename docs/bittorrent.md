@@ -213,7 +213,10 @@ Its lookups are Kademlia's iterative ones, `Alpha` (3) queries in flight: `FindN
 (peers handed to a callback as they arrive), `Announce` (then announces to the K closest that gave a
 token), `Get`, `GetMutable` and `Put`; `Ping` and `SampleInfohashes` ask one node. `Bootstrap`
 starts from `Config.Routers` (`DefaultRouters` when nil) and nodes added by `AddNodes` or
-`AddTorrentNodes`; `State` saves the ID and routing table across a restart.
+`AddTorrentNodes`; `State` saves the ID and routing table across a restart. A mutable `Put`
+carries `Item.Cas` when it is set, BEP 44's compare and swap: a node stores the put only if the
+sequence number it holds is that one, so a writer that gets an item, changes it and puts it back
+with the sequence number it got does not overwrite a newer item another writer stored in between.
 
 BEP 42: the ID is derived from the external address when known (`Config.PublicIP`, or by vote of
 the `ip` key of responses), and `Config.EnforceNodeID` keeps nodes whose IDs do not match their
@@ -551,7 +554,7 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 hex> go test -run TestDHTPublic -v .   # p
 | 41 | UDP Tracker Protocol Extensions | full | `tracker` |
 | 42 | DHT Security Extension | full | `dht` |
 | 43 | Read-only DHT Nodes | full | `dht` |
-| 44 | Storing Arbitrary Data in the DHT | full, except `cas` on the putting side | `dht` |
+| 44 | Storing Arbitrary Data in the DHT | full | `dht` |
 | 47 | Padding Files and Extended File Attributes | full | `metainfo` |
 | 48 | Tracker Protocol Extension: Scrape | full, without full scrape | `tracker` |
 | 51 | DHT Infohash Indexing | full | `dht` |
@@ -736,11 +739,16 @@ alternative.
 - **Unknown methods** with a `target` or `info_hash` are answered as find_node, others with error
   204.
 - **A put with zero `k` and signature is immutable.**
+- **`cas` is the writer's, not `Put`'s**: `Item.Cas` is the sequence number the caller got, and
+  `Put` sends it as it is. Alternative: derive it from `Put`'s own token lookup, as anacrolix's
+  `getput` does, which spares the caller the field; but a writer that puts a sequence number it
+  did not read (a timestamp, say) would then send the newest one it can see and overwrite the item
+  it meant to preserve, which is the lost update `cas` is for.
 - **Version `v` = `"FB\x00\x01"`** (an unregistered client code).
 - **BEP 42 votes** need at least 3 distinct voter IPs, at most 64 kept; an ID set in `Config.ID` is
   never changed; `EnforceNodeID` is off by default.
 - **Tokens**: 8 bytes of HMAC-SHA1 of the asker's IP.
-- **Not done**: BEP 33, and `cas` when putting.
+- **Not done**: BEP 33.
 
 ### Client (package bittorrent)
 

@@ -350,6 +350,12 @@ func TestItems(t *testing.T) {
 	if it.Target().String() != "e5f96f6f38320f0f33959cb4d3d656452117aadb" {
 		t.Fatal(it.Target())
 	}
+	zero := int64(0)
+	it.Cas = &zero
+	if it.Verify() == nil {
+		t.Fatal("an immutable item with a cas verified")
+	}
+	it.Cas = nil
 	// BEP 44's mutable example, with its key pair and signature.
 	seed, _ := hex.DecodeString("77ff84905a91936367c01360803104f92432fcd904a43511876df5cdf3e7e548")
 	priv := ed25519.NewKeyFromSeed(seed)
@@ -381,6 +387,10 @@ func TestItems(t *testing.T) {
 	}
 	m1, _ := NewMutableItem("v1", nil, 1, priv)
 	if err := s.put(m1, nil, now); err != ErrItemSeqTooLow {
+		t.Fatal(err)
+	}
+	// Cas 0 is a sequence number, not absence.
+	if err := s.put(m3, &zero, now); err != ErrItemCASMismatch {
 		t.Fatal(err)
 	}
 	cas := int64(1)
