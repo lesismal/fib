@@ -274,6 +274,16 @@ func (c *Conn) onPacketSent(space int, p *sentPacket) {
 // onAckReceived processes an ACK frame's ranges, largest first.
 func (c *Conn) onAckReceived(space int, ranges []pnRange, ackDelay time.Duration, now time.Time) error {
 	s := &c.spaces[space]
+	if s.discarded {
+		// A packet can discard its own space: a server confirms the handshake
+		// when it reads the client's Finished, and its Handshake keys go then
+		// (RFC 9001 section 4.9.2); the ACK frame that follows the Finished in
+		// that same packet then names packets of a space that is gone. Its
+		// packet numbers mean nothing anymore, so the acknowledgement is
+		// ignored rather than read as one of packets never sent (RFC 9000
+		// section 13.1).
+		return nil
+	}
 	largest := ranges[0].hi
 	if largest >= s.nextPN {
 		return transportErr(errProtocolViolation, "acknowledgement of an unsent packet")

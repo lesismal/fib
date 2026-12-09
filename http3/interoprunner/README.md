@@ -96,7 +96,8 @@ docker network, as `local-test.sh` does.
 ## Testcases
 
 This table is what the endpoint does in each role; the results against
-quic-go, quiche and ngtcp2 side by side are in
+quic-go, mvfst, quiche and ngtcp2 side by side are in
+[Against mvfst](#against-mvfst) and
 [Against quiche and ngtcp2](#against-quiche-and-ngtcp2). A "✓" here is a run
 that passed against quic-go's published endpoint image
 (`martenseemann/quic-go-interop:latest`, commit `d961427`) on Linux with
@@ -350,6 +351,100 @@ runs; the three have tests in `http3/quic`:
 - The endpoint's server allows a 60-second handshake, as its client does:
   under `handshakeloss` ngtcp2's client took more than 30 seconds to get its
   Finished through, and the server's stateless reset ended the connection.
+
+### Against mvfst
+
+The whole matrix was run on 2026-12-10 against mvfst's published endpoint,
+`ghcr.io/meta/proxygen/mvfst-interop:latest`
+(`sha256:78181831f85049c319c0ae144d40dfe48ba1ee6104966c5135c1f9f414f2b75b`,
+proxygen `v2026.12.07.00`, image revision `d5fa5552`), in both roles, with
+the runner at commit `6eefc1c`, tshark 4.6.6, Docker 29.1.3 and Compose
+2.40.3 on Ubuntu 24.04 (16 cores), and the endpoint image built from this
+checkout. A testcase that failed was run again alone, and every failure
+below was reproduced that way, on a run that left no container from another
+testcase:
+
+```sh
+TESTCASES=handshake,transfer,longrtt,chacha20,multiplexing,retry,resumption,\
+zerortt,http3,amplificationlimit,blackhole,keyupdate,handshakeloss,\
+transferloss,handshakecorruption,transfercorruption,ecn,rebind-port,\
+rebind-addr,ipv6,connectionmigration,v2 PEERS=mvfst ./run-runner.sh
+```
+
+"✓" passed, "✕" failed, "–" one side or both exit 127 (unsupported).
+"fib ⇢ mvfst" is fib's server with mvfst's client; "mvfst ⇢ fib" is mvfst's
+server with fib's client.
+
+| Testcase | fib ⇢ mvfst | mvfst ⇢ fib |
+| --- | --- | --- |
+| `handshake` | ✓ | ✓ |
+| `transfer` | ✓ | ✓ |
+| `longrtt` | ✓ | ✓ |
+| `chacha20` | – | – |
+| `multiplexing` | ✕ (1) | ✓ |
+| `retry` | – | – |
+| `resumption` | – (2) | ✓ |
+| `zerortt` | ✕ (2) | ✓ |
+| `http3` | ✓ | ✓ |
+| `amplificationlimit` | ✓ | ✕ (4) |
+| `blackhole` | ✓ | ✓ |
+| `keyupdate` | – | ✓ |
+| `handshakeloss` | ✕ (3) | ✓ |
+| `transferloss` | ✓ | ✓ |
+| `handshakecorruption` | ✕ (3) | ✓ |
+| `transfercorruption` | ✓ | ✓ |
+| `ecn` | – | – |
+| `rebind-port` | ✓ | ✓ |
+| `rebind-addr` | ✓ | ✓ |
+| `ipv6` | ✓ | ✓ |
+| `connectionmigration` | – | – |
+| `v2` | – | – |
+
+None of the failures is fib's:
+
+1. `multiplexing`: mvfst's client fetches the list in parallel, not one at a
+   time — `hq` takes `-path` as "a comma separated list of paths to fetch in
+   parallel", `-sequential` defaults to false, and the endpoint passes no such
+   flag — and it started 1014 requests in its first burst. It got through
+   only 1017 of the testcase's 1999 files before the 60-second limit, and
+   194 of its downloads went to stdout instead of a file (`Can not write
+   output to file '/downloads/…'`). The same fib server passes the same
+   testcase with quic-go's client on the same host in 7 seconds, and it
+   passed with quic-go's and ngtcp2's clients in the run in the section
+   above, so the timeout is the client's.
+2. `resumption` and `zerortt`: mvfst's own entrypoint breaks its path list.
+   `run_endpoint.sh` line 50 (line 46 for `resumption`) is
+   `INVOCATIONS=$(${INVOCATIONS//,/ })`, a command substitution that *runs*
+   the comma-separated list instead of assigning the space-separated one:
+   the log shows `line 50: /first-path,/second-path: No such file or
+   directory` and `INVOCATIONS=` empty afterwards, so `hq` is never invoked.
+   `resumption` then has no key log for the runner to check and is reported
+   unsupported, and `zerortt` counts no handshake.
+3. `handshakeloss` and `handshakecorruption`: mvfst's client makes one
+   connection for all 50 files, and the runner counts one handshake where
+   the testcase wants one per file.
+4. `amplificationlimit`: mvfst's server sends 1232-byte Handshake packets past
+   the 3x limit — 9856 bytes to a client that has sent 2400 — after the
+   runner had already let several 3-4x excursions slide.
+
+The `handshake` testcase against mvfst's client failed before any of this:
+fib's server closed the connection with PROTOCOL_VIOLATION,
+"acknowledgement of an unsent packet", and the client downloaded nothing.
+mvfst sends the acknowledgement of the server's Handshake flight after its
+Finished in the same packet; reading the Finished confirms the handshake and
+discards the Handshake space, whose packet numbers then start at zero, and
+the ACK that followed named packet 0 of the space that was gone. An ACK
+frame of a discarded packet number space is now ignored (the Handshake keys
+go at handshake confirmation, RFC 9001 section 4.9.2) instead of read as an
+acknowledgement of a packet never sent, in `http3/quic/recovery.go`, and
+`TestAckAfterTheHandshakeSpaceIsDiscarded` in `http3/quic/recovery_test.go`
+covers both that and a space still in use, where an acknowledgement of a
+packet never sent is still the PROTOCOL_VIOLATION RFC 9000 section 13.1
+makes it. With that fix, the only testcases that do not pass are the ones
+above.
+
+The CI job's peers stay quic-go, quiche and ngtcp2; mvfst is one
+`PEERS=mvfst` away, but four of its client's testcases fail as above.
 
 ## Layout
 
