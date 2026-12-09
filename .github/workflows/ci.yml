@@ -842,12 +842,13 @@ jobs:
   # golang:1.27 container with Debian's ffmpeg 7.1, as it runs locally, in
   # some three minutes. It runs in every full run rather than
   # on paths: the engine, http, tls and hub break it as easily as media/
-  # does. Non-blocking for now: it pulls the image and ffmpeg's packages,
-  # and the matrix is new to CI.
+  # does. Blocking: it has been green in every completed full run since the
+  # one failure on 2026-11-07, the h265-aac rtsp-tcp/rtsp-udp case, 124 runs
+  # ago, and run.sh retries the image pull and falls back to mirror.gcr.io,
+  # so a red job is fib's, not the registry's.
   media-interop:
     name: Media interop (ffmpeg)
     if: ${{ !(github.event_name == 'pull_request' || inputs.scope == 'quick' || startsWith(github.ref_name, 'ci-quick-')) }}
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -860,12 +861,11 @@ jobs:
   # echoed and a track each way, the same through fib's turnserver with
   # relay candidates only, and fib's DTLS against pion/dtls in both roles.
   # A module of its own (webrtc/interop) so that pion is never fib's
-  # dependency; plain go test, no Docker. Non-blocking for now, like the
-  # media checks above.
+  # dependency; plain go test, no Docker. Blocking: it has never failed in
+  # a full run since it was added, and it needs nothing but Go.
   webrtc-interop:
     name: WebRTC interop (pion)
     if: ${{ !(github.event_name == 'pull_request' || inputs.scope == 'quick' || startsWith(github.ref_name, 'ci-quick-')) }}
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
