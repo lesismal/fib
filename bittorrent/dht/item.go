@@ -32,6 +32,15 @@ type Item struct {
 	Salt []byte
 	Seq  int64
 	Sig  [64]byte
+	// Cas is the sequence number of the item this one replaces when it is
+	// put (BEP 44's compare and swap). Set by a writer that got an item,
+	// changed it and puts it back, to the sequence number it got: a node
+	// stores the put only if the sequence number it holds is Cas, so a
+	// writer does not overwrite a newer item another writer stored
+	// meanwhile. Put sends it for mutable items only, and leaves it out
+	// when nil; a sequence number of 0 is a value, not absence. It is not
+	// signed, and a get leaves it nil.
+	Cas *int64
 }
 
 // NewImmutableItem returns the immutable item of v, which it bencodes.
@@ -117,8 +126,8 @@ func (it *Item) Verify() error {
 		return ErrItemTooBig
 	}
 	if !it.Mutable() {
-		if len(it.Salt) > 0 || it.Seq != 0 {
-			return errors.New("dht: an immutable item has no salt or seq")
+		if len(it.Salt) > 0 || it.Seq != 0 || it.Cas != nil {
+			return errors.New("dht: an immutable item has no salt, seq or cas")
 		}
 		return nil
 	}

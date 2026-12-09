@@ -561,6 +561,84 @@ func TestHandleQueryItems(t *testing.T) {
 	}
 }
 
+// isCASMismatch reports whether err is BEP 44's error 301, the answer to a
+// put whose cas is not the sequence number the node holds.
+func isCASMismatch(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == ErrCodeCASMismatch
+}
+
+// Two writers of one key read the same item. The second writer's put
+// carries the sequence number it read, so the node, which already has the
+// first writer's newer item, refuses it with error 301.
+func TestPutSendsCas(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	salt := []byte("cas")
+	first, _ := NewMutableItem("first", salt, 1, key)
+	other, _ := NewMutableItem("other", salt, 2, key) // the other writer's put
+	stale, _ := NewMutableItem("stale", salt, 2, key) // ours, from a get of seq 1
+	cas := first.Seq
+	stale.Cas = &cas
+
+	var mu sync.Mutex
+	held := first // what the storage node holds
+	var puts []*args
+	n := newFakeNode(t, Config{}, func(to netip.AddrPort, q *msg) *msg {
+		id := remoteID(to)
+		r := &msg{R: &ret{ID: id[:], Token: []byte("tok")}}
+		mu.Lock()
+		defer mu.Unlock()
+		switch q.Q {
+		case "get":
+			// The node answers with what it holds; the other writer's put
+			// lands before ours does.
+			k, sig, seq, v := held.K, held.Sig, held.Seq, held.V
+			r.R.K, r.R.Sig, r.R.Seq, r.R.V = k[:], sig[:], &seq, v
+			held = other
+		case "put":
+			puts = append(puts, q.A)
+			if len(q.A.K) == 0 {
+				break // an immutable put, under a target this node lacks
+			}
+			var e *Error
+			switch {
+			case q.A.Cas != nil && *q.A.Cas != held.Seq:
+				e = ErrItemCASMismatch
+			case *q.A.Seq < held.Seq || *q.A.Seq == held.Seq && !bytes.Equal(q.A.V, held.V):
+				e = ErrItemSeqTooLow
+			}
+			if e != nil {
+				return &msg{Y: "e", E: e}
+			}
+		}
+		return r
+	})
+	n.AddNodes(NodeInfo{Addr: peerA})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if got, err := n.Put(ctx, stale); got != 0 || !isCASMismatch(err) {
+		t.Fatalf("stale put: %d, %v", got, err)
+	}
+	mu.Lock()
+	if len(puts) != 1 || puts[0].Cas == nil || *puts[0].Cas != cas {
+		t.Fatalf("stale put sent %+v", puts)
+	}
+	mu.Unlock()
+
+	// An immutable item carries no cas, and its put goes through.
+	im, _ := NewImmutableItem("immutable")
+	if got, err := n.Put(ctx, im); got != 1 || err != nil {
+		t.Fatalf("immutable put: %d, %v", got, err)
+	}
+	mu.Lock()
+	last := puts[len(puts)-1]
+	mu.Unlock()
+	if last.Cas != nil || len(last.K) != 0 {
+		t.Fatalf("immutable put sent cas %v, k %x", last.Cas, last.K)
+	}
+}
+
 func TestNodeQueriesErrors(t *testing.T) {
 	noSamples, oddSamples := peerA, peerB
 	n := newFakeNode(t, Config{}, func(to netip.AddrPort, q *msg) *msg {

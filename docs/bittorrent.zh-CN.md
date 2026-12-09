@@ -182,7 +182,9 @@ questionable、bad 三态（15 分钟），每个 bucket 有替补缓存，驱�
 查找是 Kademlia 的迭代查找，同时在途 `Alpha`（3）个查询：`FindNode`、`GetPeers`（peer 一到就交给回调）、
 `Announce`（之后向给了 token 的最近 K 个节点 announce）、`Get`、`GetMutable` 和 `Put`；`Ping` 与
 `SampleInfohashes` 只问一个节点。`Bootstrap` 从 `Config.Routers`（为 nil 时用 `DefaultRouters`）以及
-`AddNodes`、`AddTorrentNodes` 加入的节点开始；`State` 保存 ID 与路由表，供重启后恢复。
+`AddNodes`、`AddTorrentNodes` 加入的节点开始；`State` 保存 ID 与路由表，供重启后恢复。可变数据的 `Put`
+带上设置了的 `Item.Cas`，即 BEP 44 的比较并交换：节点只在它持有的序号等于该值时才存储，于是取到数据、
+改动后又带取到的序号放回的写者，不会覆盖其间另一个写者存的更新数据。
 
 BEP 42：外部地址已知时（`Config.PublicIP`，或由响应中 `ip` 键投票得出），ID 由它派生；`Config.EnforceNodeID`
 把 ID 与地址不符的节点挡在路由表外。BEP 43：`Config.ReadOnly` 的节点只查询、不响应。BEP 32：一个 `Node`
@@ -462,7 +464,7 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 位十六进制> go test -run TestDHTPubli
 | 41 | UDP Tracker Protocol Extensions | 完整 | `tracker` |
 | 42 | DHT Security Extension | 完整 | `dht` |
 | 43 | Read-only DHT Nodes | 完整 | `dht` |
-| 44 | Storing Arbitrary Data in the DHT | 完整，put 一方不带 `cas` | `dht` |
+| 44 | Storing Arbitrary Data in the DHT | 完整 | `dht` |
 | 47 | Padding Files and Extended File Attributes | 完整 | `metainfo` |
 | 48 | Tracker Protocol Extension: Scrape | 完整，不支持 full scrape | `tracker` |
 | 51 | DHT Infohash Indexing | 完整 | `dht` |
@@ -599,11 +601,14 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 位十六进制> go test -run TestDHTPubli
   最多返回 64 个值（IPv6 为 32）；BEP 51：20 个样本，间隔 6 小时。
 - **未知方法**带 `target` 或 `info_hash` 的按 find_node 应答，其余回错误 204。
 - **`k` 与签名为零的 put 视为不可变数据。**
+- **`cas` 由写者给出，不由 `Put` 推导**：`Item.Cas` 是调用方取到的序号，`Put` 原样发送。备选：像 anacrolix 的
+  `getput` 那样从 `Put` 自己的 token 查找里推出，调用方就不必设这个字段；但写入一个自己没有读到的序号（比如
+  时间戳）的写者，就会发送它能看到的那个最新序号，从而覆盖它本想保护的数据，而这正是 `cas` 要防的丢更新。
 - **版本 `v` = `"FB\x00\x01"`**（未登记的客户端代码）。
 - **BEP 42 投票**至少需要 3 个不同投票 IP，最多保留 64 个；`Config.ID` 设定的 ID 永不改变；`EnforceNodeID`
   默认关闭。
 - **token**：对请求方 IP 做 HMAC-SHA1，取 8 字节。
-- **未做**：BEP 33，以及 put 时的 `cas`。
+- **未做**：BEP 33。
 
 ### 客户端（bittorrent 包）
 

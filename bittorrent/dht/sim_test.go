@@ -418,6 +418,61 @@ func TestSimItems(t *testing.T) {
 	}
 }
 
+// Two writers of one key read the same item. Both put a higher sequence
+// number; the one whose put arrives second is refused on every node,
+// because the item it would replace is not the one it read: its cas is the
+// sequence number the first one has already replaced. The sequence number
+// alone would let it overwrite the newer item.
+func TestSimTwoWritersCAS(t *testing.T) {
+	s := newSimNet(t, 8)
+	nodes := s.build(t, 100, lossless)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, priv, _ := ed25519.GenerateKey(nil)
+	salt := []byte("writers")
+	first, _ := NewMutableItem("v1", salt, 1, priv)
+	if n, err := nodes[3].Put(ctx, first); err != nil || n < K/2 {
+		t.Fatalf("put the first item: %d, %v", n, err)
+	}
+	// Both writers read the item at seq 1.
+	a, err := nodes[4].GetMutable(ctx, first.K, salt)
+	if err != nil || a.Seq != 1 {
+		t.Fatalf("writer a reads: %+v, %v", a, err)
+	}
+	b, err := nodes[5].GetMutable(ctx, first.K, salt)
+	if err != nil || b.Seq != 1 {
+		t.Fatalf("writer b reads: %+v, %v", b, err)
+	}
+	// Writer a puts seq 2 with cas 1.
+	ac := a.Seq
+	second, _ := NewMutableItem("v2", salt, ac+1, priv)
+	second.Cas = &ac
+	if n, err := nodes[4].Put(ctx, second); err != nil || n < K/2 {
+		t.Fatalf("writer a puts: %d, %v", n, err)
+	}
+	// Every node holds the newer item now, so wherever writer b's put goes
+	// it meets that one. (Writer a's own targets would do as well, but which
+	// nodes those are depends on the lookups.)
+	now := time.Now()
+	for _, n := range nodes {
+		n.mu.Lock()
+		_ = n.items.put(second, nil, now)
+		n.mu.Unlock()
+	}
+	// Writer b, from its read of seq 1, puts seq 3, a sequence number a
+	// timestamp would give it: only the cas stops it.
+	bc := b.Seq
+	third, _ := NewMutableItem("v3", salt, bc+2, priv)
+	third.Cas = &bc
+	if n, err := nodes[5].Put(ctx, third); n != 0 || !isCASMismatch(err) {
+		t.Fatalf("stale put: %d, %v", n, err)
+	}
+	if got, err := nodes[6].GetMutable(ctx, first.K, salt); err != nil || got.Seq != 2 || string(got.V) != "2:v2" {
+		t.Fatalf("after the stale put: %+v, %v", got, err)
+	}
+}
+
 // Nodes that enforce BEP 42 leave out nodes whose IDs do not match their
 // addresses, and still find each other.
 func TestSimEnforceNodeID(t *testing.T) {
