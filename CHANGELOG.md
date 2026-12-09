@@ -287,3 +287,12 @@ uploads and downloads.
   goroutine recorded it stayed counted as in flight for good, so that peer was never dialed again
   (a download could stall one piece short after a recheck). The attempt now ends, and the
   candidate backs off as after any early disconnect.
+
+### Changed: the WebRTC and media interop CI jobs are blocking
+
+- **CI**: `webrtc-interop` and `media-interop` drop `continue-on-error: true`, so a failure fails
+  the CI run and the README badge instead of leaving the run green with a red job in its log. Both
+  had been green in every completed full run since the single media-interop failure on 2026-11-07
+  (124 runs), the condition `docs/roadmap.md` set for making them blocking; `media/interop/run.sh`
+  still retries its image pull and falls back to `mirror.gcr.io`, and the pion tests need nothing
+  but Go.
