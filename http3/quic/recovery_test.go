@@ -7,11 +7,12 @@ import (
 )
 
 // A packet can discard its own space: a server confirms the handshake when it
-// reads the client's Finished, and the ACK frame that mvfst puts after it in
-// the same packet then acknowledges Handshake packets that are gone. Their
-// numbers mean nothing once the space is discarded (RFC 9001 section 4.9.1),
-// so the acknowledgement is ignored rather than read as one of packets never
-// sent (RFC 9000 section 19.3.1), which closed the connection.
+// reads the client's Finished and gives up its Handshake keys then (RFC 9001
+// section 4.9.2), and the ACK frame that mvfst puts after it in the same
+// packet then acknowledges Handshake packets that are gone. Their numbers
+// mean nothing once the space is discarded, so the acknowledgement is ignored
+// rather than read as one of packets never sent (RFC 9000 section 13.1),
+// which closed the connection.
 func TestAckAfterTheHandshakeSpaceIsDiscarded(t *testing.T) {
 	c := frameConn(t)
 	hs := &c.spaces[spaceHandshake]

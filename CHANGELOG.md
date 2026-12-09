@@ -62,8 +62,9 @@
   space that was already gone. Its numbers started at zero again, so the server took it for an
   acknowledgement of a packet never sent and closed the connection with PROTOCOL_VIOLATION before
   the mvfst client could download anything. An acknowledgement of a discarded space is ignored
-  (RFC 9001 section 4.9.1), as one in a packet of a discarded space already was; in a space still
-  in use it is the violation RFC 9000 section 19.3.1 makes it.
+  (the Handshake keys go at handshake confirmation, RFC 9001 section 4.9.2), as one in a packet of
+  a discarded space already was; in a space still in use it is the violation of RFC 9000 section
+  13.1 when the packet was never sent.
 
 ### Security: low-severity fixes from the same scan
 

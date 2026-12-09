@@ -402,11 +402,16 @@ server with fib's client.
 
 None of the failures is fib's:
 
-1. `multiplexing`: mvfst's client sends the files of a testcase one after
-   another on the one connection: it had sent 1207 requests and finished
-   1017 downloads of the 2000 when the testcase's 60-second limit ran out.
-   fib's server answers each as it comes, and fib's own client downloads the
-   2000 files from mvfst's server in one go, so the timeout is the client's.
+1. `multiplexing`: mvfst's client fetches the list in parallel, not one at a
+   time — `hq` takes `-path` as "a comma separated list of paths to fetch in
+   parallel", `-sequential` defaults to false, and the endpoint passes no such
+   flag — and it started 1014 requests in its first burst. It got through
+   only 1017 of the testcase's 1999 files before the 60-second limit, and
+   194 of its downloads went to stdout instead of a file (`Can not write
+   output to file '/downloads/…'`). The same fib server passes the same
+   testcase with quic-go's client on the same host in 7 seconds, and it
+   passed with quic-go's and ngtcp2's clients in the run in the section
+   above, so the timeout is the client's.
 2. `resumption` and `zerortt`: mvfst's own entrypoint breaks its path list.
    `run_endpoint.sh` line 50 (line 46 for `resumption`) is
    `INVOCATIONS=$(${INVOCATIONS//,/ })`, a command substitution that *runs*
@@ -429,12 +434,14 @@ mvfst sends the acknowledgement of the server's Handshake flight after its
 Finished in the same packet; reading the Finished confirms the handshake and
 discards the Handshake space, whose packet numbers then start at zero, and
 the ACK that followed named packet 0 of the space that was gone. An ACK
-frame of a discarded packet number space is now ignored (RFC 9001 section
-4.9.1) instead of read as an acknowledgement of a packet never sent, in
-`http3/quic/recovery.go`, and `TestAckAfterTheHandshakeSpaceIsDiscarded` in
-`http3/quic/recovery_test.go` covers both that and a space still in use, where
-it is still the violation RFC 9000 section 19.3.1 makes it. With that fix,
-the only testcases that do not pass are the ones above.
+frame of a discarded packet number space is now ignored (the Handshake keys
+go at handshake confirmation, RFC 9001 section 4.9.2) instead of read as an
+acknowledgement of a packet never sent, in `http3/quic/recovery.go`, and
+`TestAckAfterTheHandshakeSpaceIsDiscarded` in `http3/quic/recovery_test.go`
+covers both that and a space still in use, where an acknowledgement of a
+packet never sent is still the PROTOCOL_VIOLATION RFC 9000 section 13.1
+makes it. With that fix, the only testcases that do not pass are the ones
+above.
 
 The CI job's peers stay quic-go, quiche and ngtcp2; mvfst is one
 `PEERS=mvfst` away, but four of its client's testcases fail as above.
