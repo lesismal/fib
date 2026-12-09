@@ -309,6 +309,18 @@ _, err = io.Copy(w, r)
   announce 一次，没有 peer 时每分钟一次；双向 `PORT`）、PEX（每个 peer 每分钟一条）、本地服务发现（BEP 14，
   IPv4）、磁力链接的 `x.pe`、`AddPeers` 和 `Config.PeerSources`；私有 torrent 只用它的 tracker。web seed（BEP 19）
   经 fib/http 客户端用 range 请求提供整个分片。
+- **DHT 节点状态跨重启**：`Client.DHTState()` 返回一小段带版本号的 bencode 数据，含每个 DHT 节点的 ID 和它
+  路由表中的节点（`dht.State`）；下次启动时 `Config.DHTState` 把它交回：各节点取其中的 ID，并从保存的节点
+  bootstrap，替代 `Config.DHT.Routers`，所以重启既不需要 router，也不用等它们的查找。解不开或版本更新的状态以
+  包装 `ErrDHTState` 的 `EventError` 报告，节点照旧从 router bootstrap。与快速续传数据一样，状态由调用方保存：
+  客户端运行期间或 `Client.Close` 之后存下即可。
+
+  ```go
+  state, _ := c.DHTState()
+  os.WriteFile(statePath, state, 0o644)
+  // 重启时：
+  c, _ = bittorrent.NewClient(bittorrent.Config{DataDir: "downloads", DHTState: state})
+  ```
 - **tracker、peer 来源和 web seed 的当前状态**：`Torrent.Trackers()` 按 tier 顺序为 torrent 的 announce-list
   中每个 URL 返回一个 `TrackerInfo`（`URL`、`Tier`），带其 announce 状态（`TrackerStatus`）：`Updating`、`Last`、
   `Err`（应答时为 nil；拒绝的原因在 `*tracker.Error` 里）、`Warning`、连续失败次数 `Fails`、`Next`（torrent 不运行
@@ -424,7 +436,7 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 位十六进制> go test -run TestDHTPubli
 | BEP | 标题 | 状态 | 包 |
 | --- | --- | --- | --- |
 | 3 | The BitTorrent Protocol Specification | 完整 | `bencode`、`metainfo`、`tracker`、`peer`、`bittorrent` |
-| 5 | DHT Protocol | 完整（含 torrent 的 `nodes` 键、`port` 消息与保留位）；客户端尚不持久化节点状态 | `dht`、`metainfo`、`peer`、`bittorrent` |
+| 5 | DHT Protocol | 完整（含 torrent 的 `nodes` 键、`port` 消息与保留位）；客户端可跨重启保留节点状态（`Client.DHTState`、`Config.DHTState`） | `dht`、`metainfo`、`peer`、`bittorrent` |
 | 6 | Fast Extension | 完整（用 BEP 的测试向量验证） | `peer` |
 | 7 | IPv6 Tracker Extension | 完整 | `tracker`、`bittorrent` |
 | 9 | Extension for Peers to Send Metadata Files | 完整（ut_metadata、磁力链接） | `peer`、`metainfo` |
@@ -638,6 +650,11 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 位十六进制> go test -run TestDHTPubli
 - **做种时按上传速度 unchoke**（libtorrent 的 fastest_upload），而非轮转；完整做种时断开做种者和只上传的 peer；
   候选 peer 失败后在 2 秒 << 失败次数后重试，失败 6 次即丢弃（手动加入的除外）。
 - **`Reader` 提升了未选中文件的分片优先级时**，`Done()` 重新打开，直到这些分片到齐。
+- **DHT 状态同样是调用方保存的一段字节**（`Client.DHTState` / `Config.DHTState`），理由与续传数据相同：
+  存在哪、何时存由调用方决定。它的节点替代而不是加入 `Config.DHT.Routers`，这样重启才真正不经过 router；
+  状态里的节点若全都不在了，节点只能靠 torrent 的节点和听到的 `PORT` 消息继续扩充。备选：客户端定时和
+  `Close` 时写 `Config.DataDir` 下的文件（libtorrent 的 session state），那会把状态绑在客户端看不到的写入策略上；
+  或者直接传递 `dht.State`（每个地址族一个），把版本号和两族合一的数据留给调用方。
 - **快速续传数据是调用方保存的一段字节**（`ResumeData` / `AddOptions.Resume`），而不是客户端写的文件：
   调用方（fit）本来就持久化自己的 torrent 列表，存在哪、何时存由它决定。备选：在 `Config` 里配续传目录，由客户端写。
 - **快速续传信任大小和修改时间**（存储报告的纳秒值），与 libtorrent 相同；同样文件戳下的原地修改发现不了，

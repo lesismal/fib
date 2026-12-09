@@ -123,6 +123,15 @@ type Config struct {
 	DHT dht.Config
 	// DHTIPv6 runs a second DHT node for IPv6 (BEP 32) on the same port.
 	DHTIPv6 bool
+	// DHTState is the DHT nodes' state, as Client.DHTState returned it
+	// from an earlier run: each node takes its ID from it, and the nodes
+	// of its routing table, when it has any, in place of
+	// Config.DHT.Routers, so that a restart neither bootstraps from the
+	// routers nor waits for their lookups. A state that does not decode,
+	// or is of a newer version, is reported as an EventError wrapping
+	// ErrDHTState, and the nodes bootstrap as without it. Unused with
+	// DisableDHT.
+	DHTState []byte
 	// PeerSources are more sources of peers, beside trackers, the DHT and
 	// LSD, for torrents that are not private.
 	PeerSources []PeerSource
@@ -569,15 +578,42 @@ func (c *Client) startDHT() error {
 			cfg.Filter = f
 		}
 	}
-	n, err := dht.New(cfg)
+	v4, v6, err := decodeDHTState(c.cfg.DHTState)
+	if err != nil {
+		// The state is only a shortcut for the routers: bootstrap from
+		// them as without it, and say why it was not used.
+		c.emit(Event{Type: EventError, Err: fmt.Errorf("%w: %v", ErrDHTState, err)})
+	}
+	// Each node takes the ID of its state, and the nodes of its state in
+	// place of the routers: a restart bootstraps from the nodes that were
+	// in the table last time.
+	cfg4, cfg6 := cfg, cfg
+	cfg6.IPv6 = true
+	if v4 != nil {
+		cfg4.ID = v4.ID
+		if len(v4.Nodes) > 0 {
+			cfg4.Routers = []string{}
+		}
+	}
+	if v6 != nil {
+		cfg6.ID = v6.ID
+		if len(v6.Nodes) > 0 {
+			cfg6.Routers = []string{}
+		}
+	}
+	n, err := dht.New(cfg4)
 	if err != nil {
 		return err
 	}
+	if v4 != nil {
+		n.AddNodes(v4.Nodes...)
+	}
 	c.dht4 = n
 	if c.cfg.DHTIPv6 {
-		cfg6 := cfg
-		cfg6.IPv6 = true
 		if n6, err := dht.New(cfg6); err == nil {
+			if v6 != nil {
+				n6.AddNodes(v6.Nodes...)
+			}
 			c.dht6 = n6
 		}
 	}

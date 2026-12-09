@@ -62,7 +62,6 @@
 | BitTorrent 客户端：`proof_layers` > 0 时返回的 BEP 52 证明 | 已知边界 | 客户端请求哈希时 `proof_layers` 为 0，并用自己的 piece layer 应答 hash request；带证明层的请求所附的 uncle 依据的是对 libtorrent 语义的推测，互通测试里 libtorrent 和 anacrolix 都没有请求过 | S | 出现请求证明的 peer，或有这样的 libtorrent 互通用例 |
 | BitTorrent 客户端：BEP 16（超级做种）、BEP 40（canonical peer priority）、ut_holepunch（BEP 55） | 有意不做 | 超级做种只对 peer 很少的 torrent 的首个做种者有用；canonical priority 决定连接名额紧张时保留哪些 peer，`MaxConns` 与拨号退避已够用；打洞需要双方都能连上的中继 peer，且只对都在 NAT 后的两个 peer 有用；端口可达的客户端用不到它 | 各 M | 冷门内容的首个做种者；受连接名额限制的 swarm；大量互相连不上的 NAT 后 peer |
 | BitTorrent 客户端：BEP 30（merkle torrent） | 有意不做 | 已被 BEP 52 的逐文件 merkle 树取代，客户端支持后者；用过 BEP 30 的 torrent 和客户端都很少 | M | 不会 |
-| BitTorrent 客户端：持久化 DHT 节点状态、快速续传文件 | 计划中 | `dht.Node.State` 与 `AddNodes` 能保存和恢复路由表，但客户端还没把它们存下来，每次启动都要从 router bootstrap；没有续传文件，每个加入的 torrent 都要做哈希校验，即把数据完整读一遍 | 各 S | 需要快速重启，或做种的 torrent 很多 |
 | BitTorrent 客户端：IPv6 的本地服务发现 | 有意不做 | fib 没有组播 binding，LSD 用标准库的 IPv4 `net.ListenMulticastUDP`；IPv6 LSD（ff15::efc0:988f）需要另一个 socket，实际部署也少 | S | 纯 IPv6 的局域网 |
 | WebSocket 广播的发送队列 | 已缓解 | 默认无上限（只有 `MaxWriteQueueBytes`／`SetWriteQueueLimit` 可开）；对端长期不读要靠应用层心跳断开 | — | 见 `guide.zh-CN.md` 的广播一节 |
 | TLS 1.3 后量子：按混合组 share 的大小预先分配握手缓冲区 | 计划中 | ML-KEM 混合组让每次客户端握手多分配约 46 KiB。其中 21.5 KiB 在 crypto/mlkem 里；约 24 KiB 是 fib 自己的握手缓冲区（`serverHS.flight`、`clientHS.certificate`、`builder.raw`、`appendRecord` 等），share 大了 1.2 KB，这些缓冲区因此跨到更大的尺寸档或要重新分配，可以预先按大小分配。测量结果见 `docs/dev-plan.zh-CN.md` | S–M | 压测任务做 TLS 握手时（热路径：改前改后都要测） |
