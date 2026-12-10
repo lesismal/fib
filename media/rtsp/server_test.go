@@ -24,6 +24,13 @@ import (
 
 const testTimeout = 10 * time.Second
 
+// udpSettle is how long a player over UDP must have taken no packet before
+// the test compares what it got. A reorder buffer, the player's or a
+// recorder's, holds a packet up to its delay (rtpcodec.DefaultReorderDelay,
+// 100 ms) before giving up on the one before it, so a shorter quiet could be
+// the lull before packets it holds come.
+const udpSettle = 300 * time.Millisecond
+
 // run makes an engine with bindings, or only dials when there are none,
 // and runs it until the test ends.
 func run(t *testing.T, bindings ...fib.Binding) *fib.Engine {
@@ -116,6 +123,19 @@ func testPackets(n int) []*av.Packet {
 	return pkts
 }
 
+// moreKeyframes returns n video keyframes after the last packet of pkts,
+// 40 ms apart in media time, with data of their own.
+func moreKeyframes(pkts []*av.Packet, n int) []*av.Packet {
+	after := pkts[len(pkts)-1].DTS
+	out := make([]*av.Packet, n)
+	for i := range out {
+		at := after + time.Duration(i+1)*40*time.Millisecond
+		nal := append([]byte{0x65}, bytes.Repeat([]byte{byte(0xd0 + i)}, 4000+i)...)
+		out[i] = &av.Packet{Track: 0, DTS: at, PTS: at, Keyframe: true, Data: h264.AppendAVCC(nil, nal)}
+	}
+	return out
+}
+
 // sink records what a subscription or a client gets.
 type sink struct {
 	mu     sync.Mutex
@@ -123,6 +143,8 @@ type sink struct {
 	pkts   []*av.Packet
 	closed []error
 	cond   chan struct{}
+	// last is when a packet last came, for waitQuiet.
+	last time.Time
 }
 
 func newSink() *sink { return &sink{cond: make(chan struct{}, 1)} }
@@ -144,6 +166,7 @@ func (s *sink) OnTracks(tracks []*av.Track) {
 func (s *sink) OnPacket(pkt *av.Packet) {
 	s.mu.Lock()
 	s.pkts = append(s.pkts, pkt)
+	s.last = time.Now()
 	s.mu.Unlock()
 	s.poke()
 }
@@ -177,6 +200,40 @@ func (s *sink) wait(t *testing.T, what string, cond func(s *sink) bool) {
 	}
 }
 
+// waitQuiet waits until no packet has come for d, so that a snapshot of the
+// sink is what the player got, and not only what it had when the test
+// looked. The reorder buffers of a UDP player and of a recorder hold a
+// packet up to their delay before giving up on the one before it, so d has
+// to be longer than that delay.
+func (s *sink) waitQuiet(t *testing.T, d time.Duration) {
+	t.Helper()
+	deadline := time.After(testTimeout)
+	for {
+		s.mu.Lock()
+		unseen := s.last.IsZero()
+		var idle time.Duration
+		if !unseen {
+			idle = time.Since(s.last)
+		}
+		s.mu.Unlock()
+		if !unseen && idle >= d {
+			return
+		}
+		wait := d
+		if !unseen {
+			wait = d - idle
+		}
+		select {
+		case <-s.cond:
+		case <-time.After(wait):
+		case <-deadline:
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			t.Fatalf("timed out waiting for %v of quiet: %d tracks, %d packets, closed %v", d, len(s.tracks), len(s.pkts), s.closed)
+		}
+	}
+}
+
 func (s *sink) config() ClientConfig {
 	return ClientConfig{OnTracks: s.OnTracks, OnPacket: s.OnPacket, OnClose: s.OnClose}
 }
@@ -192,20 +249,26 @@ func publishHub(t *testing.T, h *hub.Hub, path string) *hub.Publisher {
 	return pub
 }
 
-// checkSame checks that got carries packets of want in order from some
-// point on, by data, with times shifted by one offset, and that video
-// starts with a keyframe.
-func checkSame(t *testing.T, want, got []*av.Packet) {
-	t.Helper()
-	byTrack := func(pkts []*av.Packet, track int) []*av.Packet {
-		var out []*av.Packet
-		for _, p := range pkts {
-			if p.Track == track {
-				out = append(out, p)
-			}
+// byTrack returns the packets of one track.
+func byTrack(pkts []*av.Packet, track int) []*av.Packet {
+	var out []*av.Packet
+	for _, p := range pkts {
+		if p.Track == track {
+			out = append(out, p)
 		}
-		return out
 	}
+	return out
+}
+
+// checkPackets checks that got carries packets of want in order from some
+// point on, by data, with times shifted by one offset, and that video starts
+// with a keyframe. With lossy, the drops of UDP are allowed: video that
+// follows a gap starts at a keyframe of want, since a player waits for the
+// next one once a datagram is lost (see the package documentation), and
+// audio may skip any packet. Otherwise every packet after the start must be
+// there.
+func checkPackets(t *testing.T, want, got []*av.Packet, lossy bool) {
+	t.Helper()
 	for track := range 2 {
 		w, g := byTrack(want, track), byTrack(got, track)
 		if len(g) == 0 {
@@ -218,17 +281,44 @@ func checkSame(t *testing.T, want, got []*av.Packet) {
 		if i < 0 {
 			t.Fatalf("track %d: first packet not sent", track)
 		}
+		offset := g[0].PTS - w[i].PTS
 		w = w[i:]
-		offset := g[0].PTS - w[0].PTS
-		for i := range min(len(g), len(w)) {
-			if !bytes.Equal(g[i].Data, w[i].Data) {
-				t.Fatalf("track %d packet %d differs", track, i)
+		pos := -1 // the index in w of the packet got last took
+		for n, p := range g {
+			j := slices.IndexFunc(w[pos+1:], func(q *av.Packet) bool { return bytes.Equal(q.Data, p.Data) })
+			if j < 0 {
+				t.Fatalf("track %d: packet %d was not sent after the one before it", track, n)
 			}
-			if d := g[i].PTS - w[i].PTS - offset; d < -time.Millisecond || d > time.Millisecond {
-				t.Fatalf("track %d packet %d pts %v, want %v", track, i, g[i].PTS-offset, w[i].PTS)
+			j += pos + 1
+			if n > 0 && j > pos+1 {
+				if !lossy {
+					t.Fatalf("track %d packet %d differs", track, n)
+				}
+				if track == 0 && !p.Keyframe {
+					t.Fatalf("track 0: video went on at packet %d, not a keyframe, after a lost one", j)
+				}
 			}
+			if d := p.PTS - w[j].PTS - offset; d < -time.Millisecond || d > time.Millisecond {
+				t.Fatalf("track %d packet %d pts %v, want %v", track, n, p.PTS-offset, w[j].PTS)
+			}
+			pos = j
 		}
 	}
+}
+
+// checkSame checks that got carries packets of want in order from some
+// point on, by data, with times shifted by one offset, and that video
+// starts with a keyframe.
+func checkSame(t *testing.T, want, got []*av.Packet) {
+	t.Helper()
+	checkPackets(t, want, got, false)
+}
+
+// checkUDP checks what a player over UDP may get: checkSame, except that
+// the packets the transport may lose are allowed.
+func checkUDP(t *testing.T, want, got []*av.Packet) {
+	t.Helper()
+	checkPackets(t, want, got, true)
 }
 
 // TestPublishAndPlay publishes with a Client into a Server, and plays the
@@ -262,8 +352,9 @@ func TestPublishAndPlay(t *testing.T) {
 				t.Fatal(err)
 			}
 			pkts := testPackets(60)
+			half := len(pkts) / 2
 			// Half before the player comes, from the GOP cache, half after.
-			for _, p := range pkts[:len(pkts)/2] {
+			for _, p := range pkts[:half] {
 				if err := pub.WritePacket(p); err != nil {
 					t.Fatal(err)
 				}
@@ -278,14 +369,55 @@ func TestPublishAndPlay(t *testing.T) {
 			}
 			defer player.Close()
 			s.wait(t, "tracks", func(s *sink) bool { return len(s.tracks) > 0 })
-			for _, p := range pkts[len(pkts)/2:] {
+			live, extra := pkts[half:], 0
+			if tc.play == TransportUDP {
+				// A player over UDP whose video the socket refused waits
+				// for the next keyframe (see the package documentation), so
+				// a stream that ended before another one would leave it
+				// with no video at all. A live stream goes on with
+				// keyframes; this one ends with a few, spaced out in wall
+				// time, for the player to start at one if it missed the
+				// others.
+				extra = 3
+				pkts = append(pkts, moreKeyframes(pkts, extra)...)
+				live = pkts[half:]
+			}
+			for i, p := range live {
 				_ = pub.WritePacket(p)
-				time.Sleep(2 * time.Millisecond)
+				if i >= len(live)-extra {
+					time.Sleep(100 * time.Millisecond)
+				} else {
+					time.Sleep(2 * time.Millisecond)
+				}
 			}
 			last := pkts[len(pkts)-1]
-			s.wait(t, "packets", func(s *sink) bool {
+			lastArrived := func(s *sink) bool {
 				return slices.ContainsFunc(s.pkts, func(p *av.Packet) bool { return bytes.Equal(p.Data, last.Data) && p.Track == last.Track })
-			})
+			}
+			if tc.play == TransportTCP {
+				s.wait(t, "packets", lastArrived)
+			} else {
+				// A datagram the player's socket refuses is lost, and the
+				// last packet of the stream may be one of them, so wait
+				// for it or for both tracks and a quiet receiver, and then
+				// for the quiet: the player's reorder buffer may still hold
+				// packets when the last one lands.
+				s.wait(t, "packets", func(s *sink) bool {
+					if lastArrived(s) {
+						return true
+					}
+					video, audio := false, false
+					for _, p := range s.pkts {
+						if p.Track == 0 {
+							video = true
+						} else {
+							audio = true
+						}
+					}
+					return video && audio && time.Since(s.last) >= udpSettle
+				})
+				s.waitQuiet(t, udpSettle)
+			}
 			s.mu.Lock()
 			got := slices.Clone(s.pkts)
 			tracks := s.tracks[0]
@@ -293,11 +425,15 @@ func TestPublishAndPlay(t *testing.T) {
 			if len(tracks) != 2 || tracks[0].Width != 640 || tracks[1].SampleRate != 48000 {
 				t.Fatalf("tracks %+v %+v", tracks[0], tracks[1])
 			}
-			checkSame(t, pkts, got)
+			if tc.play == TransportTCP {
+				checkSame(t, pkts, got)
+			} else {
+				checkUDP(t, pkts, got)
+			}
 			// Over TCP the player starts with the cached GOP; over UDP,
 			// which cannot take its burst, at the next keyframe.
 			first := got[0]
-			cached := slices.ContainsFunc(pkts[:len(pkts)/2], func(p *av.Packet) bool {
+			cached := slices.ContainsFunc(pkts[:half], func(p *av.Packet) bool {
 				return p.Track == first.Track && bytes.Equal(p.Data, first.Data)
 			})
 			if cached != (tc.play == TransportTCP) {
