@@ -954,6 +954,13 @@ func (n *Node) call(ctx context.Context, addr netip.AddrPort, q string, a *args)
 	if addr.Addr().Is4() == n.cfg.IPv6 {
 		return nil, errors.New("dht: address of the wrong family for the node")
 	}
+	// A call whose context is done already returns its error without
+	// sending. An answer that arrives at once would otherwise race the
+	// context in the select below, where either case can win, so the same
+	// call could answer with the context's error or with the answer.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ch := make(chan result, 1)
 	n.query(addr, q, a, queryOpts{retries: n.cfg.QueryRetries}, func(m *msg, err error) { ch <- result{m, err} })
 	select {

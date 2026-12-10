@@ -645,8 +645,10 @@ func TestNodeQueriesErrors(t *testing.T) {
 		id := remoteID(to)
 		r := &msg{R: &ret{ID: id[:]}}
 		switch {
-		case q.Q == "ping":
-			// An "ip" of the other family is no vote.
+		case q.Q == "ping" && to == noSamples:
+			// An "ip" of the other family is no vote. Only the pinged
+			// peer answers, so peerC, the silent one the canceled call
+			// goes to, does not race that call with an answer.
 			r.IP = appendCompactAddr(nil, peer6)
 		case to == oddSamples:
 			b := []byte("1234567")
@@ -682,6 +684,53 @@ func TestNodeQueriesErrors(t *testing.T) {
 	cancelDone()
 	if _, err := n.Ping(done, peerC); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+// A call whose context is done before it starts returns the context's error
+// and sends nothing, even when the peer would answer at once. Were it sent,
+// the answer could be in the call before it waits, and the select would
+// pick between the answer and the context and could return either.
+func TestCallWithDoneContext(t *testing.T) {
+	var n *Node
+	var sent atomic.Int32
+	cfg := Config{
+		Routers: []string{},
+		// Send answers on the sending goroutine, so the answer is in the
+		// call before it waits, as an answer that arrives at once is.
+		Send: func(to netip.AddrPort, b []byte) {
+			sent.Add(1)
+			q, err := parseMsg(b)
+			if err != nil || q.Y != "q" || n == nil {
+				return
+			}
+			id := remoteID(to)
+			n.HandleDatagram(to, (&msg{T: q.T, Y: "r", R: &ret{ID: id[:]}}).encode())
+		},
+	}
+	var err error
+	n, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = n.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := 0; i < 100; i++ {
+		if _, err := n.Ping(ctx, peerA); !errors.Is(err, context.Canceled) {
+			t.Fatalf("call %d with a done context: %v", i, err)
+		}
+	}
+	if got := sent.Load(); got != 0 {
+		t.Fatalf("%d queries sent with a done context", got)
+	}
+	// The peer answers at once for a call that does wait, so the check
+	// above is not passing for want of an answer.
+	if id, err := n.Ping(context.Background(), peerA); err != nil || id != remoteID(peerA) {
+		t.Fatalf("live call: %v, %v", id, err)
+	}
+	if got := sent.Load(); got != 1 {
+		t.Fatalf("%d queries sent for the live call, want 1", got)
 	}
 }
 

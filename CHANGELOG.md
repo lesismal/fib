@@ -331,6 +331,12 @@ uploads and downloads.
   MaxConcurrentStreams(1)`. The test now waits for the handler itself to report its start, and runs
   the handlers on a pool it can see, so that a waiting call's handler handed to the pool before the
   reset one's returns is caught rather than raced.
+- **dht**: `TestNodeQueriesErrors` failed now and then with `<nil>` at its last assertion, a `Ping`
+  whose context was canceled before the call. The test's fake peer answered every ping, so the
+  answer to the "silent" peer could be waiting when the call started to wait, and the call's select
+  picked between the answer and the done context and could return either. `Node.call` now returns
+  the context's error without sending a query when the context is done already, and the fake peer
+  answers only the address the test pings, so the assertion is deterministic.
 
 ### Changed: the WebRTC and media interop CI jobs are blocking
 
