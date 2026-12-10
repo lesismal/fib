@@ -3,13 +3,13 @@
 
 > 生成于 / Generated 2026-12-11T05:55 · 生成人 / by lesismal
 
-**完成率 / complete 84.4%** (54/64) · 进行中 / doing 1 · 未开始 / todo 9 · 阻塞 / blocked 0 · 已延期 / overdue 0 · 本期完成 / done in period 54
+**完成率 / complete 85.9%** (55/64) · 进行中 / doing 0 · 未开始 / todo 9 · 阻塞 / blocked 0 · 已延期 / overdue 0 · 本期完成 / done in period 55
 
 ## 里程碑流程 / Milestone flow
 
 ```mermaid
 flowchart LR
-  M1["M1 Stabilize CI and the taskpool rework<br/>80% · 12-13"]:::active
+  M1["M1 Stabilize CI and the taskpool rework<br/>100% · 12-13"]:::done
   M2["M2 fit's open fib requests<br/>100% · 01-10"]:::done
   M1 --> M2
   M3["M3 Benchmark coverage for unmeasured hot paths<br/>0% · 02-14"]:::active
@@ -43,7 +43,7 @@ flowchart LR
 
 | 编号 / ID | 名称 / Title | 状态 / Status | 进度 / Progress | 负责人 / Owner | 截止 / Due | 偏差(天) / Slip (days) |
 |---|---|---|---|---|---|---|
-| M1 | Stabilize CI and the taskpool rework | 进行中 / active | ████████░░ 80% (4/5) | lesismal | 2026-12-13 |  |
+| M1 | Stabilize CI and the taskpool rework | 已完成 / done | ██████████ 100% (5/5) | lesismal | 2026-12-13 | -2 |
 | M2 | fit's open fib requests | 已完成 / done | ██████████ 100% (8/8) | lesismal | 2027-01-10 | -33 |
 | M3 | Benchmark coverage for unmeasured hot paths | 进行中 / active | ░░░░░░░░░░ 0% (0/6) | lesismal | 2027-02-14 |  |
 | M4 | Optimize partially optimized paths | 计划中 / planned | ░░░░░░░░░░ 0% (0/3) | lesismal | 2027-03-14 |  |
@@ -65,6 +65,7 @@ gantt
   axisFormat %m-%d
   section M1
   M1-T01 Benchmark ModeAdaptive's wait… :done, m1t01, 2026-12-07, 2026-12-07
+  M1-T02 Fix the intermittent tests CI… :done, m1t02, 2026-12-07, 2026-12-11
   M1-T03 Measure send-queue buffer sha… :done, m1t03, 2026-12-07, 2026-12-07
   M1-T04 ModeAdaptive  submissions spi… :done, m1t04, 2026-12-07, 2026-12-07
   M1-T05 Work merged from origin/main … :done, m1t05, 2026-12-06, 2026-12-08
@@ -90,7 +91,7 @@ gantt
 | 编号 / ID | 名称 / Title | 状态 / Status | 负责人 / Owner | 开始 / Start | 截止 / Due | 完成 / Finished | 偏差(天) / Slip (days) |
 |---|---|---|---|---|---|---|---|
 | M1-T01 | Benchmark ModeAdaptive's waiter list against b9eeb02 on the benchmark host | 已完成 / done | lesismal | 2026-12-07 |  | 2026-12-07 |  |
-| M1-T02 | Fix the intermittent tests CI has reported this week | 待审核 / review | lesismal | 2026-12-07 |  |  |  |
+| M1-T02 | Fix the intermittent tests CI has reported this week | 已完成 / done | lesismal | 2026-12-07 |  | 2026-12-11 |  |
 | M1-T03 | Measure send-queue buffer shaping and default Date on HTTP/2 and HTTP/3 | 已完成 / done | lesismal | 2026-12-07 |  | 2026-12-07 |  |
 | M1-T04 | ModeAdaptive: submissions spill to other shards before waiting; queues sized from the connection bound | 已完成 / done | lesismal | 2026-12-07 |  | 2026-12-07 |  |
 | M1-T05 | Work merged from origin/main without a task record | 已完成 / done | lesismal | 2026-12-06 |  | 2026-12-08 |  |
@@ -158,13 +159,13 @@ gantt
 
 | 负责人 / Owner | | 完成任务 / tasks done | 小时 / hours |
 |---|---|---|---|
-| lesismal | 人员 / People | 17 | 20.7 |
+| lesismal | 人员 / People | 18 | 20.7 |
 | claude-code | Agent / Agents | 13 | 7.5 |
-| dsh | Agent / Agents | 4 | 13.2 |
+| dsh | Agent / Agents | 5 | 13.2 |
 
 ## Token 用量 / Token usage
 
-**2B** · 输入 / input 1.9M · 输出 / output 6.4M · 缓存 / cache 1.9B/18.1M · 9741 次模型调用 / model calls
+**2B** · 输入 / input 1.9M · 输出 / output 6.4M · 缓存 / cache 1.9B/18.1M · 9745 次模型调用 / model calls
 
 | 按人 / By person | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
@@ -173,12 +174,12 @@ gantt
 | 按 agent / By agent | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
 | claude-code | 1.7B | 85% | 17.4K | 4.8M | 1.7B |
-| dsh | 299M | 15% | 1.9M | 1.7M | 296M |
+| dsh | 301M | 15% | 1.9M | 1.7M | 297M |
 
 | 按模型 / By model | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
 | claude-opus-5-5 | 1.7B | 85% | 17.4K | 4.7M | 1.7B |
-| deepseek-flash | 299M | 15% | 1.9M | 1.7M | 296M |
+| deepseek-flash | 301M | 15% | 1.9M | 1.7M | 297M |
 | claude-haiku-5-5 | 75.4K | 0% | 4 | 15.8K | 59.6K |
 
 | 按功能模块 / By module | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
@@ -197,7 +198,7 @@ gantt
 | 按里程碑 / By milestone | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
 | (未归属 / unattributed) | 1.7B | 86% | 1.7M | 5.3M | 1.7B |
-| M1 | 210M | 11% | 216K | 853K | 209M |
+| M1 | 211M | 11% | 218K | 855K | 210M |
 | M2 | 65.7M | 3% | 866 | 288K | 65.5M |
 | M3 | 957K | 0% | 911 | 1.9K | 954K |
 
