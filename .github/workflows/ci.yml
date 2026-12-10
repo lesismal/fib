@@ -912,9 +912,12 @@ jobs:
     name: WebDAV conformance (litmus, rclone, cadaver)
     if: ${{ !(github.event_name == 'pull_request' || inputs.scope == 'quick' || startsWith(github.ref_name, 'ci-quick-')) }}
     # Pinned: ubuntu-latest rolled to 26.04, which has no litmus, rclone or
-    # cadaver package, so apt-get failed a run (2026-12-10); move back to
-    # ubuntu-latest when the image carries them, or install the three here.
-    runs-on: ubuntu-24.04
+    # cadaver package, so apt-get failed a run (2026-12-10). 24.04 carries
+    # them but its newer cadaver closes the connection after COPY and the
+    # scripted client check fails (2026-12-11); 22.04 is the image the check
+    # was written and passing against. Move back to ubuntu-latest when the
+    # image carries all three, or the check is updated for the newer client.
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
