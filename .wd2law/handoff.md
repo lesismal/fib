@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-11T00:02:49+08:00"
+created_at: "2026-12-11T03:38:35+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: b29a7ae
-note: 'M1-T02: DHT bootstrap retries a lost seed (real fix), WebDAV job pinned to ubuntu-24.04; ten flakes/traps fixed; 8-run series next'
+commit: "8397155"
+note: 'M1-T02: fifteen flakes/traps fixed (shutdown quiet now deterministic); clean 8-run series on main next'
 sessions:
     - S20261210-221954
 ---
