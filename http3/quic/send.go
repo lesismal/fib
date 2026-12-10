@@ -366,6 +366,17 @@ func (c *Conn) appendDatagram(out []byte, now time.Time) []byte {
 		if s.tx == nil && !early || s.discarded {
 			continue
 		}
+		if space == spaceInitial && !c.isClient && limit < minInitialDatagram &&
+			(c.framesWaiting(space) || s.probes > 0) {
+			// An ack-eliciting Initial packet pads its datagram to
+			// minInitialDatagram (RFC 9000 section 14.1), and the
+			// amplification limit of a path that is still being validated
+			// may leave no room for all of it: the Initial waits for a
+			// round that has the room, rather than overshoot the limit
+			// (RFC 9000 sections 8.1 and 9.3). What other spaces have to
+			// send still goes, and is not padded.
+			continue
+		}
 		// The payload goes where the packet does: past the room its header
 		// takes, which sealPlan fills once every packet of the datagram has
 		// been chosen. A header with nowhere to go, as a long Initial's token

@@ -82,6 +82,17 @@
   a discarded space already was; in a space still in use it is the violation of RFC 9000 section
   13.1 when the packet was never sent.
 
+### Fixed: a padded Initial datagram could overshoot the anti-amplification limit
+
+- **http3/quic**: a server still sending an ack-eliciting Initial packet to an address it had not
+  validated padded the datagram to 1200 bytes (RFC 9000 section 14.1) even when three times the
+  bytes received on the path left less than that, down to the 64 bytes below which nothing goes
+  there (sections 8.1 and 9.3): the datagram could go out up to 1136 bytes over the limit. The
+  Initial now waits for a round whose budget has room for the padding, while a packet that needs
+  none, a Handshake one, still goes within what is left.
+  `TestServerHandshakeRebindNotValidated`, which failed in CI with 11062 bytes sent to an address
+  that sent 3600, and the new `TestPathBudgetHoldsPaddedInitial` pin it.
+
 ### Security: low-severity fixes from the same scan
 
 - **http**: the router matched the raw path but handed the handler the decoded one, so
