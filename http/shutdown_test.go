@@ -68,6 +68,53 @@ func awaitShuttingDown(t *testing.T, engine *fib.Engine) {
 	}
 }
 
+// awaitShutdown waits for Shutdown to return, failing the test instead of
+// hanging it when a bug keeps Shutdown from returning.
+func awaitShutdown(t *testing.T, shut <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-shut:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown did not return")
+		return nil
+	}
+}
+
+// serverEvents is a fib.Handler that reports each connection the server
+// opens, so that a test hears that the server holds a connection instead of
+// sleeping and hoping it was accepted. OnOpen runs on the connection's loop
+// with its parser attached.
+type serverEvents struct {
+	*ServerHandler
+	opened chan struct{}
+}
+
+func (h *serverEvents) OnOpen(c *fib.Connection) {
+	h.ServerHandler.OnOpen(c)
+	h.opened <- struct{}{}
+}
+
+// awaitOpened waits for the server to report that it has opened a connection.
+func awaitOpened(t *testing.T, opened <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-opened:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server did not open the connection")
+	}
+}
+
+// expectOpen checks that the server has not closed c: a read waits out a
+// short deadline without reaching the end of the stream.
+func expectOpen(t *testing.T, c net.Conn, what string) {
+	t.Helper()
+	_ = c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if n, err := c.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("%s: read %d bytes, %v; want it still open", what, n, err)
+	}
+}
+
 // expectClosed checks that the server closes c within a few seconds.
 func expectClosed(t *testing.T, c net.Conn, what string) {
 	t.Helper()
@@ -166,62 +213,119 @@ func TestShutdownHTTP1(t *testing.T) {
 	done <- nil
 }
 
-// TestShutdownHTTP1Quiet checks that a connection that has sent nothing is
-// given shutdownQuietGrace to send its first request, which is answered, and
-// is closed once the grace has passed without one.
+// TestShutdownHTTP1Quiet checks the grace a connection that has sent nothing
+// gets when its engine shuts down: it is not closed at once, and a request it
+// sends while the engine drains is answered, which closes the connection. A
+// connection that stays quiet is closed once the grace has passed, and
+// Shutdown waits for it.
+//
+// The two subtests pin the two sides of one grace without a wall-clock window
+// the scheduler could miss. The first gives the grace an hour, so the late
+// request is within it however long the runner takes to run the test's
+// goroutine; the connection is ended by stopping the engine, not by the grace.
+// The second covers the close with a grace the test can wait out: a late
+// round only delays it, which its deadline allows.
 func TestShutdownHTTP1Quiet(t *testing.T) {
 	grace := shutdownQuietGrace
-	shutdownQuietGrace = 300 * time.Millisecond
 	t.Cleanup(func() { shutdownQuietGrace = grace })
-	engine, addr, done := shutdownServer(t, NewHandler(slowHandler(nil, nil)))
 
-	late, err := net.DialTimeout("tcp", addr, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer late.Close()
-	quiet, err := net.DialTimeout("tcp", addr, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer quiet.Close()
-	// Both connections are open on the server before Shutdown begins.
-	for _, c := range []net.Conn{late, quiet} {
-		_ = c.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
-		_, _ = c.Read(make([]byte, 1))
-	}
+	t.Run("late request", func(t *testing.T) {
+		// An hour: no scheduling delay a loaded runner can impose outlasts
+		// it, so the write below is within the grace by construction rather
+		// than by luck. The connection is not closed by the grace here.
+		shutdownQuietGrace = time.Hour
+		server := &serverEvents{
+			ServerHandler: NewHandler(slowHandler(nil, nil)),
+			opened:        make(chan struct{}, 2),
+		}
+		engine, addr, done := shutdownServer(t, server)
 
-	shut := make(chan error, 1)
-	start := time.Now()
-	go func() { shut <- engine.Shutdown(context.Background()) }()
-	awaitShuttingDown(t, engine)
+		late, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer late.Close()
+		quiet, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer quiet.Close()
+		// The server holds both connections before Shutdown begins.
+		awaitOpened(t, server.opened)
+		awaitOpened(t, server.opened)
 
-	time.Sleep(shutdownQuietGrace / 3)
-	_ = late.SetDeadline(time.Now().Add(5 * time.Second))
-	if _, err := io.WriteString(late, "GET /late HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := stdhttp.ReadResponse(bufio.NewReader(late), nil)
-	if err != nil {
-		t.Fatalf("a request sent within the grace: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != stdhttp.StatusOK || !resp.Close {
-		t.Errorf("a request sent within the grace: %d, Close %v; want 200 closing the connection",
-			resp.StatusCode, resp.Close)
-	}
+		shut := make(chan error, 1)
+		go func() { shut <- engine.Shutdown(context.Background()) }()
+		awaitShuttingDown(t, engine)
 
-	expectClosed(t, quiet, "the quiet connection")
-	if err := <-shut; err != nil {
-		t.Errorf("Shutdown: %v", err)
-	}
-	if elapsed := time.Since(start); elapsed < shutdownQuietGrace {
-		t.Errorf("Shutdown returned after %v, within the grace of %v", elapsed, shutdownQuietGrace)
-	}
-	if err := <-done; err != nil {
-		t.Errorf("Run: %v", err)
-	}
-	done <- nil
+		// Sent at once, not after a sleep the grace could outlast.
+		_ = late.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.WriteString(late, "GET /late HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+			t.Fatalf("a request sent within the grace: %v", err)
+		}
+		resp, err := stdhttp.ReadResponse(bufio.NewReader(late), nil)
+		if err != nil {
+			t.Fatalf("a request sent within the grace: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != stdhttp.StatusOK || !resp.Close {
+			t.Errorf("a request sent within the grace: %d, Close %v; want 200 closing the connection",
+				resp.StatusCode, resp.Close)
+		}
+
+		// The quiet connection sent nothing and is still open: it has the
+		// grace. Shutdown is still waiting for it.
+		expectOpen(t, quiet, "the quiet connection")
+		select {
+		case err := <-shut:
+			t.Fatalf("Shutdown returned %v with a connection open", err)
+		default:
+		}
+
+		// End the drain: the grace is an hour, so Close ends the connection in
+		// cleanup rather than the grace.
+		engine.Stop()
+		if err := awaitShutdown(t, shut); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+		done <- nil
+	})
+
+	t.Run("quiet close", func(t *testing.T) {
+		shutdownQuietGrace = 300 * time.Millisecond
+		server := &serverEvents{
+			ServerHandler: NewHandler(slowHandler(nil, nil)),
+			opened:        make(chan struct{}, 1),
+		}
+		engine, addr, done := shutdownServer(t, server)
+
+		quiet, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer quiet.Close()
+		awaitOpened(t, server.opened)
+
+		shut := make(chan error, 1)
+		start := time.Now()
+		go func() { shut <- engine.Shutdown(context.Background()) }()
+		awaitShuttingDown(t, engine)
+
+		expectClosed(t, quiet, "the quiet connection")
+		if err := awaitShutdown(t, shut); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed < shutdownQuietGrace {
+			t.Errorf("Shutdown returned after %v, within the grace of %v", elapsed, shutdownQuietGrace)
+		}
+		if err := <-done; err != nil {
+			t.Errorf("Run: %v", err)
+		}
+		done <- nil
+	})
 }
 
 // TestShutdownHTTP2 checks Shutdown against HTTP/2: the connection sends

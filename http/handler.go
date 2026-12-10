@@ -1883,7 +1883,7 @@ func (h *ServerHandler) OnHangup(c *fib.Connection) {
 // before OnShutdown takes it for idle: a client that has just connected may
 // have its request on the way. net/http.Server.Shutdown gives a new
 // connection five seconds from its accept. A variable, so that tests can
-// shorten it.
+// shorten or lengthen it.
 var shutdownQuietGrace = 5 * time.Second
 
 // OnShutdown ends the connection as its engine shuts down, the way
