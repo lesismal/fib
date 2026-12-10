@@ -420,9 +420,12 @@ func (m *Mux) Dial(ctx context.Context, to netip.AddrPort) (*Conn, error) {
 	}
 	id := m.freeID(to)
 	c := m.newConn(to, id, id+1, true)
-	m.conns[connKey{to, id}] = c
-	m.mu.Unlock()
-
+	// Set the connection up before the Mux's table and its datagrams can
+	// reach it: a peer's RESET or the Mux's own Close that found it
+	// half-made destroyed it, and the state written here afterwards brought
+	// it back to life, so that the next destroy closed die twice (CI run
+	// 48482829406). The SYN waits in c.dgrams until the connection is
+	// registered, so that its answer cannot arrive before it is known.
 	c.mu.Lock()
 	now := micros()
 	c.state = stateSynSent
@@ -436,6 +439,8 @@ func (m *Mux) Dial(ctx context.Context, to netip.AddrPort) (*Conn, error) {
 	c.retransmitTimeout = initialRTO
 	c.rtoAt = now + int64(initialRTO)*1000
 	c.transmit(syn, now)
+	m.conns[connKey{to, id}] = c
+	m.mu.Unlock()
 	c.unlock()
 
 	select {

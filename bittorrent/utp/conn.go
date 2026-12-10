@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -171,6 +172,7 @@ type Conn struct {
 	sent    bool // a data packet went out in this output, carrying the ack
 
 	closed    bool // Close was called
+	destroyed atomic.Bool
 	connected chan struct{}
 	die       chan struct{}
 	readable  chan struct{}
@@ -1234,12 +1236,19 @@ func (c *Conn) finish(now int64) {
 	c.destroy(nil, now)
 }
 
-// destroy ends the connection.
+// destroy ends the connection, exactly once: the caller holds c.mu, and
+// every caller does, but Close, the Mux's Close, a peer's RESET, the timer
+// and a dial's abort may all reach one connection. The transition is claimed
+// with a CAS, so that a state written after the connection ended cannot make
+// a second destroy close die again, as Dial's setup did when it ran after the
+// Mux's teardown had destroyed the connection it had only just registered
+// (CI run 48482829406, "panic: close of closed channel").
 func (c *Conn) destroy(err error, now int64) {
-	if c.state == stateDone {
+	first := c.destroyed.CompareAndSwap(false, true)
+	c.state = stateDone
+	if !first {
 		return
 	}
-	c.state = stateDone
 	c.err = err
 	close(c.die)
 	select {
