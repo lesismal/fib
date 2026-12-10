@@ -2,6 +2,7 @@ package http
 
 import (
 	"bufio"
+	"encoding/base64"
 	"io"
 	"net"
 	stdhttp "net/http"
@@ -173,5 +174,48 @@ func TestStreamRequestSetReceived(t *testing.T) {
 	r.SetReceived(time.Time{})
 	if got := r.context.Received(); !got.IsZero() {
 		t.Fatalf("Received %v after SetReceived of the zero time", got)
+	}
+}
+
+// TestH2CUpgradeReceivedMovesOn checks that the request an h2c upgrade
+// answers and the first HTTP/2 request after it carry separate times: the
+// connection's last round carries over the upgrade, so a request that
+// follows it moves on.
+func TestH2CUpgradeReceivedMovesOn(t *testing.T) {
+	received := make(chan time.Time, 2)
+	handler := HandlerFunc(func(c *Context) {
+		received <- c.Received()
+		_ = c.Respond(stdhttp.StatusOK, "text/plain", []byte("ok"))
+	})
+	config := DefaultConfig()
+	config.RecordReceived = true
+	addr := serve(t, NewHandlerWithConfig(config, handler))
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	settings := h2AppendSettings(nil, [2]uint32{uint32(h2SettingInitialWindowSize), 1 << 20})[h2FrameHeaderLen:]
+	request := "GET /upgrade HTTP/1.1\r\nHost: test\r\n" +
+		"Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\n" +
+		"HTTP2-Settings: " + base64.RawURLEncoding.EncodeToString(settings) + "\r\n\r\n"
+	tc := newH2TestConn(t, c)
+	tc.write([]byte(request))
+	const switching = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n\r\n"
+	head := make([]byte, len(switching))
+	if _, err = io.ReadFull(c, head); err != nil || string(head) != switching {
+		t.Fatalf("got %q, %v", head, err)
+	}
+	tc.write(append([]byte(h2Preface), h2AppendSettings(nil)...))
+	if header, _ := tc.response(1); header[":status"] != "200" {
+		t.Fatalf("stream 1: %v", header)
+	}
+	tc.headers(3, true, get("/next")...)
+	if _, body := tc.response(3); string(body) != "ok" {
+		t.Fatalf("stream 3: %q", body)
+	}
+	first, second := <-received, <-received
+	if first.IsZero() || second.IsZero() || !second.After(first) {
+		t.Fatalf("the upgrade request and the HTTP/2 request after it received at %v and %v", first, second)
 	}
 }
