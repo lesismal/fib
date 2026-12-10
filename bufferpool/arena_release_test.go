@@ -1,6 +1,7 @@
 package bufferpool
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -22,7 +23,17 @@ func quiesced(a *Arena) bool { return a.state.Load() >= arenaQuiesced }
 // An arena SetAllocator replaces serves nothing more, takes its slots back
 // whatever is installed, and releases its memory once the last one is back.
 func TestReplacedArenaReleasesOnceItsSlotsAreBack(t *testing.T) {
-	a := newArena(t, map[int]int{1024: 64, 4096: 8})
+	// A Get on a P whose stack is empty takes a batch of magBatch slots of the
+	// class from its never-used ones, and this goroutine may move to another P
+	// between Gets: the batch stays in the stack of the P it ran on, out of the
+	// others' reach. At most magBatch-1 of each P's batch is left there, so the
+	// 42 Gets below cannot have taken more than 42+(magBatch-1)*P slots of the
+	// class: with magBatch*(P+2) there is one left whenever a P needs one. With
+	// fewer, a Get on a P that has not run yet finds the class empty and is
+	// served by the package's own pool, as CI saw once in a while: a buffer
+	// did not come from the installed arena.
+	slots := magBatch * (runtime.GOMAXPROCS(0) + 2)
+	a := newArena(t, map[int]int{1024: slots, 4096: slots})
 	SetAllocator(a)
 	t.Cleanup(func() { SetAllocator(nil) })
 	var out [][]byte
