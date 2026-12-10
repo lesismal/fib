@@ -50,6 +50,11 @@ type serverState struct {
 	// Config's. It is atomic because a handler that retained its request may
 	// set it from any goroutine, while the connection's worker reads it.
 	idleOverride atomic.Int64
+	// receivedLast is the time of the last round of reading that completed a
+	// request head on this connection, as Context's received keeps it, so
+	// that the next round moves on from it even where the clock's reading has
+	// not; see receivedRound.
+	receivedLast int64
 }
 
 func (p *Parser) resetServerState() {
@@ -59,6 +64,7 @@ func (p *Parser) resetServerState() {
 	p.bodyDeadline, p.bodyArmed = nil, false
 	p.quietSince = 0
 	p.earlyPending = 0
+	p.receivedLast = 0
 }
 
 // cancelLive cancels the request being served, whose streamed body has
@@ -491,16 +497,24 @@ func (c *Context) Status() int {
 // server reads once for each round of reading that completes a request's
 // head, shared by every request that round completes; the zero time unless
 // the server's Config.RecordReceived (or http3.Config.RecordReceived) is set,
-// and for a request the server made itself, such as an HTTP/2 push. The time
-// carries a monotonic reading, so time.Since(c.Received()) is how long the
-// request has been in the server since then. A request pipelined behind one
-// whose handler retained it is read when its turn comes, and carries that
-// time.
+// and for a request the server made itself, such as an HTTP/2 push. A request
+// pipelined behind one whose handler retained it is read when its turn comes,
+// and carries that time.
+//
+// A round the clock cannot tell from the previous round on the same
+// connection is a nanosecond later, so sequential requests whose heads were
+// read in separate rounds do not share a time even where the clock is read a
+// tick at a time, as Windows' is. The time carries a monotonic reading, so
+// time.Since(c.Received()) is how long the request has been in the server
+// since then. Its wall clock reading is the clock's as Received reads it,
+// projected back along the monotonic clock, so that a wall clock adjusted
+// since the request — by NTP, say — reads as it does now rather than as it did
+// when the time was kept.
 func (c *Context) Received() time.Time {
 	if c.received == 0 {
 		return time.Time{}
 	}
-	return receivedEpoch.Add(time.Duration(c.received - 1))
+	return receivedTime(c.received)
 }
 
 // receivedEpoch is what a Context's received time counts from, on the
@@ -515,8 +529,32 @@ func receivedAt(t time.Time) int64 {
 	return max(int64(t.Sub(receivedEpoch))+1, 1)
 }
 
-// receivedNow is the time now, as a Context's received keeps it.
-func receivedNow() int64 { return int64(time.Since(receivedEpoch)) + 1 }
+// receivedTime is the time a Context's received keeps, as Received reports it.
+// The kept value is on the monotonic clock, which orders requests and times
+// them and is never adjusted; the wall clock is read now and the time
+// projected back along the monotonic clock, so that a wall clock adjusted
+// since — by NTP, say — reads as it does now rather than as it did when the
+// value was kept.
+func receivedTime(kept int64) time.Time {
+	now := time.Now()
+	return now.Add(-(now.Sub(receivedEpoch) - time.Duration(kept-1)))
+}
+
+// receivedRound is receivedAt(t) for a round of reading that completes one
+// request head or more, kept as the connection's last round: the clock's
+// time, or the one nanosecond past the connection's previous round where the
+// clock has not moved since, so that requests whose heads were read in
+// separate rounds do not share a time even where the clock is too coarse to
+// tell the rounds apart. last is the connection's previous round, which this
+// updates.
+func receivedRound(last *int64, t time.Time) int64 {
+	kept := receivedAt(t)
+	if kept <= *last {
+		kept = *last + 1
+	}
+	*last = kept
+	return kept
+}
 
 // Err is why the request ended before its response did — the connection
 // closing, a read timeout, or a body that could not be read — or nil while it

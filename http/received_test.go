@@ -9,10 +9,25 @@ import (
 	"time"
 )
 
+// receivedSlack bounds how far ahead of a later clock read a recorded time may
+// be. A round whose clock reading is no later than the previous round's on its
+// connection is kept a nanosecond on, so that separate rounds do not share a
+// time; on a clock read a tick at a time, as Windows' is, that can put a
+// recorded time a few nanoseconds after a clock read taken later in the same
+// tick. A microsecond is a thousand such rounds, more than these tests make,
+// and far below the seconds-scale errors they look for.
+const receivedSlack = time.Microsecond
+
 // TestContextReceived checks Context.Received over HTTP/1 and HTTP/2, with
 // and without Config.RecordReceived and the reuse options: zero when off,
 // and when on, a time between the client's send and the handler's start that
 // moves on from one request to the next, on a recycled Context too.
+//
+// A client's requests are sequential on one connection, which it reuses:
+// HTTP/1.1 keeps it when the response is read whole, and HTTP/2 must. So they
+// are rounds of their own, and their times must move on even where the clock
+// reads the same for two of them, as it does on Windows for requests within
+// one tick.
 func TestContextReceived(t *testing.T) {
 	for _, reuse := range []bool{false, true} {
 		for _, record := range []bool{false, true} {
@@ -49,13 +64,14 @@ func TestContextReceived(t *testing.T) {
 						}
 						continue
 					}
-					if got.Before(sent) || got.After(time.Now()) {
-						t.Errorf("%s reuse=%v: Received %v outside the request's span from %v", name, reuse, got, sent)
+					now := time.Now()
+					if got.Before(sent) || got.After(now.Add(receivedSlack)) {
+						t.Errorf("%s reuse=%v: Received %v outside the request's span from %v to %v", name, reuse, got, sent, now)
 					}
 					if !got.After(last) {
 						t.Errorf("%s reuse=%v: Received %v does not move on from %v", name, reuse, got, last)
 					}
-					if d := time.Since(got); d < 0 || d > 5*time.Second {
+					if d := time.Since(got); d < -receivedSlack || d > 5*time.Second {
 						t.Errorf("%s reuse=%v: time.Since(Received) = %v", name, reuse, d)
 					}
 					last = got
@@ -103,6 +119,37 @@ func TestContextReceivedPipelined(t *testing.T) {
 			t.Fatalf("pipelined requests received at %v and %v", first, second)
 		}
 		t.Logf("the requests arrived in separate reads: %v and %v", first, second)
+	}
+}
+
+// TestReceivedRoundMovesOn checks that a round of reading gets a time that
+// moves on from the previous round of its connection even where the clock
+// reads the same for both: a clock updated a tick at a time, as Windows' is,
+// can read the same for two requests within one tick, and the requests of
+// separate rounds must not share a Received. Without this, sequential
+// requests on a reused HTTP/1.1 connection report one time, as CI found.
+func TestReceivedRoundMovesOn(t *testing.T) {
+	at := time.Now()
+	var last int64
+	first := receivedRound(&last, at)
+	if first == 0 {
+		t.Fatal("a round got no time")
+	}
+	if got := receivedRound(&last, at); got != first+1 {
+		t.Fatalf("a round the clock cannot tell from the previous one got %d, want %d", got, first+1)
+	}
+	if got, want := receivedRound(&last, at.Add(time.Second)), receivedAt(at.Add(time.Second)); got != want {
+		t.Fatalf("a round the clock moved for got %d, want %d", got, want)
+	}
+	// What Received reports keeps the round's monotonic instant, so
+	// time.Since from it is the time since the head was read, and reports
+	// the rounds apart.
+	a, b := (&Context{received: first}).Received(), (&Context{received: first + 1}).Received()
+	if !a.Equal(at) {
+		t.Fatalf("Received %v for a head read at %v", a, at)
+	}
+	if !b.After(a) {
+		t.Fatalf("Received %v does not move on from %v", b, a)
 	}
 }
 

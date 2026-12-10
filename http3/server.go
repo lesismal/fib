@@ -999,8 +999,12 @@ type serverConn struct {
 	// callTime is when the run of QUIC's calls under way first asked the
 	// time, which the rest of the run takes as its own: the requests of a
 	// burst arrive together, and each would otherwise read the clock twice.
-	// That goroutine alone touches it, and OnCallsDone clears it.
+	// That goroutine alone touches it, and OnCallsDone clears it. lastCall is
+	// the time of the previous run, which a new one moves on from even where
+	// the clock's reading is the same, so that requests whose heads were
+	// read in separate runs do not share a time.
 	callTime time.Time
+	lastCall time.Time
 
 	mu sync.Mutex
 	// streams are the requests not yet answered.
@@ -1320,10 +1324,16 @@ func (sc *serverConn) OnCallsDone(*quic.Conn) {
 }
 
 // now is the time of the run of QUIC's calls under way; see callTime. Only
-// those calls use it.
+// those calls use it. A run whose clock reading is not past the previous
+// run's is a nanosecond on, so that requests whose heads separate runs get
+// times that move on even where the clock is read a tick at a time.
 func (sc *serverConn) now() time.Time {
 	if sc.callTime.IsZero() {
-		sc.callTime = time.Now()
+		t := time.Now()
+		if !t.After(sc.lastCall) {
+			t = sc.lastCall.Add(time.Nanosecond)
+		}
+		sc.callTime, sc.lastCall = t, t
 	}
 	return sc.callTime
 }

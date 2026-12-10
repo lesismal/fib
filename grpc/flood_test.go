@@ -9,29 +9,53 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lesismal/fib/grpc/codes"
 	"github.com/lesismal/fib/grpc/status"
+	"github.com/lesismal/fib/taskpool"
 )
 
 // floodService counts the handlers that ran and, with release set, holds
 // each until release closes, whatever its context says: a handler that is
-// slow to see that its call was cancelled.
+// slow to see that its call was cancelled. With entered set, a handler also
+// reports its start there: a handler runs on a task of a pool, and the
+// connection reading the frames that opened its call says nothing of it.
 type floodService struct {
 	ran     atomic.Int64
+	entered chan struct{}
 	release chan struct{}
 }
 
 func (f *floodService) handle(_ any, stream ServerStream) error {
 	f.ran.Add(1)
+	if f.entered != nil {
+		// Not waited for once the release is due: report the start, if any
+		// one is waiting, and never hold the handler on the report.
+		select {
+		case f.entered <- struct{}{}:
+		default:
+		}
+	}
 	if f.release != nil {
 		<-f.release
 		return nil
 	}
 	<-stream.Context().Done()
 	return stream.Context().Err()
+}
+
+// waitEntered waits until a handler of the service has started.
+func (f *floodService) waitEntered(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no handler started")
+	}
 }
 
 // rapidReset writes n streams, each opened and reset at once, from a
@@ -84,11 +108,26 @@ func TestWireServerRapidReset(t *testing.T) {
 		}
 	})
 	t.Run("a call waits for a reset one's handler", func(t *testing.T) {
-		f := &floodService{release: make(chan struct{})}
-		_, addr := startServer(t, &echoImpl{}, MaxConcurrentStreams(1), UnknownServiceHandler(f.handle))
+		// The handlers run on a pool of the test's own: it tells the test of
+		// each call handed to it, which the engine's pool does not, and
+		// stopping it waits for the one handler still held. The release is
+		// registered after it, so that it runs first: a failed check below
+		// must not leave the held handler blocking the pool's Stop.
+		pool := &countingPool{TaskPool: taskpool.New("grpc-rapid-reset", 8, 64)}
+		t.Cleanup(pool.Stop)
+		f := &floodService{entered: make(chan struct{}, 1), release: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(f.release) })
+		t.Cleanup(release)
+		_, addr := startServer(t, &echoImpl{}, MaxConcurrentStreams(1), TaskPool(pool), UnknownServiceHandler(f.handle))
 		c := dialWire(t, addr, true)
 		c.write(headersFrame(1, c.request("/flood/1"), false))
-		c.sync()
+		// A PING's ack says the connection read the frames before it, not
+		// that the call's handler has started: the handler runs on a task of
+		// the pool, which a loaded runner may start well after the ack. The
+		// reset below must find stream 1's handler running, as a client's
+		// reset does; otherwise the call it opens waits for nothing and the
+		// counts below say nothing of what the limit bounds.
+		f.waitEntered(t)
 		c.write(rawFrame(frameRSTStream, 0, 1, u32(uint32(errCancel))),
 			headersFrame(3, c.request("/flood/3"), false),
 			appendPing(nil, false, []byte("syncsync")))
@@ -106,10 +145,15 @@ func TestWireServerRapidReset(t *testing.T) {
 				break
 			}
 		}
+		// A call that ran now would count against the limit the reset one's
+		// handler still holds: it is not even handed to the pool.
+		if n := pool.n.Load(); n != 1 {
+			t.Fatalf("%d handlers were handed to the pool with MaxConcurrentStreams(1)", n)
+		}
 		if n := f.ran.Load(); n != 1 {
 			t.Fatalf("%d handlers ran with MaxConcurrentStreams(1)", n)
 		}
-		close(f.release)
+		release()
 		if st := c.trailers(3); st["grpc-status"] != "0" {
 			t.Fatalf("the waiting call: %v", st)
 		}

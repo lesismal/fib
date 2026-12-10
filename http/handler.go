@@ -279,7 +279,9 @@ func (r *StreamRequest) Context(conn *fib.Connection, stream Stream, body []byte
 // SetReceived records t as when Request's head arrived, for its Context's
 // Received, by a protocol that records it (see Config.RecordReceived). It is
 // set before Context binds the request, and kept until the StreamRequest is
-// recycled; the zero time clears it.
+// recycled; the zero time clears it. t should be read with time.Now(), so that
+// it carries a monotonic reading: that is what orders it with the context's
+// other times and what time.Since of it measures.
 func (r *StreamRequest) SetReceived(t time.Time) { r.context.received = receivedAt(t) }
 
 // bind readies the Context for Request, which arrived on conn with body, as
@@ -1444,7 +1446,7 @@ func (h *ServerHandler) serveParsed(c *fib.Connection, parser *Parser, data []by
 		context.whole, _ = request.Body.(*wholeBody)
 		context.block, context.streamed = block, parser.stream != nil
 		if h.config.RecordReceived && received == 0 {
-			received = receivedNow()
+			received = receivedRound(&parser.receivedLast, time.Now())
 		}
 		context.received = received
 		// Nothing behind this request is served until its response is
