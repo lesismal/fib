@@ -185,6 +185,10 @@ func runCadaver(t *testing.T, bin, base string) {
 	if data, err := os.ReadFile(down); err != nil || string(data) != "cadaver upload\n" {
 		t.Fatalf("cadaver get %q %v\n%s", data, err, out)
 	}
+	// Clients differ in the spacing of their reports: Ubuntu 22.04's
+	// cadaver (0.23.3) prints two spaces before "succeeded". Compare what
+	// the words say, with their whitespace folded.
+	flat := strings.Join(strings.Fields(out), " ")
 	for _, want := range []string{
 		"Creating `cad': succeeded.",
 		"Uploading " + up + " to `/cad/up.txt':",
@@ -202,16 +206,16 @@ func runCadaver(t *testing.T, bin, base string) {
 	} {
 		found := false
 		for _, alt := range strings.Split(want, "|") {
-			found = found || strings.Contains(out, alt)
+			found = found || strings.Contains(flat, strings.Join(strings.Fields(alt), " "))
 		}
 		if !found {
 			t.Errorf("cadaver output lacks %q", want)
 		}
 	}
-	if strings.Count(out, "Value of color is: red") != 2 {
+	if strings.Count(flat, "Value of color is: red") != 2 {
 		t.Errorf("the property did not follow COPY and MOVE")
 	}
-	if strings.Contains(out, "failed") || strings.Contains(out, propsDir) || t.Failed() {
+	if strings.Contains(flat, "failed") || strings.Contains(flat, propsDir) || t.Failed() {
 		t.Fatalf("cadaver output:\n%s", out)
 	}
 }

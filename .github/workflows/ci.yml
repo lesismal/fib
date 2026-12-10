@@ -925,7 +925,21 @@ jobs:
         with:
           go-version: stable
       - name: Install litmus, rclone and cadaver
-        run: sudo apt-get update -q && sudo apt-get install -y -q litmus rclone cadaver
+        # Ubuntu's rclone is too old for the scripted checks: 22.04 ships
+        # 1.53, whose copy exits 1 where 1.76 passes. The packages supply
+        # litmus and cadaver (0.23 prints two spaces before "succeeded", which
+        # the test folds); rclone comes from its release.
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q litmus cadaver unzip curl
+          case "$(uname -m)" in
+            x86_64) arch=amd64 ;;
+            aarch64) arch=arm64 ;;
+            *) echo "no rclone build for $(uname -m)"; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/rclone.zip "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-${arch}.zip"
+          sudo unzip -q -o /tmp/rclone.zip -d /opt
+          sudo ln -sf "/opt/rclone-v1.76.0-linux-${arch}/rclone" /usr/local/bin/rclone
+          rclone version | head -1
       - name: Test against litmus
         env:
           FIB_WEBDAV_LITMUS: "1"
