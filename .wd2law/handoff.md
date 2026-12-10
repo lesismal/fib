@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-11T03:38:35+08:00"
+created_at: "2026-12-11T05:55:30+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: "8397155"
-note: 'M1-T02: fifteen flakes/traps fixed (shutdown quiet now deterministic); clean 8-run series on main next'
+commit: "5491300"
+note: 'M1-T02 closed: 13 flakes/traps fixed (DHT cas-free bootstrap retry, uTP double destroy, QUIC amplification guard, Received clock tie-break, grpc rapid-reset wait, dht call, bufferpool arena, rtsp UDP, SACK recovery, shutdown quiet, WebDAV rclone/cadaver toolchain, coverage floor 98.5). 8 consecutive green full CI runs on main 5491300 (48635374021..48653411367); D007 changes the gate from 20 runs to 8 with no known flake.'
 sessions:
     - S20261210-221954
 ---
