@@ -319,6 +319,14 @@ func TestWindowStallAndRecovery(t *testing.T) {
 	t.Logf("stalled at %d written; a %+v", w, ca.Stats())
 }
 
+// TestFastRetransmitOnSACK loses the 20th data packet of a slow-start
+// transfer and requires the data to arrive, by whichever mechanism finds
+// the loss: fast retransmit (BEP 29) needs three packets in flight behind
+// the hole, and the burst that carries the 20th may end within two of it.
+// Loaded CI runs 48487172822 and 48535650918 recovered it by RACK instead
+// (RFC 8985: RACKLost 1, FastRetransmits 0), which is no less standard.
+// FastRetransmits is reported, not required;
+// TestSACKFastRetransmitsThreeBehindHole drives the three-packet case.
 func TestFastRetransmitOnSACK(t *testing.T) {
 	n := newSimNet(t, 9)
 	n.delay = 2 * time.Millisecond
@@ -347,10 +355,61 @@ func TestFastRetransmitOnSACK(t *testing.T) {
 		t.Fatal("data differ")
 	}
 	st := ca.Stats()
-	if st.FastRetransmits == 0 {
-		t.Fatalf("no fast retransmit: %+v", st)
+	// The lost packet can only have arrived again by a retransmission, and
+	// every retransmission is counted under one of the four mechanisms:
+	// fast retransmit, RACK loss detection, a probe or a timeout. Which one
+	// depends on how much was in flight behind the loss.
+	if st.Retransmits == 0 || st.FastRetransmits+st.RACKLost+st.Probes+st.Timeouts == 0 {
+		t.Fatalf("the lost packet was not recovered: %+v", st)
 	}
 	t.Logf("%+v", st)
+}
+
+// TestSACKFastRetransmitsThreeBehindHole: three packets selectively
+// acknowledged past a missing one send it again at once, whatever the
+// round trip (BEP 29's fast retransmit, which libutp leaves as a TODO). It
+// is driven by hand: TestFastRetransmitOnSACK cannot require this, since
+// its loss may fall in the last two packets of a slow-start burst, where no
+// SACK counts three past the hole and RACK or the tail loss probe recovers
+// it instead.
+func TestSACKFastRetransmitsThreeBehindHole(t *testing.T) {
+	cm := newCapMux(t, Config{NoDelay: true})
+	c := accepted(t, cm, 100, 1<<20)
+	for range 4 {
+		if _, err := c.Write([]byte("0123456789")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cm.take()
+	c.mu.Lock()
+	hole := c.seqNr - uint16(c.inflightPkts)
+	inFlight := c.inflightPkts
+	c.mu.Unlock()
+	if inFlight != 4 {
+		t.Fatalf("%d packets in flight, want 4", inFlight)
+	}
+	// The peer has the three packets after the hole and not the hole: bits
+	// 0 to 2 of a mask counted from the packet after the acknowledged one.
+	cm.feed(mkpkt(pktOpt{
+		typ: stState, connID: 101, seq: 501, ack: hole - 1, wnd: 1 << 20,
+		sack: []byte{0x07, 0, 0, 0},
+	}))
+	if st := c.Stats(); st.FastRetransmits != 1 {
+		t.Fatalf("%+v after three packets past the hole, want one fast retransmit", st)
+	}
+	sent := 0
+	for _, h := range cm.take() {
+		if h.typ != stData {
+			continue
+		}
+		if h.seq != hole {
+			t.Fatalf("sent %d again, want the hole %d alone", h.seq, hole)
+		}
+		sent++
+	}
+	if sent == 0 {
+		t.Fatalf("the hole %d was not sent again", hole)
+	}
 }
 
 func TestKeepAliveAndIdle(t *testing.T) {
