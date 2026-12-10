@@ -595,8 +595,8 @@ FIB_DHT_PUBLIC=1 FIB_DHT_INFOHASH=<40 位十六进制> go test -run TestDHTPubli
 - **节点失效**：连续 2 次不应答为 bad，5 次后移除；不可配置。
 - **查找**只把应答了的节点计入 K；超过 `QueryTimeout`/4 未应答的查询不再占 `Alpha` 名额；查找从不重发，
   ping 与单个查询重发一次；每次查找最多 64 个候选、256 个查询。
-- **`Bootstrap`** 在查找自身 ID 后返回（若 BEP 42 改了 ID，最多 3 次）；刷新在后台继续，节点数少于 K 时
-  自动重新 bootstrap。
+- **`Bootstrap`** 在查找自身 ID 后返回（若 BEP 42 改了 ID，最多 3 次）；结束时路由表仍为空就把种子再
+  问一次（丢失的查询或应答让查找没有可绕行的节点）；刷新在后台继续，节点数少于 K 时自动重新 bootstrap。
 - **默认值**：每个 IP 每秒 20 个查询、允许 5 秒的突发；4096 个 torrent × 512 个 peer；2048 条数据；get_peers
   最多返回 64 个值（IPv6 为 32）；BEP 51：20 个样本，间隔 6 小时。
 - **未知方法**带 `target` 或 `info_hash` 的按 find_node 应答，其余回错误 204。

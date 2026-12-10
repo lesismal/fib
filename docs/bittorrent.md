@@ -746,9 +746,10 @@ alternative.
 - **Lookups** count only answering nodes towards K; a query unanswered after `QueryTimeout`/4
   stops counting against `Alpha`; lookups never resend, pings and single queries resend once;
   at most 64 candidates and 256 queries per lookup.
-- **`Bootstrap`** returns after the lookup of its own ID (up to 3 times if BEP 42 changed the ID);
-  refresh continues in the background, and the node bootstraps again when it has fewer than K
-  nodes.
+- **`Bootstrap`** returns after the lookup of its own ID (up to 3 times if BEP 42 changed the ID),
+  and asks the seeds once more when it ends with an empty table, as a lost query or answer leaves
+  a lookup with no node to route around; refresh continues in the background, and the node
+  bootstraps again when it has fewer than K nodes.
 - **Defaults**: 20 queries/s per IP with a 5 s burst; 4096 torrents × 512 peers; 2048 items;
   get_peers answers at most 64 values (32 for IPv6); BEP 51: 20 samples, interval 6 h.
 - **Unknown methods** with a `target` or `info_hash` are answered as find_node, others with error

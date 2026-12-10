@@ -115,7 +115,17 @@ func TestDHTStateRestart(t *testing.T) {
 	if got := second.DHT().ID(); got != v4.ID {
 		t.Fatalf("restarted ID %v, state ID %v", got, v4.ID)
 	}
-	waitNode(t, second.DHT(), addr)
+	// The restore bootstraps from the node of the state: wait for that
+	// bootstrap to end, rather than for the node to show up by a deadline,
+	// and the table is what it leaves.
+	select {
+	case <-second.dhtReady:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the restarted bootstrap did not end")
+	}
+	if nodes := second.DHT().Nodes(); !hasNode(nodes, addr) {
+		t.Fatalf("%v is not in the restored routing table: %v", addr, nodes)
+	}
 }
 
 // TestDHTStateIPv6 saves and restores the IDs of both nodes, the IPv4 and

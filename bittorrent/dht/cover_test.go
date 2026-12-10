@@ -942,6 +942,36 @@ func TestBootstrapFromRouter(t *testing.T) {
 	}
 }
 
+// A bootstrap whose seed query, or whose seed's answer, is lost asks the
+// seed again: with nothing in the table there is no node to route around
+// the one that stayed silent.
+func TestBootstrapRetriesLostSeed(t *testing.T) {
+	seed := peerA
+	var queries atomic.Int32
+	n := newFakeNode(t, Config{QueryTimeout: 200 * time.Millisecond}, func(to netip.AddrPort, _ *msg) *msg {
+		if to != seed {
+			return nil
+		}
+		if queries.Add(1) == 1 {
+			return nil // the network loses the first exchange
+		}
+		id := remoteID(to)
+		return &msg{R: &ret{ID: id[:]}}
+	})
+	n.AddNodes(NodeInfo{Addr: seed})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := n.Bootstrap(ctx); err != nil {
+		t.Fatalf("bootstrap after a lost seed query: %v", err)
+	}
+	if nodes := n.Nodes(); len(nodes) != 1 || nodes[0].Addr != seed {
+		t.Fatalf("nodes %v after a lost seed query", nodes)
+	}
+	if got := queries.Load(); got < 2 {
+		t.Fatalf("the seed was asked %d time(s), want the lost one retried", got)
+	}
+}
+
 func TestResolve(t *testing.T) {
 	n := newRawNode(t, Config{})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

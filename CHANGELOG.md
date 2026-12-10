@@ -64,6 +64,18 @@
   over HTTP/2 or HTTP/3. An application that sends messages larger than the default sets a larger
   value.
 
+### Fixed: a DHT bootstrap that lost a seed's exchange gave up for a minute
+
+- **bittorrent/dht**: `Node.Bootstrap` ran one lookup, and a lookup never resends, so a
+  `find_node` to a seed, or its answer, that the network lost left the routing table empty even
+  though the seed was there: the node then did not bootstrap again until its maintenance's
+  one-minute interval. A client restored from `Config.DHTState` has no routers to fall back on,
+  and `TestDHTStateRestart` once found its restarted table empty after its 10 s wait in CI's
+  Coverage job for exactly that. A bootstrap that sent queries but ended with an empty table now
+  asks the seeds once more, as a ping is resent; the restored client gets the saved node after at
+  most one lost exchange. `TestBootstrapRetriesLostSeed` pins it, and `TestDHTStateRestart` now
+  waits on the bootstrap's end instead of polling to a deadline.
+
 ### Fixed: a path MTU probe held by pacing waited for the next packet
 
 - **http3/quic**: a probe that pacing held back on a connection with nothing else to send set no
