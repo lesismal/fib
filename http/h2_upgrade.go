@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	stdhttp "net/http"
 	"strings"
+	"time"
 
 	fib "github.com/lesismal/fib"
 	"github.com/lesismal/fib/bufferpool"
@@ -46,7 +47,11 @@ func (h *ServerHandler) upgradeH2C(c *fib.Connection, parser *Parser, request *s
 	sc := newH2ServerConn(h, c, parser.remoteAddr)
 	var received int64
 	if h.config.RecordReceived {
-		received = receivedNow()
+		received = receivedRound(&parser.receivedLast, time.Now())
+		// The connection carries on as HTTP/2 with the time of its last HTTP/1
+		// round, so that a request that follows it on the same connection
+		// moves on from it.
+		sc.receivedLast = received
 	}
 	sc.lock()
 	err := sc.applySettingsLocked(settings)
