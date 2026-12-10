@@ -911,7 +911,10 @@ jobs:
   webdav-litmus:
     name: WebDAV conformance (litmus, rclone, cadaver)
     if: ${{ !(github.event_name == 'pull_request' || inputs.scope == 'quick' || startsWith(github.ref_name, 'ci-quick-')) }}
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest rolled to 26.04, which has no litmus, rclone or
+    # cadaver package, so apt-get failed a run (2026-12-10); move back to
+    # ubuntu-latest when the image carries them, or install the three here.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
