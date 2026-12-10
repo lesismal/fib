@@ -832,6 +832,12 @@ func (n *Node) findAll(ctx context.Context, targets []ID) {
 // in each bucket that is not full then goes on in the background. The
 // node also bootstraps by itself whenever its table has fewer than K
 // nodes.
+//
+// A seed's query or its answer can be lost in the network, and a lookup
+// with no node in the table has no node to route around it: a bootstrap
+// that ends with an empty table asks the seeds once more, as a ping is
+// resent, rather than leaving the table empty until the next bootstrap a
+// minute on.
 func (n *Node) Bootstrap(ctx context.Context) error {
 	n.mu.Lock()
 	if n.bootstrapping || n.closed {
@@ -858,14 +864,27 @@ func (n *Node) Bootstrap(ctx context.Context) error {
 	// The answers may show our external address and give us a new ID
 	// (BEP 42): the lookup of our own ID is then done again, for the new
 	// one, as the table is now arranged around it.
-	for range 3 {
-		id := n.ID()
-		l := n.findNodeLookup(id)
-		l.addSeeds(seeds)
-		if err := l.run(ctx); err != nil && !errors.Is(err, ErrNoNodes) {
-			return err
+	//
+	// A seed's query or answer that the network loses leaves a lookup with
+	// nothing to route around, so a bootstrap that sent queries but ended
+	// with an empty table asks the seeds one more time. Anything still lost
+	// goes to the bootstrap the node runs by itself.
+	for attempt := 0; ; attempt++ {
+		queried := 0
+		for range 3 {
+			id := n.ID()
+			l := n.findNodeLookup(id)
+			l.addSeeds(seeds)
+			err := l.run(ctx)
+			queried += l.queries
+			if err != nil && !errors.Is(err, ErrNoNodes) {
+				return err
+			}
+			if n.ID() == id {
+				break
+			}
 		}
-		if n.ID() == id {
+		if queried == 0 || len(n.Nodes()) > 0 || attempt > 0 {
 			break
 		}
 	}
