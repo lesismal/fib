@@ -563,3 +563,46 @@ func TestServerHandshakeRebindNotValidated(t *testing.T) {
 		t.Fatal("the server never moved to the spoofed address, so the test proves nothing")
 	}
 }
+
+// A server that moves to an address it has not validated, with an
+// ack-eliciting Initial packet still to send, sends nothing there when what
+// three times the bytes received on the path leaves is less than the 1200 a
+// datagram carrying an Initial packet is padded to (RFC 9000 section 14.1):
+// the padded datagram would overshoot the amplification limit (sections 8.1
+// and 9.3). The Initial waits for the client to send more; a packet that is
+// not padded, a Handshake one, still goes within the limit.
+func TestPathBudgetHoldsPaddedInitial(t *testing.T) {
+	c := frameConn(t)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.odcid = make([]byte, cidLen)
+	c.spaces[spaceInitial].tx, c.spaces[spaceInitial].rx = initialKeys(c.odcid, false)
+	c.spaces[spaceInitial].cryptoSend.write([]byte("server hello"))
+	c.addressValidated = false
+	c.bytesSent, c.bytesRecv = 0, 1<<20
+	c.pathValidated = false
+	// The path has 938 bytes left of three times the 3600 it received, less
+	// than the 1200 an Initial datagram is padded to.
+	c.pathRecv, c.pathSent = 3600, 3*3600-938
+	if got := pathBudget(c.pathRecv, c.pathSent); got != 938 {
+		t.Fatalf("path budget %d, want 938", got)
+	}
+	out := c.appendDatagram(make([]byte, 0, maxDatagram), time.Now())
+	if len(out) != 0 {
+		t.Fatalf("sent a %d-byte datagram on a path with %d bytes left", len(out), pathBudget(c.pathRecv, c.pathSent))
+	}
+	// A Handshake packet is not padded, so it goes with what is left.
+	c.spaces[spaceHandshake].tx, c.spaces[spaceHandshake].rx = initialKeys(c.odcid, false)
+	c.spaces[spaceHandshake].cryptoSend.write([]byte("finished"))
+	out = c.appendDatagram(make([]byte, 0, maxDatagram), time.Now())
+	if len(out) == 0 || uint64(len(out)) > uint64(pathBudget(c.pathRecv, c.pathSent)) {
+		t.Fatalf("sent %d bytes of a Handshake packet on a path with %d bytes left",
+			len(out), pathBudget(c.pathRecv, c.pathSent))
+	}
+	// With room for the padding, the Initial goes, padded.
+	c.pathSent = 3*3600 - minInitialDatagram
+	out = c.appendDatagram(make([]byte, 0, maxDatagram), time.Now())
+	if len(out) != minInitialDatagram {
+		t.Fatalf("sent a %d-byte Initial datagram, want %d", len(out), minInitialDatagram)
+	}
+}
