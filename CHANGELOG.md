@@ -15,12 +15,17 @@
 ### Added: `Context.Received`, when a request's head was read
 
 - **http**, **http3**: `Context.Received()` returns when the request's head was read, so that a
-  metrics layer times a request with one clock read, when the response is done, and needs no
-  `OnFinish` hook for a handler that answers before it returns (with `Status` and `Retained`).
-  It is off by default and costs nothing then: `http.Config.RecordReceived` (HTTP/1 and HTTP/2)
-  and `http3.Config.RecordReceived` turn it on, and a round of reading that completes one
-  request's head or more then reads the clock once for all of them. `StreamRequest.SetReceived`
-  lets a protocol served outside package http record it. The time carries a monotonic reading. To keep
+  metrics layer needs no `OnFinish` hook, and no clock read when a request comes in, for a handler
+  that answers before it returns (with `Status` and `Retained`): it times the request when the
+  response is done. It is off by default and costs nothing then: `http.Config.RecordReceived`
+  (HTTP/1 and HTTP/2) and `http3.Config.RecordReceived` turn it on, and a round of reading that
+  completes one request's head or more then reads the clock once for all of them.
+  `StreamRequest.SetReceived` lets a protocol served outside package http record it. The time
+  carries a monotonic reading, and its wall clock reading is the clock's as `Received` is called,
+  projected back along the monotonic clock, so that a clock adjusted since the request (by NTP)
+  does not date it wrongly. A round the clock cannot tell from the previous round on the same
+  connection is a nanosecond later, so requests whose heads separate rounds do not share a time
+  where the clock is read a tick at a time (Windows' is). To keep
   `Context` at its size (and HTTP/2's and HTTP/3's request streams in their allocation classes),
   `OnBody`'s callback moved into the hooks a Context makes on first use, with `OnCancel`'s and
   `SetValue`'s: a request that uses `OnBody` on a Context that is not reused makes them then.

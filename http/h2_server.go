@@ -92,7 +92,10 @@ type h2ServerConn struct {
 	fields []hpack.HeaderField
 	// received is this round's time for Context.Received, read for the
 	// first request the round completes, or 0; see Config.RecordReceived.
-	received int64
+	// receivedLast is the previous round's, which the next moves on from
+	// even where the clock has not; see receivedRound.
+	received     int64
+	receivedLast int64
 	// contStream is the stream whose header block is still arriving in
 	// CONTINUATION frames, or zero; contBlock holds what arrived so far.
 	contStream    uint32
@@ -1235,7 +1238,7 @@ func (sc *h2ServerConn) handleHeaderBlock(id uint32, block []byte, endStream boo
 	st.req = req
 	if sc.handler.config.RecordReceived {
 		if sc.received == 0 {
-			sc.received = receivedNow()
+			sc.received = receivedRound(&sc.receivedLast, time.Now())
 		}
 		st.block.context.received = sc.received
 	}
