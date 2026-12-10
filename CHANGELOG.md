@@ -319,6 +319,13 @@ uploads and downloads.
   goroutine recorded it stayed counted as in flight for good, so that peer was never dialed again
   (a download could stall one piece short after a recheck). The attempt now ends, and the
   candidate backs off as after any early disconnect.
+- **grpc**: `TestWireServerRapidReset` took a PING's ack as proof that the call a reset stream
+  opened had started its handler. The ack only says the connection read the frames before it: the
+  handler runs on a task of the handler pool, and a loaded runner started it later, so the test
+  reset stream 1 before its handler ran and failed with `0 handlers ran with
+  MaxConcurrentStreams(1)`. The test now waits for the handler itself to report its start, and runs
+  the handlers on a pool it can see, so that a waiting call's handler handed to the pool before the
+  reset one's returns is caught rather than raced.
 
 ### Changed: the WebRTC and media interop CI jobs are blocking
 
