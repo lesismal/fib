@@ -129,13 +129,27 @@ What the numbers say:
 - **fib's session is the fastest pairing at both message sizes.** fib to fib moves 1,076 MB/s of
   32 KiB messages and 870 MB/s of 1 KiB ones (1.18 µs a packet) where kcp-go to kcp-go moves 386
   and 298.
-- **The one cell out of order is fib writing to a kcp-go server.** It is the slowest 1 KiB pairing
-  (108 MB/s plain) *and* faster with AES (332) than without; the same order appears in bulk (235
-  plain, 403 aes) while every other pairing follows plain ≥ none ≥ aes. So it is the pair's
-  pacing, not the framing: a plain fib sender outruns kcp-go's Linux server — which absorbs about
-  300k packets a second in its own pairing but about 105k from that fast sender — and then waits
-  in lock-step for acknowledgements, where a slower (encrypted) sender keeps the pipeline full.
-  It is the first thing to profile.
+- **The one cell out of order — fib writing to a kcp-go server — is fib's GSO send batching.**
+  A session coalesces the datagrams it queues into one UDP_SEGMENT send of up to 64 datagrams
+  (33 KiB), and what absorbs the burst decides the cell: fib's server reads it with GRO as one
+  batch and thrives, kcp-go's Linux server does not. With the batch capped, the mixed pair
+  recovers and fib's own pays (1 KiB messages, MB/s; single runs, count 2):
+
+  | Datagrams per GSO send | fib to fib | fib to kcp-go | 32 KiB fib to fib | 32 KiB fib to kcp-go |
+  | --- | --- | --- | --- | --- |
+  | 64 (the default) | 890 | 97 | 1,075 | 282 |
+  | 8 | 673 | 321 | 1,190 | 530 |
+  | 4 | 375 | 366 | — | — |
+  | no GSO at all | 217 | 228 | — | — |
+
+  Nothing is lost either way — UDP `RcvbufErrors` was 0 over a 2-second GSO run — so it is the
+  turnaround, not the datagrams: a 64-datagram burst buys fib's own server one read and costs it
+  nothing, while against kcp-go's Linux server the same burst leaves the pair waiting on
+  acknowledgements, the turnaround growing with the burst. That also
+  explains AES looking faster than plain in that cell (332 MB/s): 2.4 µs of crypt a datagram
+  spreads the sends, the engine's queue rarely holds a batch, and the send is one datagram again.
+  A cap of 8 makes three of the four numbers here better and costs 1 KiB fib to fib 24%, so it is
+  a decision for an optimization task rather than a benchmark's.
 - **The crypt is kcp-go's, and no lock is the price.** AES-256 CFB is 2,455 ns a datagram against
   kcp-go's 2,384, and costs 57% of the bulk throughput (1,076 to 465 MB/s: 24 datagrams of
   2.4 µs on each side's core, sealing on one and opening on the other); 10/3 FEC costs another
