@@ -41,7 +41,7 @@
 | WebSocket permessage-deflate | `websocket`、`internal/inflate` | 是（`BenchmarkCompressMessage`、`BenchmarkDecompressMessage`、`inflate.BenchmarkDecode`） | 部分 | 没有压缩方向的优化记录；测量压缩路径的耗时与分配 |
 | 基于 http 包的 gRPC | `grpc` | 是（`BenchmarkServeHTTPUnary`） | 是（fddcb68） | 流式 RPC 未做基准 |
 | arpc | `arpc`、`benchmark/rpc` | 是（`benchmark/rpc`，对比 grpc，1905364） | 部分 | 该基准比较的是 CoalesceWrites；没有对 arpc 自身调用路径做剖析的记录 |
-| KCP：ARQ、FEC（Reed-Solomon）、包加密 | `kcp` | 否 | 否 | 对比 kcp-go 的吞吐和每包分配；FEC 编解码；每包加解密 |
+| KCP：ARQ、FEC（Reed-Solomon）、包加密 | `kcp` | 是（2026-12-11，`kcp/bench_test.go` 与 `kcp/interop/bench_test.go`，[kcp](kcp.zh-CN.md) 的「性能」） | 否 | 2026-12-11 在 Apple M4 Pro 上测，Go 1.27.3，取三次运行的中位数（那次会话连不上基准机；命令在两个文件开头）：会话写 32 KiB 消息时，fib→fib 明文 223 MB/s、AES-256 180、AES 加 10/3 FEC 125，kcp-go→kcp-go 对应为 147、125、98；fib 写、kcp-go 读为 217/167/118，kcp-go 写、fib 读为 116/108/85。1 KiB 消息（一个 segment、一个数据报）明文 6.1 µs、aes 7.3 µs、aes+FEC 10.9 µs，两端合计 2、5、8 次分配（2.1、2.1、3.4 KiB），kcp-go 对应 7.6/8.6/11.1 µs 与 10/10/14 次、0.3/0.3/0.5 KiB。不含 socket 时一个 1400 字节数据报：加密 none 466 ns、xor 510 ns、aes 2,370 ns（kcp-go 为 466、511、2,393；fib 这里 3 次 16 B 分配是 CFB 的密钥流块，kcp-go 用两个缓冲区加锁代替）、aes-128-gcm 661 ns；FEC 10/3 编码一个数据分片（摊入校验）1,228 ns，无丢失解码一个分片 87 ns，丢失十分之一数据分片时 490 ns（4 次分配）；只跑 ARQ 时一个 1 KiB 消息及其确认 275 ns。这就是 2026-12-07 安全那一行点名的 KCP 每数据报数字，只是单向而非回显。待优化：先做 kcp-go 写、fib 读这一对（116 对 147 MB/s）的 CPU profile；然后 `KCP.parseData` 里每 segment 一次拷贝（1 KiB 消息分配 2.1 KiB，kcp-go 的池为 0.3 KiB）、FEC 恢复的每分片缓冲区、CFB 密钥流那两次分配 |
 | WebRTC SCTP 数据通道 | `webrtc/sctp` | 是（`BenchmarkThroughput`，2026-11-01，[webrtc](webrtc.zh-CN.md)） | 部分 | 240 MB/s，pion 为 163 MB/s，每条消息零分配；没有剖析记录 |
 | SRTP、RTP、SDP | `webrtc/srtp`、`webrtc/rtp`、`webrtc/sdp` | 是（`BenchmarkProtectRTP`、`BenchmarkUnprotectRTP`、`BenchmarkPacketUnmarshal`、`BenchmarkParse`） | 部分 | 没有优化记录；AES-CM 加 HMAC-SHA1（1200 字节包 890 ns）是候选 |
 | STUN、ICE、TURN 中继 | `webrtc/stun`、`webrtc/ice`、`webrtc/turn` | 否 | 否 | TURN 中继吞吐和每个中继包的分配；STUN 消息解析 |
@@ -66,8 +66,8 @@
 
 根据上表，留给压测任务的：
 
-- 完全没有基准：KCP、STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
+- 完全没有基准：STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
 - 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器、发送队列缓冲定大小和默认 `Date`
   （只有 HttpArena，2026-12-07）。
-- 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode。
+- 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode、KCP。
 - TLS 1.3 后量子：按混合组 share 的大小预先分配 fib 的握手缓冲区，用 HttpArena 的 TLS 场景测高负载下每秒握手数，以及 QUIC 和 TCP 上带 ML-DSA 证书链的握手（见上表那一行和 roadmap 第 4 节）。

@@ -47,7 +47,7 @@ measures, optimizes where it pays, and updates the row.
 | WebSocket permessage-deflate | `websocket`, `internal/inflate` | yes (`BenchmarkCompressMessage`, `BenchmarkDecompressMessage`, `inflate.BenchmarkDecode`) | partial | No optimization of compression recorded; measure the compress path's cost and allocations |
 | gRPC over package http | `grpc` | yes (`BenchmarkServeHTTPUnary`) | yes (fddcb68) | Streaming RPCs are not benchmarked |
 | arpc | `arpc`, `benchmark/rpc` | yes (`benchmark/rpc` against grpc, 1905364) | partial | The benchmark compares CoalesceWrites; no profiling of arpc's own call path recorded |
-| KCP: ARQ, FEC (Reed-Solomon), packet crypt | `kcp` | no | no | Throughput and allocations per packet against kcp-go; FEC encode/decode; crypt per packet |
+| KCP: ARQ, FEC (Reed-Solomon), packet crypt | `kcp` | yes (2026-12-11, `kcp/bench_test.go` and `kcp/interop/bench_test.go`, [kcp](kcp.md) "Performance") | no | Measured on an Apple M4 Pro 2026-12-11, medians of 3 runs, Go 1.27.3 (the benchmark host was not reachable from that session; the commands are at the top of the two files): a session writing 32 KiB messages moves 223 MB/s plain fib to fib, 180 with AES-256, 125 with AES and 10/3 FEC, against kcp-go's 147, 125 and 98; fib writing and kcp-go reading 217/167/118, kcp-go writing and fib reading 116/108/85. A 1 KiB message (one segment, one datagram) costs 6.1 µs plain, 7.3 aes and 10.9 aes+FEC, with 2, 5 and 8 allocations (2.1, 2.1, 3.4 KiB) across both ends, against kcp-go's 7.6/8.6/11.1 µs and 10/10/14 of 0.3/0.3/0.5 KiB. One 1400-byte datagram without a socket: crypt 466 ns none, 510 xor, 2,370 aes (kcp-go's 466, 511, 2,393; fib's 3 allocations of 16 B there are the CFB keystreams, which kcp-go keeps in two buffers under a mutex), 661 aes-128-gcm; FEC 10/3 1,228 ns a data shard encoded with its share of the parity, 87 ns a shard decoded clean and 490 ns with one data shard of ten lost (4 allocations); ARQ alone 275 ns a 1 KiB message and its acknowledgement. These are the per-datagram KCP numbers the 2026-12-07 security row names, one direction rather than echoed. To be optimized: the kcp-go-writing and fib-reading pairing (116 against 147 MB/s) is the one to profile first; then the ARQ's per-segment copy in `KCP.parseData` (2.1 KiB of allocation a 1 KiB message against kcp-go's 0.3 KiB from its pool), the FEC recovery's per-shard buffers, and the CFB keystream allocations |
 | WebRTC SCTP data channels | `webrtc/sctp` | yes (`BenchmarkThroughput`, 2026-11-01, [webrtc](webrtc.md)) | partial | 240 MB/s against pion's 163 MB/s and no allocation per message; no profiling pass recorded |
 | SRTP, RTP, SDP | `webrtc/srtp`, `webrtc/rtp`, `webrtc/sdp` | yes (`BenchmarkProtectRTP`, `BenchmarkUnprotectRTP`, `BenchmarkPacketUnmarshal`, `BenchmarkParse`) | partial | No optimization recorded; AES-CM with HMAC-SHA1 (890 ns a 1200-byte packet) is the candidate |
 | STUN, ICE, TURN relay | `webrtc/stun`, `webrtc/ice`, `webrtc/turn` | no | no | TURN relay throughput and allocations per relayed packet; STUN message parsing |
@@ -72,12 +72,12 @@ measures, optimizes where it pays, and updates the row.
 
 From the table, for benchmark tasks:
 
-- Not benchmarked at all: KCP, STUN/ICE/TURN relay, media hub and the muxers other than HLS, uTP,
+- Not benchmarked at all: STUN/ICE/TURN relay, media hub and the muxers other than HLS, uTP,
   SOCKS relay, WebDAV.
 - Benchmarked only in part: UDP batching and GSO, the HTTP/2 client, the HLS muxer, the send
   queue's shaping and the default `Date` (HttpArena only, 2026-12-07).
 - Benchmarked but not (fully) optimized: TLS handshakes, permessage-deflate, arpc, SCTP, SRTP,
-  bencode.
+  bencode, KCP.
 - TLS 1.3 post-quantum: sizing fib's handshake buffers for the hybrid shares, handshakes per
   second under load with HttpArena's TLS profiles, and QUIC and TCP handshakes with ML-DSA
   certificate chains (see the row above and the roadmap's section 4).
