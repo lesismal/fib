@@ -1,7 +1,8 @@
 // Package interop checks fib's KCP against github.com/xtaci/kcp-go, in
 // both roles, over a UDP relay that drops datagrams: every crypt the two
 // share, with and without forward error correction, so that the parity
-// each sends is the parity the other recovers from.
+// each sends is the parity the other recovers from. Its benchmarks compare
+// the two over loopback, in both roles and every framing; see bench_test.go.
 package interop
 
 import (
