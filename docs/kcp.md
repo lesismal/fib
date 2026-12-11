@@ -81,23 +81,23 @@ never blocking); it must not `Write`, which could wait for acknowledgements only
 
 ## Performance
 
-Benchmarked 2026-12-11 on an Apple M4 Pro with Go 1.27.3, medians of three runs, by
+Benchmarked 2026-12-11 on the benchmark host (an AMD Ryzen 7 7800X3D, 8 cores and 16 threads,
+Ubuntu with Linux 7.0, Go 1.27.4), medians of five runs, by
 [`kcp/bench_test.go`](../kcp/bench_test.go) (the layers with no socket) and
 [`kcp/interop/bench_test.go`](../kcp/interop/bench_test.go) (a session over loopback against
 kcp-go). Both sides are tuned to kcptun's fast3 (`NoDelay(1, 10ms, 2, true)`) with windows 128/128
 and the default MTU of 1400; the crypt is AES-256 and the FEC kcptun's 10/3; one direction at a
-time, with a reader keeping the window open. The benchmark host was not reachable from that
-session, so these are a Mac's numbers: the commands at the top of the two files are the whole
-method, and they should be rerun there before these numbers are compared with the host's.
+time, with a reader keeping the window open. The commands at the top of the two files are the
+whole method.
 
 A session writing 32 KiB messages, MB/s of payload:
 
 | Writer to reader | plain | none | aes | aes + FEC 10/3 |
 | --- | --- | --- | --- | --- |
-| fib to fib | 223 | 203 | 180 | 125 |
-| fib to kcp-go | 217 | 193 | 167 | 118 |
-| kcp-go to fib | 116 | 114 | 108 | 85 |
-| kcp-go to kcp-go | 147 | 139 | 125 | 98 |
+| fib to fib | 1,076 | 943 | 465 | 255 |
+| fib to kcp-go | 235 | 342 | 403 | 221 |
+| kcp-go to fib | 369 | 348 | 258 | 189 |
+| kcp-go to kcp-go | 386 | 362 | 263 | 195 |
 
 A session writing 1 KiB messages — one segment, so one datagram, each — shows the cost of one
 packet and its allocations across both ends (`allocs/op` is truncated to whole numbers by the
@@ -105,45 +105,50 @@ testing package, so a fraction below one prints as 0):
 
 | Writer to reader | plain | none | aes | aes + FEC 10/3 |
 | --- | --- | --- | --- | --- |
-| fib to fib | 6.1 µs, 2, 2.1 KiB | 6.4 µs, 2, 2.1 KiB | 7.3 µs, 5, 2.1 KiB | 10.9 µs, 8, 3.4 KiB |
-| fib to kcp-go | 7.1 µs, 9, 1.3 KiB | 7.7 µs, 9, 1.3 KiB | 8.8 µs, 10, 1.3 KiB | 11.6 µs, 14, 1.6 KiB |
-| kcp-go to fib | 11.8 µs, 7, 1.3 KiB | 11.7 µs, 6, 1.3 KiB | 12.0 µs, 9, 1.3 KiB | 15.6 µs, 13, 2.7 KiB |
-| kcp-go to kcp-go | 7.6 µs, 10, 0.3 KiB | 7.9 µs, 10, 0.3 KiB | 8.6 µs, 10, 0.3 KiB | 11.1 µs, 14, 0.5 KiB |
+| fib to fib | 1.18 µs, 2, 2.1 KiB | 1.30 µs, 2, 2.1 KiB | 2.88 µs, 5, 2.1 KiB | 5.29 µs, 7, 3.4 KiB |
+| fib to kcp-go | 9.51 µs, 9, 1.3 KiB | 7.20 µs, 9, 1.3 KiB | 3.08 µs, 10, 1.3 KiB | 5.33 µs, 14, 1.6 KiB |
+| kcp-go to fib | 3.77 µs, 5, 1.2 KiB | 3.78 µs, 5, 1.2 KiB | 4.89 µs, 7, 1.2 KiB | 6.56 µs, 10, 2.6 KiB |
+| kcp-go to kcp-go | 3.44 µs, 10, 0.3 KiB | 3.50 µs, 10, 0.3 KiB | 4.58 µs, 10, 0.3 KiB | 6.10 µs, 14, 0.6 KiB |
 
 One 1400-byte datagram through each layer with no socket, fib's crypt beside kcp-go's, which
 does the same work per datagram:
 
 | Layer | fib | kcp-go |
 | --- | --- | --- |
-| crypt, none (nonce and CRC32) | 466 ns, no allocation | 466 ns, no allocation |
-| crypt, xor | 510 ns, no allocation | 511 ns, no allocation |
-| crypt, aes-256 CFB | 2,370 ns, 3 of 16 B | 2,393 ns, no allocation |
-| crypt, aes-128-gcm | 661 ns, no allocation | — (it seals rather than encrypts) |
-| FEC 10/3, encode a data shard, its three parity shards amortized | 1,228 ns, 0.2 a shard | — (not exported) |
-| FEC 10/3, decode a shard of a clean set | 87 ns, 0.8 a shard | — |
-| FEC 10/3, decode a shard with one data shard of ten lost | 490 ns, 4 | — |
-| ARQ, a 1 KiB message and its acknowledgement | 275 ns, 2 (2 KiB) | — (its flush is timer-driven) |
+| crypt, none (nonce and CRC32) | 138 ns, no allocation | 135 ns, no allocation |
+| crypt, xor | 211 ns, no allocation | 222 ns, no allocation |
+| crypt, aes-256 CFB | 2,455 ns, 3 of 16 B | 2,384 ns, no allocation |
+| crypt, aes-128-gcm | 565 ns, no allocation | — (it seals rather than encrypts) |
+| FEC 10/3, encode a data shard, its three parity shards amortized | 1,814 ns, 0.2 a shard | — (not exported) |
+| FEC 10/3, decode a shard of a clean set | 104 ns, 0.8 a shard | — |
+| FEC 10/3, decode a shard with one data shard of ten lost | 722 ns, 4 | — |
+| ARQ, a 1 KiB message and its acknowledgement | 355 ns, 2 (2 KiB) | — (its flush is timer-driven) |
 
 What the numbers say:
 
-- **fib's session is the faster one in bulk, and the mixed pairings are where to look.** Two fib
-  ends move 223 MB/s of 32 KiB messages where two kcp-go ends move 147. With fib writing, the
-  other end barely matters (223 fib to fib, 217 fib to kcp-go); with kcp-go writing, fib's reader
-  is 21% behind kcp-go's in bulk (116 against 147 MB/s) and 55% behind on 1 KiB messages (11.8
-  against 7.6 µs) — the one pairing a CPU profile should explain before any optimization is
-  planned.
-- **The crypt is kcp-go's within noise, and no lock is the price.** AES-256 CFB is 2,370 ns a
-  datagram against kcp-go's 2,393, and costs 19% of the bulk throughput (223 to 180 MB/s); 10/3
-  FEC costs another 31% (180 to 125: 13 datagrams for 10). fib's three 16-byte allocations a
-  datagram are the CFB keystream blocks, which escape to `cipher.Block.Encrypt`; kcp-go keeps two
-  buffers in its crypt and takes a mutex, which fib cannot do to a `Crypt` a `Server` shares
-  among its sessions, so it pays 48 bytes a datagram rather than time. A `sync.Pool` of the two
-  blocks is where that allocation goes if a profile ever shows it.
-- **FEC is mostly its parity.** A data shard costs 14 times as much to encode with its share of
-  three parity shards as to decode (1,228 ns against 87 ns), and the 30% more datagrams it sends
-  are most of the 31% it costs. A recovery, a data shard rebuilt from nine data and three parity
-  shards, costs 490 ns and 4 allocations a shard, the Reed-Solomon reconstruction's buffers: the
-  one candidate on the FEC side.
+- **fib's session is the fastest pairing at both message sizes.** fib to fib moves 1,076 MB/s of
+  32 KiB messages and 870 MB/s of 1 KiB ones (1.18 µs a packet) where kcp-go to kcp-go moves 386
+  and 298.
+- **The one cell out of order is fib writing to a kcp-go server.** It is the slowest 1 KiB pairing
+  (108 MB/s plain) *and* faster with AES (332) than without; the same order appears in bulk (235
+  plain, 403 aes) while every other pairing follows plain ≥ none ≥ aes. So it is the pair's
+  pacing, not the framing: a plain fib sender outruns kcp-go's Linux server — which absorbs about
+  300k packets a second in its own pairing but about 105k from that fast sender — and then waits
+  in lock-step for acknowledgements, where a slower (encrypted) sender keeps the pipeline full.
+  It is the first thing to profile.
+- **The crypt is kcp-go's, and no lock is the price.** AES-256 CFB is 2,455 ns a datagram against
+  kcp-go's 2,384, and costs 57% of the bulk throughput (1,076 to 465 MB/s: 24 datagrams of
+  2.4 µs on each side's core, sealing on one and opening on the other); 10/3 FEC costs another
+  45% of what AES leaves (465 to 255: 13 datagrams for 10, and 1.8 µs to encode a data shard's
+  share of the parity). fib's three 16-byte allocations a datagram are the CFB keystream blocks,
+  which escape to `cipher.Block.Encrypt`; kcp-go keeps two buffers in its crypt and takes a
+  mutex, which fib cannot do to a `Crypt` a `Server` shares among its sessions, so it pays 48
+  bytes a datagram rather than time. A `sync.Pool` of the two blocks is where that allocation
+  goes if a profile ever shows it.
+- **FEC is mostly its parity.** A data shard costs 17 times as much to encode with its share of
+  three parity shards as to decode (1,814 ns against 104), and one recovery, a data shard rebuilt
+  from nine data and three parity shards, costs 722 ns and 4 allocations a shard, the
+  Reed-Solomon reconstruction's buffers: the one candidate on the FEC side.
 - **fib allocates a message, kcp-go a pool.** A 1 KiB message costs fib 2 allocations and 2.1 KiB
   — a copy into the send queue and a copy into the receive buffer — where kcp-go's pooled ring
   buffer counts 10 small allocations and 0.3 KiB. Per message fib allocates less often and more
