@@ -3,7 +3,7 @@
 
 > 生成于 / Generated 2026-12-11T20:26 · 生成人 / by lesismal
 
-**完成率 / complete 86.2%** (56/65) · 进行中 / doing 1 · 未开始 / todo 8 · 阻塞 / blocked 0 · 已延期 / overdue 0 · 本期完成 / done in period 56
+**完成率 / complete 86.2%** (56/65) · 进行中 / doing 0 · 未开始 / todo 9 · 阻塞 / blocked 0 · 已延期 / overdue 0 · 本期完成 / done in period 56
 
 ## 里程碑流程 / Milestone flow
 
@@ -105,7 +105,7 @@ gantt
 | M2-T06 | Finish A18: when a request arrived, without a hook | 已完成 / done | lesismal | 2026-12-08 |  | 2026-12-08 |  |
 | M2-T07 | Streaming body defaults from fit, 4 KiB thresholds | 已完成 / done | lesismal | 2026-12-06 |  | 2026-12-06 |  |
 | M2-T08 | Agent skills for writing fib code, and the fibskills installer | 已完成 / done | lesismal | 2026-12-06 |  | 2026-12-06 |  |
-| M3-T01 | Benchmark KCP ARQ, FEC and crypt against kcp-go | 进行中 / doing | lesismal | 2026-12-10 |  |  |  |
+| M3-T01 | Benchmark KCP ARQ, FEC and crypt against kcp-go | 未开始 / todo | lesismal | 2026-12-10 |  |  |  |
 | M3-T02 | Benchmark STUN parsing and TURN relay | 未开始 / todo |  |  |  |  |  |
 | M3-T03 | Benchmark media hub fan-out and the muxers | 未开始 / todo |  |  |  |  |  |
 | M3-T04 | Benchmark uTP against libutp and the SOCKS relay | 未开始 / todo |  |  |  |  |  |
@@ -167,7 +167,7 @@ gantt
 
 ## Token 用量 / Token usage
 
-**2B** · 输入 / input 2.1M · 输出 / output 6.6M · 缓存 / cache 2B/18.1M · 9948 次模型调用 / model calls
+**2B** · 输入 / input 2.1M · 输出 / output 6.6M · 缓存 / cache 2B/18.1M · 9951 次模型调用 / model calls
 
 | 按人 / By person | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
@@ -176,12 +176,12 @@ gantt
 | 按 agent / By agent | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
 | claude-code | 1.7B | 83% | 17.4K | 4.8M | 1.7B |
-| dsh | 332M | 17% | 2.1M | 1.8M | 329M |
+| dsh | 333M | 17% | 2.1M | 1.8M | 330M |
 
 | 按模型 / By model | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
 | claude-opus-5-5 | 1.7B | 83% | 17.4K | 4.7M | 1.7B |
-| deepseek-flash | 332M | 17% | 2.1M | 1.8M | 329M |
+| deepseek-flash | 333M | 17% | 2.1M | 1.8M | 330M |
 | claude-haiku-5-5 | 75.4K | 0% | 4 | 15.8K | 59.6K |
 
 | 按功能模块 / By module | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
@@ -202,7 +202,7 @@ gantt
 | (未归属 / unattributed) | 1.7B | 85% | 1.7M | 5.3M | 1.7B |
 | M1 | 211M | 11% | 218K | 855K | 210M |
 | M2 | 65.7M | 3% | 866 | 288K | 65.5M |
-| M3 | 28.6M | 1% | 120K | 132K | 28.3M |
+| M3 | 29.6M | 1% | 120K | 133K | 29.4M |
 
 ## 团队 / Teams
 

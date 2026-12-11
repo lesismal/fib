@@ -353,3 +353,6 @@
 {"ts":"2026-12-11T20:26:46+08:00","by":"lesismal","actor":"agent:dsh","branch":"main","kind":"task.adopt","id":"M1-T06","to":"done","note":"9 commit(s)","meta":{"commits":"01ea6d9a,a25e22d9,c997fd2d,14daaec3,72cba437,983da0e1,813dbdf4,e0d099af,57bb7ade"}}
 {"ts":"2026-12-10T20:37:37+08:00","by":"lesismal","actor":"agent:claude-code","kind":"task.status","id":"M1-T06","from":"todo","to":"done","meta":{"commits":"01ea6d9a,a25e22d9,c997fd2d,14daaec3,72cba437,983da0e1,813dbdf4,e0d099af,57bb7ade","imported_by":"lesismal","source":"git"}}
 {"ts":"2026-12-11T20:26:48+08:00","by":"lesismal","actor":"agent:dsh","branch":"main","kind":"save","note":"M1-T06 adopted: the 9 flake-fix commits of the M1-T02 campaign"}
+{"ts":"2026-12-11T20:26:57+08:00","by":"lesismal","actor":"agent:dsh","branch":"main","kind":"session.close","id":"S20261211-202625","from":"open","to":"closed","note":"auto-started on the next todo by save; M3-T01 is a benchmark task and stays todo until the user asks for one"}
+{"ts":"2026-12-11T20:26:57+08:00","by":"lesismal","actor":"agent:dsh","branch":"main","kind":"task.status","id":"M3-T01","from":"doing","to":"todo"}
+{"ts":"2026-12-11T20:26:57+08:00","by":"lesismal","actor":"agent:dsh","branch":"main","kind":"save","note":"records only: M3-T01 left todo, no work started"}
