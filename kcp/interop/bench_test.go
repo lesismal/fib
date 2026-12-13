@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"net"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -24,6 +26,10 @@ import (
 // They are run for a benchmark task, never by CI:
 //
 //	cd kcp/interop && go test -run '^$' -bench . -benchmem -benchtime 2s -timeout 20m
+//
+// FIB_BENCH_BATCH sets kcp.Config.SendBatch on both ends, for the A/B of
+// that knob: the number of datagrams a fib session hands the socket at once,
+// and so the longest GSO run it sends.
 
 // benchMsg is a write of one KCP segment and so one datagram: it is the
 // packet of the crypt, FEC and allocation numbers.
@@ -141,6 +147,11 @@ func benchSession(b *testing.B, pair benchPair, bc benchCrypt, msg int) {
 	fcfg := fast3
 	fcfg.Crypt, fcfg.DataShards, fcfg.ParityShards = fc, bc.data, bc.parity
 	fcfg.SendWindow, fcfg.RecvWindow = fibkcp.DefaultSendWindow, fibkcp.DefaultRecvWindow
+	if v := os.Getenv("FIB_BENCH_BATCH"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			fcfg.SendBatch = n
+		}
+	}
 
 	e, closeEngine := benchEngine(b)
 	defer closeEngine()

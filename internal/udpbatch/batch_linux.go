@@ -96,9 +96,15 @@ func (b *Batch) groSegments(i int) {
 // cuts up at the end. maxGSOSegments and maxGSOBytes keep a run within what
 // every kernel that has it takes.
 const (
-	solUDP         = 17
-	udpSegment     = 103
-	maxGSOSegments = 64
+	solUDP     = 17
+	udpSegment = 103
+	// maxGSOSegments is the longest run one segmented send carries: 16
+	// datagrams. Measured 2026-12-13 (D008, M4-T04): a run of 16 doubles a
+	// KCP session's throughput against kcp-go at 1 KiB and 32 KiB
+	// messages, for 0-8% off fib's own pairing; HTTP/3 is level at 4 and
+	// 64 KiB responses and 21% faster at 1 MiB than a run of 64. The
+	// table is in docs/kcp.md under "Performance".
+	maxGSOSegments = 16
 	maxGSOBytes    = 65000
 )
 

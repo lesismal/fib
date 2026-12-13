@@ -19,6 +19,14 @@ const (
 	// keepalive of its own: an application that may be quiet longer sends
 	// its own, or sets a longer timeout.
 	DefaultIdleTimeout = time.Minute
+	// DefaultSendBatch is how many datagrams one flush hands the socket at
+	// once when Config.SendBatch is zero. Measured 2026-12-13: against a
+	// kcp-go server sixteen datagrams a send moved 193 MB/s of 1 KiB
+	// messages where the whole flush (up to the window) moved 93, and fib's
+	// own pairing lost 3% at 1 KiB and 6% at 32 KiB; eight moves the mixed
+	// pairing to 383 MB/s at 29% off fib's own. See docs/kcp.md, the
+	// Performance section, and the decision record D008.
+	DefaultSendBatch = 16
 )
 
 // Errors of a Session.
@@ -71,6 +79,15 @@ type Config struct {
 	// WriteQueue is how many segments may be queued or in flight before
 	// Write blocks; twice the send window when zero.
 	WriteQueue int
+	// SendBatch bounds how many datagrams one flush hands the socket at
+	// once: a flush that produced more goes as several sends of SendBatch
+	// datagrams each, which is also the longest run a Linux UDP_SEGMENT
+	// (GSO) send carries. Zero is DefaultSendBatch, sixteen; a negative
+	// value hands the flush over whole, up to the send window. Shorter
+	// runs cost a syscall a run and, against a peer that does not read a
+	// burst well (a kcp-go server, say), buy a shorter acknowledgement
+	// turnaround; kcp/interop's benchmarks measure both ends of that trade.
+	SendBatch int
 	// OnMessage, when set, is given each message as it arrives, and Read
 	// is not used: the session's flow control is then the application's,
 	// for messages are taken from KCP as they complete. It runs on a fib
@@ -222,10 +239,40 @@ func (s *Session) send() {
 		return
 	}
 	if s.fc != nil {
-		_, _ = s.fc.SendDatagrams(s.dgrams)
+		datagramRuns(len(s.dgrams), s.cfg.sendBatch(), func(from, to int) {
+			_, _ = s.fc.SendDatagrams(s.dgrams[from:to])
+		})
 	}
 	clear(s.dgrams)
 	s.dgrams, s.arena = s.dgrams[:0], s.arena[:0]
+}
+
+// sendBatch is the run size a flush of c is sent in: Config.SendBatch, or
+// DefaultSendBatch when zero, or no limit (zero) when negative.
+func (c *Config) sendBatch() int {
+	switch n := c.SendBatch; {
+	case n == 0:
+		return DefaultSendBatch
+	case n < 0:
+		return 0
+	default:
+		return n
+	}
+}
+
+// datagramRuns calls emit for each run of at most max datagrams of n, in
+// order: one call when max is zero or n fits in it, and none for n zero.
+func datagramRuns(n, max int, emit func(from, to int)) {
+	if n <= 0 {
+		return
+	}
+	if max <= 0 || n <= max {
+		emit(0, n)
+		return
+	}
+	for from := 0; from < n; from += max {
+		emit(from, min(from+max, n))
+	}
 }
 
 func (s *Session) rearm() {
