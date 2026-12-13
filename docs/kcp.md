@@ -94,10 +94,10 @@ A session writing 32 KiB messages, MB/s of payload:
 
 | Writer to reader | plain | none | aes | aes + FEC 10/3 |
 | --- | --- | --- | --- | --- |
-| fib to fib | 1,076 | 943 | 465 | 255 |
-| fib to kcp-go | 235 | 342 | 403 | 221 |
-| kcp-go to fib | 369 | 348 | 258 | 189 |
-| kcp-go to kcp-go | 386 | 362 | 263 | 195 |
+| fib to fib | 1,023 | 897 | 478 | 243 |
+| fib to kcp-go | 418 | 478 | 413 | 221 |
+| kcp-go to fib | 379 | 357 | 258 | 191 |
+| kcp-go to kcp-go | 374 | 352 | 255 | 190 |
 
 A session writing 1 KiB messages — one segment, so one datagram, each — shows the cost of one
 packet and its allocations across both ends (`allocs/op` is truncated to whole numbers by the
@@ -105,10 +105,10 @@ testing package, so a fraction below one prints as 0):
 
 | Writer to reader | plain | none | aes | aes + FEC 10/3 |
 | --- | --- | --- | --- | --- |
-| fib to fib | 1.18 µs, 2, 2.1 KiB | 1.30 µs, 2, 2.1 KiB | 2.88 µs, 5, 2.1 KiB | 5.29 µs, 7, 3.4 KiB |
-| fib to kcp-go | 9.51 µs, 9, 1.3 KiB | 7.20 µs, 9, 1.3 KiB | 3.08 µs, 10, 1.3 KiB | 5.33 µs, 14, 1.6 KiB |
-| kcp-go to fib | 3.77 µs, 5, 1.2 KiB | 3.78 µs, 5, 1.2 KiB | 4.89 µs, 7, 1.2 KiB | 6.56 µs, 10, 2.6 KiB |
-| kcp-go to kcp-go | 3.44 µs, 10, 0.3 KiB | 3.50 µs, 10, 0.3 KiB | 4.58 µs, 10, 0.3 KiB | 6.10 µs, 14, 0.6 KiB |
+| fib to fib | 1.23 µs, 2, 2.1 KiB | 1.35 µs, 2, 2.1 KiB | 2.73 µs, 5, 2.1 KiB | 5.28 µs, 8, 3.4 KiB |
+| fib to kcp-go | 5.39 µs, 9, 1.3 KiB | 4.43 µs, 9, 1.3 KiB | 3.05 µs, 10, 1.3 KiB | 5.39 µs, 14, 1.6 KiB |
+| kcp-go to fib | 3.56 µs, 5, 1.2 KiB | 3.71 µs, 5, 1.2 KiB | 4.68 µs, 7, 1.2 KiB | 6.32 µs, 10, 2.6 KiB |
+| kcp-go to kcp-go | 3.37 µs, 10, 0.3 KiB | 3.67 µs, 10, 0.3 KiB | 4.43 µs, 10, 0.3 KiB | 6.35 µs, 14, 0.6 KiB |
 
 One 1400-byte datagram through each layer with no socket, fib's crypt beside kcp-go's, which
 does the same work per datagram:
@@ -126,34 +126,42 @@ does the same work per datagram:
 
 What the numbers say:
 
-- **fib's session is the fastest pairing at both message sizes.** fib to fib moves 1,076 MB/s of
-  32 KiB messages and 870 MB/s of 1 KiB ones (1.18 µs a packet) where kcp-go to kcp-go moves 386
-  and 298.
-- **The one cell out of order — fib writing to a kcp-go server — is fib's GSO send batching.**
-  A session coalesces the datagrams it queues into one UDP_SEGMENT send of up to 64 datagrams
-  (33 KiB), and what absorbs the burst decides the cell: fib's server reads it with GRO as one
-  batch and thrives, kcp-go's Linux server does not. With the batch capped, the mixed pair
-  recovers and fib's own pays (1 KiB messages, MB/s; single runs, count 2):
+- **fib's session is the fastest pairing at both message sizes.** fib to fib moves 1,023 MB/s of
+  32 KiB messages and 832 MB/s of 1 KiB ones (1.23 µs a packet) where kcp-go to kcp-go moves 374
+  and 304.
+- **The one cell out of order — fib writing to a kcp-go server — was fib's GSO send batching, and
+  it decided the send batch.** A session hands a flush to the socket in one call, and on Linux
+  that call goes out as UDP_SEGMENT (GSO) runs; what absorbs the run decides the cell: fib's
+  server reads it with GRO as one batch and thrives, kcp-go's Linux server answers a long burst
+  with a longer acknowledgement turnaround. The default is now 16 datagrams a call
+  (`Config.SendBatch`, `DefaultSendBatch`) and a Linux run of 16, and the trade is (medians of
+  three to five runs, MB/s):
 
-  | Datagrams per GSO send | fib to fib | fib to kcp-go | 32 KiB fib to fib | 32 KiB fib to kcp-go |
+  | Datagrams a flush sends at once | 1 KiB fib to fib | 1 KiB fib to kcp-go | 32 KiB fib to fib | 32 KiB fib to kcp-go |
   | --- | --- | --- | --- | --- |
-  | 64 (the default) | 890 | 97 | 1,075 | 282 |
-  | 8 | 673 | 321 | 1,190 | 530 |
-  | 4 | 375 | 366 | — | — |
-  | no GSO at all | 217 | 228 | — | — |
+  | the whole flush, 64-datagram runs (the old default) | 916 | 93 | 1,090 | 256 |
+  | the whole flush, 16-datagram runs | 820 | 167 | 1,047 | 365 |
+  | 16 (the default) | 815 | 195 | 1,006 | 426 |
+  | 8 (`Config.SendBatch: 8`) | 637 | 403 | 887 | 596 |
+  | 4 | 443 | 386 | 651 | 630 |
 
-  Nothing is lost either way — UDP `RcvbufErrors` was 0 over a 2-second GSO run — so it is the
-  turnaround, not the datagrams: a 64-datagram burst buys fib's own server one read and costs it
-  nothing, while against kcp-go's Linux server the same burst leaves the pair waiting on
-  acknowledgements, the turnaround growing with the burst. That also
-  explains AES looking faster than plain in that cell (332 MB/s): 2.4 µs of crypt a datagram
-  spreads the sends, the engine's queue rarely holds a batch, and the send is one datagram again.
-  A cap of 8 makes three of the four numbers here better and costs 1 KiB fib to fib 24%, so it is
-  a decision for an optimization task rather than a benchmark's.
+  The split at the session, besides the shorter run, lets acknowledgements be read between sends,
+  which is why 16 at the session beats the same 16 at the socket. fib's own pairing gives up 0 to
+  8% (within the host's run-to-run spread of about 10%) and the mixed one doubles to triples;
+  eight datagrams buy the mixed pair another 2x at 29% off fib's own, for a deployment that talks
+  to kcp-go servers with small messages. HTTP/3 shares the socket's runs and A/B'd level at 4 and
+  64 KiB responses and 21% faster at 1 MiB (955 to 1,152 MB/s) with runs of 16 instead of 64.
+  Nothing was lost either way — UDP `RcvbufErrors` was 0 over a two-second run — so it is pacing,
+  not datagrams. That also explains AES still beating plain at 1 KiB there (336 against 190):
+  2.4 µs of
+  crypt a datagram spreads the sends, the queue rarely holds a batch, and the send is one datagram
+  again. No adaptive rule is kept: recovering fib's own 0 to 8% would need a signal — the peer's
+  acknowledgement turnaround — that would fire on every WAN link too, and the fixed default is
+  within a few percent of the best of both.
 - **The crypt is kcp-go's, and no lock is the price.** AES-256 CFB is 2,455 ns a datagram against
-  kcp-go's 2,384, and costs 57% of the bulk throughput (1,076 to 465 MB/s: 24 datagrams of
+  kcp-go's 2,384, and costs 53% of the bulk throughput (1,023 to 478 MB/s: 24 datagrams of
   2.4 µs on each side's core, sealing on one and opening on the other); 10/3 FEC costs another
-  45% of what AES leaves (465 to 255: 13 datagrams for 10, and 1.8 µs to encode a data shard's
+  49% of what AES leaves (478 to 243: 13 datagrams for 10, and 1.8 µs to encode a data shard's
   share of the parity). fib's three 16-byte allocations a datagram are the CFB keystream blocks,
   which escape to `cipher.Block.Encrypt`; kcp-go keeps two buffers in its crypt and takes a
   mutex, which fib cannot do to a `Crypt` a `Server` shares among its sessions, so it pays 48

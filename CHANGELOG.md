@@ -12,6 +12,18 @@
   `ErrDHTState`, and the nodes bootstrap from the routers as before. The state is the caller's to
   keep, as fast resume data is.
 
+### Changed: a segmented send carries sixteen datagrams, not sixty-four
+
+- **internal/udpbatch**, **kcp**: a Linux UDP_SEGMENT (GSO) send now carries at most 16
+  datagrams, and a KCP session hands the socket at most 16 datagrams a flush, the new
+  `Config.SendBatch` (`DefaultSendBatch` is 16; a negative value hands the flush over whole).
+  Measured 2026-12-13 on the benchmark host: a fib client against a kcp-go server moves
+  195 MB/s of 1 KiB messages where it moved 93, and 426 MB/s of 32 KiB messages where it moved
+  256, while fib to fib gives up 0 to 8%, within the host's run-to-run spread; HTTP/3 is level
+  at 4 and 64 KiB responses and 21% faster at 1 MiB. `Config.SendBatch: 8` takes the mixed
+  pairing to 403 MB/s at 1 KiB for 29% off fib's own. The table and the method are in
+  docs/kcp.md, "Performance".
+
 ### Added: `Context.Received`, when a request's head was read
 
 - **http**, **http3**: `Context.Received()` returns when the request's head was read, so that a
