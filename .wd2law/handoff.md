@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-13T22:00:17+08:00"
+created_at: "2026-12-14T02:08:50+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: 6c715176
-note: 'GSO run 16 (D008): a session flush sends 16 datagrams, kcp.Config.SendBatch (default 16, negative = whole); mixed pair 93 -> 195 MB/s at 1 KiB and 256 -> 426 at 32 KiB, fib''s own 0-8% down, 8 buys 403 MB/s at 29% off; HTTP/3 level at 4/64 KiB, +21% at 1 MiB; no adaptive rule, measured why; docs, changelog and dev-plan rows updated'
+commit: fc7feef6
+note: 'HttpArena backed: fib entry source vs HEAD (afba1ca8), 28 results x 2 rounds; D008 within 1-2% on the only UDP profiles (same build at 64: 1,887k/395k vs 1,874k/386k), 16-session KCP load neutral; found version drift: gRPC -69% (M4-T06 filed), json-h2c +113%, json-tls +70%; docs/httparena.md (EN+zh), dev-plan rows, qwen4 restored and host cleaned'
 ---
 
 Next todo: M3-T02 Benchmark STUN parsing and TURN relay
