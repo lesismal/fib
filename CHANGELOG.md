@@ -23,6 +23,9 @@
   at 4 and 64 KiB responses and 21% faster at 1 MiB. `Config.SendBatch: 8` takes the mixed
   pairing to 403 MB/s at 1 KiB for 29% off fib's own. The table and the method are in
   docs/kcp.md, "Performance".
+  Backed on the benchmark host with HttpArena 2026-12-14 (docs/httparena.md): the two UDP
+  profiles are within 1-2% of the same build at 64 datagrams, and a 16-session KCP load is
+  neutral.
 
 ### Added: `Context.Received`, when a request's head was read
 

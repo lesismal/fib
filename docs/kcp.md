@@ -158,6 +158,9 @@ What the numbers say:
   again. No adaptive rule is kept: recovering fib's own 0 to 8% would need a signal — the peer's
   acknowledgement turnaround — that would fire on every WAN link too, and the fixed default is
   within a few percent of the best of both.
+  Backed on HttpArena 2026-12-14: the two HTTP/3 profiles, the only ones a send batch reaches,
+  are within 1-2% of the same build with the batch put back at 64 datagrams, and a 16-session KCP
+  load is neutral — see [httparena](httparena.md).
 - **The crypt is kcp-go's, and no lock is the price.** AES-256 CFB is 2,455 ns a datagram against
   kcp-go's 2,384, and costs 53% of the bulk throughput (1,023 to 478 MB/s: 24 datagrams of
   2.4 µs on each side's core, sealing on one and opening on the other); 10/3 FEC costs another
