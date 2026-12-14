@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v1.13.0)
+## v1.13.0 (2026-12-14)
 
 ### Added: the BitTorrent client's DHT node state across a restart
 
