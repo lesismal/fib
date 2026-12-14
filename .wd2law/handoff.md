@@ -1,10 +1,8 @@
 ---
-created_at: "2026-12-14T22:22:17+08:00"
+created_at: "2026-12-14T22:33:06+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: 2436ab84
-note: 'profiled permessage-deflate on the host: compress 6.86 us / 596 MB/s, decompress 6.51 us / 626 MB/s, both 0 allocs for 4 KiB; the CPU is compress/flate''s, fib''s own code only sliceReader.ReadByte at 3.9%; made that read a direct first-part check instead of a loop: decompress 6.51 -> 6.35 us (626 -> 645 MB/s), compress unchanged, 0 allocs; documented in the dev-plan row and that the compress path itself has nothing left to take without leaving compress/flate'
+commit: "92036517"
+note: 'profiled all four: arpc (Call 30.4 us/554 B/11 allocs; 64 async in flight 3.6 us each/14 allocs; profile 60% syscall + 26% futex, fib <2%), SCTP (2.35 GB/s at 64 KiB, 0 allocs; fib frames in profile are the benchmark''s link_test pktHeap, not the protocol), SRTP AES-CM (1,614/1,621 ns per 1200 B protect/unprotect, 0 allocs, GCM 238/258 ns; profile crypto/aes-CTR+HMAC, fib xorCTR 1.9%), bencode (marshal 466 ns 1 alloc, unmarshal 905 ns 6 allocs, the buffers/strings the API owns); all four dev-plan rows say measured-nothing-to-gain (EN+zh) and the not-fully-optimized list drops them'
 ---
-
-Next todo: M4-T03 Profile arpc's call path, SCTP, SRTP AES-CM and bencode
