@@ -17,9 +17,15 @@ docker run --rm -v /root/libutp:/src -w /src ubuntu:24.04 bash -c \
 /root/libutp/utp_echo $((256*1024*1024))
 ```
 
-It completes a 16 MiB transfer each way, but at 3.5 MB/s on the loopback: that
-is not libutp's capability, it is this harness's pacing, and the comparison
-with fib's ~505 MB/s is not yet a fair one. What to fix is the harness, not
-libutp: the poll loop reads one datagram per iteration and the echo's
-backpressure may be keeping the window from filling. The comparison stays
-open (M4-T09) until it runs at the speed a loopback transfer should.
+Results on the benchmark host (Ryzen 7 7800X3D, loopback, 256 MiB each way,
+three runs): 140.3-140.5 MB/s, one way. The same shape through fib's uTP,
+pinned to one core, is 583-598 MB/s (median ~594); with the whole engine,
+~505 MB/s of a 64 KiB echoed burst. So fib's uTP carries about four times what
+libutp's harness does per core, with the caveat that the harness is this C++
+poll loop: it drains each socket whole and sets 4 MiB buffers, but it still
+copies the echo through a 4 MiB pending buffer, and a better-tuned libutp
+driver may do more.
+
+The loop's first version read one datagram per `select` (3.5 MB/s); draining
+each socket whole, setting non-blocking sockets and 4 MiB socket buffers is
+what took it to 140 MB/s.

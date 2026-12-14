@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <time.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "utp.h"
@@ -148,6 +149,14 @@ int main(int argc, char **argv) {
 		perror("bind");
 		return 1;
 	}
+	// Big socket buffers and non-blocking sockets: the loop drains each
+	// socket whole, so the kernel does not drop datagrams between reads.
+	int bufsz = 4 << 20;
+	for (int fd : {g_srv.fd, g_cli.fd}) {
+		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &bufsz, sizeof(bufsz));
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bufsz, sizeof(bufsz));
+		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+	}
 	socklen_t sl = sizeof(sa);
 	if (getsockname(g_srv.fd, (struct sockaddr *)&sa, &sl) != 0) {
 		perror("getsockname");
@@ -182,7 +191,7 @@ int main(int argc, char **argv) {
 	double start = now_s();
 	char buf[2048];
 	for (;;) {
-		struct timeval tv = {0, 2000};
+		struct timeval tv = {0, 200};
 		fd_set rd;
 		FD_ZERO(&rd);
 		FD_SET(g_srv.fd, &rd);
@@ -193,10 +202,16 @@ int main(int argc, char **argv) {
 		int fds[2] = {g_srv.fd, g_cli.fd};
 		for (int i = 0; i < 2; i++) {
 			if (rc > 0 && FD_ISSET(fds[i], &rd)) {
-				struct sockaddr_in from;
-				socklen_t flen = sizeof(from);
-				ssize_t n = recvfrom(fds[i], buf, sizeof(buf), 0, (struct sockaddr *)&from, &flen);
-				if (n > 0) {
+				// Drain the socket: every datagram queued is one the other
+				// side sent, and processing one per select is what kept the
+				// window from filling.
+				for (;;) {
+					struct sockaddr_in from;
+					socklen_t flen = sizeof(from);
+					ssize_t n = recvfrom(fds[i], buf, sizeof(buf), 0, (struct sockaddr *)&from, &flen);
+					if (n < 0) {
+						break;
+					}
 					utp_process_udp(ctxs[i]->u, (const byte *)buf, (size_t)n,
 							(struct sockaddr *)&from, flen);
 				}
