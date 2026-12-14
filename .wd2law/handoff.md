@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-14T19:55:03+08:00"
+created_at: "2026-12-14T21:13:59+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: e99903d3
-note: 'GSO/GRO benchmarked standalone: segmented send of 16 datagrams 8.1 us against 44.4 one a message (2.38 vs 0.43 GB/s), 32: 15.6 vs 89.3 us, a GRO read of 16 datagrams 5.4 us (3.59 GB/s), nothing allocates; HTTP/2 client with many streams: one connection, 60.7 us a request with 1 in flight, 19.2 with 10, 12.8 with 100, ~64 allocs a request; both dev-plan rows now say yes and the partial list drops them'
+commit: "73706196"
+note: 'profiled the TLS handshakes: BenchmarkServerHandshake 71 us, 137 KB, 1003 allocs (crypto/tls client) on the host; CPU is crypto''s (edwards25519/p256, sha256/hmac, ML-KEM, cryptobyte), fib''s flat allocs ~10% (flight builder 2.2%, flight 1.5%, appendRecord 1.3%); sizing the flight builder was tried and reverted (fixed 2 KiB made small flights allocate more: 137->143 KB, 1003->1018; times moved 2x while the host was in use), so no gain recorded - acceptance allows; dev-plan TLS handshake row updated (EN+zh)'
 ---
 
-Next todo: M4-T01 Profile and optimize TLS handshakes
+Next todo: M4-T02 Optimize permessage-deflate compress path
