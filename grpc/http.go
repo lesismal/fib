@@ -51,6 +51,29 @@ import (
 // A request that is not a gRPC call is answered as grpc-go answers it: one
 // over HTTP/1 400, one not a POST 405 and one whose Content-Type is not
 // gRPC's 415.
+// StreamsAtHeader reports whether r's call must reach its handler from its
+// header rather than once its request body has ended, as package http's
+// Config.StreamRequestBodyAtHeader takes: only a call whose client streams
+// in both directions may, since only such a client can wait for an answer to
+// a message before it sends the next. A unary or server-streaming call's
+// client sends its one message and then reads, so its body arrives whole and
+// its handler runs on the task that read it, as a call that did not stream
+// does — what StreamsGRPCAtHeader, which picks every gRPC call, costs it.
+// Route the service's paths to the Server and set this as the hook:
+//
+//	server := grpc.NewServer()
+//	// register the services ...
+//	config := fibhttp.DefaultConfig()
+//	config.StreamRequestBodyAtHeader = server.StreamsAtHeader
+//	r.Handle("/pkg.Service/*", server)
+func (s *Server) StreamsAtHeader(r *stdhttp.Request) bool {
+	if !fibhttp.StreamsGRPCAtHeader(r) {
+		return false
+	}
+	_, _, sd, fail := s.lookup(r.URL.Path)
+	return fail == nil && sd != nil && sd.ClientStreams && sd.ServerStreams
+}
+
 func (s *Server) ServeHTTP(c *fibhttp.Context) {
 	switch {
 	case c.Request.ProtoMajor != 2:
@@ -89,9 +112,6 @@ func (s *Server) ServeHTTP(c *fibhttp.Context) {
 	if timeout, ok := decodeTimeout(c.Request.Header.Get("Grpc-Timeout")); ok {
 		hs.ctx, cancel = context.WithTimeout(hs, timeout)
 	}
-	if !hs.whole {
-		hs.in = newBodyPipe()
-	}
 	// A client that resets the stream, or a connection that goes, ends the
 	// call's context, and a read waiting on the rest of the request.
 	c.OnCancel(hs.cancel)
@@ -100,16 +120,94 @@ func (s *Server) ServeHTTP(c *fibhttp.Context) {
 		cancel()
 		return
 	}
-	// The rest of the request arrives through OnBody once this returns, so
-	// the call is served on a goroutine of its own, holding the request
-	// until it has answered.
-	c.OnBody(hs.in.write)
+	// A call whose client streams, which may wait for an answer to a
+	// message before it sends the next, reaches its handler from its header,
+	// on a goroutine of its own that waits for the messages as package http
+	// hands them over.
+	//
+	// One whose client sends before it waits, a unary or server-streaming
+	// call, is collected whole and served once its request has ended, on a
+	// task of the engine's handler pool: no goroutine and no body pipe of its
+	// own. That is what keeps a unary call what it cost before DefaultConfig
+	// streamed bodies at gRPC headers (StreamsGRPCAtHeader): the goroutine
+	// and pipe a call cost 3.3x the requests at h2load's 256 connections by
+	// 100 streams, the shape HttpArena's unary-grpc profiles run.
+	if _, _, sd, _ := s.lookup(hs.method); sd != nil && sd.ClientStreams {
+		hs.in = newBodyPipe()
+		c.OnBody(hs.in.write)
+		c.Retain()
+		go func() {
+			defer c.Release()
+			defer cancel()
+			hs.serve(fail, subtype)
+		}()
+		return
+	}
+	hs.collect(c, fail, subtype, cancel)
+}
+
+// collectedCall is a call whose whole request body was collected from a body
+// package http streamed, run on the handler pool once it had ended.
+type collectedCall struct {
+	hs      *httpStream
+	fail    *status.Status
+	subtype string
+	cancel  context.CancelFunc
+}
+
+// RunTask serves the collected call and lets the request go.
+func (t *collectedCall) RunTask() {
+	defer t.cancel()
+	defer t.hs.c.Release()
+	t.hs.serve(t.fail, t.subtype)
+}
+
+// collect takes the rest of a call's request body as package http hands it
+// over, and runs the call once the body has ended, or it was cancelled or
+// failed on the way: on a task of the engine's handler pool, or on a
+// goroutine of its own where that pool takes no more work. The body is the
+// one message a unary or server-streaming call sends, so it is held whole,
+// as one that arrived before its handler ran is.
+func (hs *httpStream) collect(c *fibhttp.Context, fail *status.Status, subtype string, cancel context.CancelFunc) {
+	var body []byte
+	ended := false
+	finish := func(st *status.Status) {
+		if ended {
+			return
+		}
+		ended = true
+		hs.body, hs.whole = body, true
+		call := &collectedCall{hs: hs, fail: st, subtype: subtype, cancel: cancel}
+		if pool := c.Conn.Engine().HandlerPool(); pool != nil && pool.GoTask(call) {
+			return
+		}
+		go call.RunTask()
+	}
 	c.Retain()
-	go func() {
-		defer c.Release()
-		defer cancel()
-		hs.serve(fail, subtype)
-	}()
+	if fail != nil {
+		// Nothing is read: the call ends on what its headers said.
+		finish(fail)
+		return
+	}
+	c.OnBody(func(data []byte, fin bool, err error) {
+		if ended {
+			return
+		}
+		if err != nil {
+			finish(status.Convert(err))
+			return
+		}
+		body = append(body, data...)
+		if fin {
+			finish(nil)
+		}
+	})
+	c.OnCancel(func(err error) {
+		if err == nil {
+			err = context.Canceled
+		}
+		finish(status.FromContextError(err))
+	})
 }
 
 // serve serves the call, unless fail already says how it ends.

@@ -74,11 +74,19 @@ profile's best; µs/req is what the server spent per request at a fixed rate (lo
   Every other profile in the table is TCP, which the batch does not touch.
 - **The wins are elsewhere in HEAD**: json-h2c +113%, json-tls +70%, json-comp +33%, async-db
   +11%, from changes between the entry's source and this one, not from D008.
-- **The regression to look at is gRPC**: unary-grpc falls from 1.8M to 553k req/s (-69%) and its
-  TLS twin from 1.74M to 565k (-68%), by far the largest difference in the table and unrelated to
-  the batch. It is filed as M4-T06 to bisect; `BenchmarkServeHTTPUnary` in `grpc/` fails when run
-  with `-count` or a longer `-benchtime` in both trees (the benchmark's own reuse of its engine),
-  so the HttpArena profiles are the measurement to bisect with.
+- **The regression was gRPC, and it is fixed** (D009). unary-grpc fell from 1.8M to 553k req/s
+  (-69%) and its TLS twin from 1.74M to 565k (-68%), by far the largest difference in the table and
+  unrelated to the batch. It reproduced in isolation, the entry built from each tree and loaded
+  with h2load's `unary-grpc` shape (256 connections, 100 streams each): 1,831k against 555k, both
+  runs saturating the eight server cores, so it was CPU per request. The cost was D001's
+  `StreamsGRPCAtHeader`: it ran every gRPC call from its header, on a goroutine and a body pipe of
+  its own, and only a call whose client waits for an answer before sending the next message needs
+  that. `grpc.Server` now collects the body of a call whose method does not stream from the client
+  and serves it once the request has ended, on a handler-pool task (797k req/s, +44% with no
+  wiring), and `grpc.Server.StreamsAtHeader` picks only a bidirectional call for
+  `http.Config.StreamRequestBodyAtHeader`, which wired puts unary-grpc back at 1,804k req/s, what
+  the entry's previous source does. Client-streaming and bidirectional calls keep the goroutine and
+  the pipe.
 - **Smaller regressions**, all between the entry's source and HEAD: baseline-h2c -5.0%/-3.8%,
   baseline-h2 -4.2%/-3.1%, pipelined -3.0%, limited-conn -2.4%.
 - **The many-session KCP load is neutral**: 16 sessions of 1 KiB echoes for 10 seconds, both ends

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"io"
 	"net"
+	stdhttp "net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -618,4 +620,40 @@ func TestTransportWhiteBox(t *testing.T) {
 	tr.mu.Lock()
 	tr.removeLocked(&stream{id: 1})
 	tr.mu.Unlock()
+}
+
+// TestStreamsAtHeader checks that only a call whose client streams in both
+// directions streams from its header: a unary, server-streaming or
+// client-streaming call's client sends before it waits, so its body arrives
+// whole and its handler runs on the task that read it.
+func TestStreamsAtHeader(t *testing.T) {
+	s := NewServer()
+	s.RegisterService(&echoDesc, &echoImpl{})
+	request := func(path, contentType string, major int) *stdhttp.Request {
+		r := &stdhttp.Request{ProtoMajor: major, Method: stdhttp.MethodPost, URL: &url.URL{Path: path}, Header: stdhttp.Header{}}
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name        string
+		path        string
+		contentType string
+		major       int
+		want        bool
+	}{
+		{"unary", "/test.Echo/Unary", "application/grpc", 2, false},
+		{"server streaming", "/test.Echo/Count", "application/grpc", 2, false},
+		{"client streaming", "/test.Echo/Sum", "application/grpc", 2, false},
+		{"bidi", "/test.Echo/Chat", "application/grpc", 2, true},
+		{"bidi, a subtype", "/test.Echo/Chat", "application/grpc+proto", 3, true},
+		{"not gRPC", "/test.Echo/Chat", "application/json", 2, false},
+		{"HTTP/1", "/test.Echo/Chat", "application/grpc", 1, false},
+		{"unknown method", "/test.Echo/Nope", "application/grpc", 2, false},
+	} {
+		if got := s.StreamsAtHeader(request(tc.path, tc.contentType, tc.major)); got != tc.want {
+			t.Errorf("%s: StreamsAtHeader = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

@@ -68,10 +68,15 @@ HttpArena 公布过的 fib 数字所用的源码。
   之间的漂移。表里其它 profile 都走 TCP，批量不涉及。
 - **赢面在 HEAD 的其它改动**：json-h2c +113%、json-tls +70%、json-comp +33%、async-db +11%，来自
   entry 源码到当前版本之间的变化，不是 D008。
-- **要查的是 gRPC**：unary-grpc 从 1.8M 掉到 553k req/s（-69%），TLS 版从 1.74M 掉到 565k（-68%），
-  是表里最大的一处差异，与批量无关。已登记 M4-T06 去做二分；`grpc/` 里的 `BenchmarkServeHTTPUnary`
-  在两棵树上带 `-count` 或更长的 `-benchtime` 都会失败（benchmark 自己复用 engine 的问题），所以
-  二分要用 HttpArena 的 profile。
+- **回退的是 gRPC，已修复**（D009）。unary-grpc 从 1.8M 掉到 553k req/s（-69%），TLS 版从 1.74M 掉到
+  565k（-68%），是表里最大的一处差异，与批量无关。用两棵树各自构建 entry、按 h2load 的 `unary-grpc`
+  形状压（256 连接 × 100 流）可独立复现：1,831k 对 555k，两次都跑满 8 个服务核，所以是每请求的 CPU。
+  开销来自 D001 的 `StreamsGRPCAtHeader`：它让每个 gRPC 调用都从 header 起在自己的 goroutine 和
+  body pipe 上跑，而只有"客户端发一条就等回答、再发下一条"的调用才需要这样。现在 `grpc.Server` 会把
+  **客户端不流式**的方法的请求体收齐，请求结束后在 handler pool 的 task 上服务（无接线时 797k req/s，
+  +44%），而 `grpc.Server.StreamsAtHeader` 只挑双向流调用给
+  `http.Config.StreamRequestBodyAtHeader`，接上后 unary-grpc 回到 1,804k req/s，与 entry 旧源码相同。
+  客户端流式与双向流调用仍保留 goroutine 和 pipe。
 - **较小的回退**，都在 entry 源码与 HEAD 之间：baseline-h2c -5.0%/-3.8%、baseline-h2 -4.2%/-3.1%、
   pipelined -3.0%、limited-conn -2.4%。
 - **多会话 KCP 负载是中性的**：16 会话 × 1 KiB 回显、10 秒、两端同进程、3 轮：fib↔fib 新批量为

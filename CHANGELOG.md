@@ -12,6 +12,17 @@
   `ErrDHTState`, and the nodes bootstrap from the routers as before. The state is the caller's to
   keep, as fast resume data is.
 
+### Fixed: a unary gRPC call over package http costs what it did before bodies streamed
+
+- **grpc**, **http**: `grpc.Server.ServeHTTP` collects the request body of a call whose method does
+  not stream from the client and serves it once the request has ended, on a task of the engine's
+  handler pool, rather than from its header on a goroutine and a body pipe of its own; a
+  client-streaming or bidirectional call keeps the pipe and the goroutine. `grpc.Server` also gains
+  `StreamsAtHeader`, which picks only a bidirectional call, for
+  `http.Config.StreamRequestBodyAtHeader`. HttpArena's unary-grpc profiles went from 553k req/s to
+  797k unwired and 1,804k wired, against 1,831k for the entry's previous fib source; see
+  docs/httparena.md and decision D009.
+
 ### Changed: a segmented send carries sixteen datagrams, not sixty-four
 
 - **internal/udpbatch**, **kcp**: a Linux UDP_SEGMENT (GSO) send now carries at most 16
