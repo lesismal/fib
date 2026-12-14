@@ -67,6 +67,12 @@ var submitSites = []submitSite{
 	{"http/h2_server.go", "h2ServerConn.scheduleFlush", "sidepool.Flush().GoTask",
 		[]string{onEngine, onHandlers, onClient, onNotify, onGoroutine}, onFlush, true},
 	{"grpc/transport.go", "transport.run", "pool.GoTask", []string{onEngine}, onHandlers, true},
+	// A gRPC call over package http whose client does not stream is collected and
+	// served on the handler pool once its request has ended; the callbacks that
+	// finish it run wherever the request ends: the engine reading it, a handler
+	// task, a timer, the client, or a goroutine. TryGo never waits.
+	{"grpc/http.go", "httpStream.collect", "pool.TryGo",
+		[]string{onEngine, onHandlers, onClient, onNotify, onGoroutine}, onHandlers, false},
 	// arpc tries the handler pool first, which never waits, refusing the
 	// request when it is full; a pool without TryGo is given the task, and
 	// must not wait in GoTask (see Client.SetTaskPool).

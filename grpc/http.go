@@ -178,7 +178,10 @@ func (hs *httpStream) collect(c *fibhttp.Context, fail *status.Status, subtype s
 		ended = true
 		hs.body, hs.whole = body, true
 		call := &collectedCall{hs: hs, fail: st, subtype: subtype, cancel: cancel}
-		if pool := c.Conn.Engine().HandlerPool(); pool != nil && pool.GoTask(call) {
+		// TryGo, which never waits: a cancel callback may run on the
+		// handler pool the call would go to, and a task must never wait to
+		// submit to its own pool (see taskpool.TaskPool.Go).
+		if pool := c.Conn.Engine().HandlerPool(); pool != nil && pool.TryGo(call.RunTask) {
 			return
 		}
 		go call.RunTask()
