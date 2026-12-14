@@ -319,12 +319,17 @@ func (r *sliceReader) Read(p []byte) (int, error) {
 }
 
 func (r *sliceReader) ReadByte() (byte, error) {
-	for i := range r.parts {
-		if len(r.parts[i]) != 0 {
-			b := r.parts[i][0]
-			r.parts[i] = r.parts[i][1:]
-			return b, nil
-		}
+	// flate asks for a byte at a time, so the first part is the one that
+	// nearly always has it: no loop over the parts.
+	if len(r.parts[0]) != 0 {
+		b := r.parts[0][0]
+		r.parts[0] = r.parts[0][1:]
+		return b, nil
+	}
+	if len(r.parts[1]) != 0 {
+		b := r.parts[1][0]
+		r.parts[1] = r.parts[1][1:]
+		return b, nil
 	}
 	return 0, io.EOF
 }
