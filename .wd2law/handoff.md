@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-14T21:13:59+08:00"
+created_at: "2026-12-14T22:22:17+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: "73706196"
-note: 'profiled the TLS handshakes: BenchmarkServerHandshake 71 us, 137 KB, 1003 allocs (crypto/tls client) on the host; CPU is crypto''s (edwards25519/p256, sha256/hmac, ML-KEM, cryptobyte), fib''s flat allocs ~10% (flight builder 2.2%, flight 1.5%, appendRecord 1.3%); sizing the flight builder was tried and reverted (fixed 2 KiB made small flights allocate more: 137->143 KB, 1003->1018; times moved 2x while the host was in use), so no gain recorded - acceptance allows; dev-plan TLS handshake row updated (EN+zh)'
+commit: 2436ab84
+note: 'profiled permessage-deflate on the host: compress 6.86 us / 596 MB/s, decompress 6.51 us / 626 MB/s, both 0 allocs for 4 KiB; the CPU is compress/flate''s, fib''s own code only sliceReader.ReadByte at 3.9%; made that read a direct first-part check instead of a loop: decompress 6.51 -> 6.35 us (626 -> 645 MB/s), compress unchanged, 0 allocs; documented in the dev-plan row and that the compress path itself has nothing left to take without leaving compress/flate'
 ---
 
-Next todo: M4-T02 Optimize permessage-deflate compress path
+Next todo: M4-T03 Profile arpc's call path, SCTP, SRTP AES-CM and bencode
