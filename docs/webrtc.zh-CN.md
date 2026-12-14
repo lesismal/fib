@@ -704,6 +704,27 @@ _ = server.Shutdown(ctx)
 | `MaxStreamMessage` | 8 KiB | TCP 或 TLS 客户端单条消息的上限 |
 | `StreamIdleTimeout` | 30 秒 | TCP 或 TLS 客户端没有 allocation 时连接可保持的时长 |
 
+## 性能
+
+每个中继数据报、每条 STUN 消息的每包开销，来自 `webrtc/stun/bench_test.go` 与
+`webrtc/turn/bench_test.go` 的 Go 基准：基准机上 5 次运行的中位数（AMD Ryzen 7 7800X3D，16 线程，
+`-benchtime 300ms`）。中继包按 1200 字节负载算，吞吐是这部分负载的单核吞吐。中继不允许每包分配，
+所以要看的是 `allocs/op`。
+
+| 路径 | ns/op | 单核负载吞吐 | allocs/op |
+| --- | --- | --- | --- |
+| TURN 中继，客户端到对端（ChannelData） | 130.5 | 9.2 GB/s | 0 |
+| TURN 中继，对端到客户端（ChannelData） | 114.7 | 10.4 GB/s | 0 |
+| STUN 解码，Binding 请求 | 19.1 | 5.6 GB/s | 0 |
+| STUN 解码，带 XOR-MAPPED-ADDRESS 的成功响应 | 12.6 | 6.4 GB/s | 0 |
+| STUN 解码，长期凭证请求 | 12.8 | 9.1 GB/s | 0 |
+| STUN 构建，带 XOR-MAPPED-ADDRESS 与 SOFTWARE 的成功响应 | 24.0 | | 0 |
+| STUN 读取，XOR-MAPPED-ADDRESS 属性 | 6.6 | | 0 |
+
+中继基准测的是服务端自身的开销：分配表查找、ChannelData 消息的解码或构建，以及把数据报交给宿主
+socket 的 `ServerConfig.Send`，所以 socket 的写入不在数字里。两个方向都不分配：构建消息用的
+scratch 来自池。
+
 ## 配置与限制
 
 `webrtc.Configuration`，除了 `Mux` 或 `Engine` 二选一之外都可不填：

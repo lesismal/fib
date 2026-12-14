@@ -812,6 +812,31 @@ of a binding on `:0` from `Engine.BindingAddrs`.
 | `MaxStreamMessage` | 8 KiB | Largest message from a TCP or TLS client |
 | `StreamIdleTimeout` | 30s | How long a TCP or TLS client may go without an allocation |
 
+## Performance
+
+The per-packet cost of a relayed datagram and of a STUN message, from the Go
+benchmarks in `webrtc/stun/bench_test.go` and `webrtc/turn/bench_test.go`:
+medians of five runs on the benchmark host (AMD Ryzen 7 7800X3D, 16 threads,
+`-benchtime 300ms`). A relayed packet is 1200 bytes of payload, and the
+throughput is that payload's per core. A relay must not allocate per packet,
+so `allocs/op` is the number to watch.
+
+| Path | ns/op | Per-core payload | allocs/op |
+| --- | --- | --- | --- |
+| TURN relay, client to peer (ChannelData) | 130.5 | 9.2 GB/s | 0 |
+| TURN relay, peer to client (ChannelData) | 114.7 | 10.4 GB/s | 0 |
+| STUN decode, Binding request | 19.1 | 5.6 GB/s | 0 |
+| STUN decode, success response with XOR-MAPPED-ADDRESS | 12.6 | 6.4 GB/s | 0 |
+| STUN decode, long-term-credential request | 12.8 | 9.1 GB/s | 0 |
+| STUN build, success response with XOR-MAPPED-ADDRESS and SOFTWARE | 24.0 | | 0 |
+| STUN read, XOR-MAPPED-ADDRESS attribute | 6.6 | | 0 |
+
+The relay benchmarks measure the server's own work: the allocation lookup, the
+ChannelData message's decode or build, and the `ServerConfig.Send` that hands
+the datagram to the host's socket, so the socket's write is not in the
+numbers. Neither direction allocates a packet: the scratch a message is built
+in comes from a pool.
+
 ## Configuration and limits
 
 `webrtc.Configuration`, all optional but a `Mux` or an `Engine`:

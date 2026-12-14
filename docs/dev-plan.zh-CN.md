@@ -44,7 +44,7 @@
 | KCP：ARQ、FEC（Reed-Solomon）、包加密 | `kcp` | 是（2026-12-11，`kcp/bench_test.go` 与 `kcp/interop/bench_test.go`，[kcp](kcp.zh-CN.md) 的「性能」；16 会话 1 KiB 负载，2026-12-14，[httparena](httparena.zh-CN.md)） | 否 | 2026-12-11 在基准机（AMD Ryzen 7 7800X3D，8 核 16 线程，Ubuntu / Linux 7.0，Go 1.27.4）上测，取五次运行的中位数：会话写 32 KiB 消息时，fib→fib 明文 1,023 MB/s、AES-256 478、AES 加 10/3 FEC 243，kcp-go→kcp-go 对应为 374、255、190；fib 写、kcp-go 读为 418/413/221，kcp-go 写、fib 读为 379/258/191。1 KiB 消息（一个 segment、一个数据报）明文 1.23 µs、aes 2.73 µs、aes+FEC 5.28 µs，两端合计 2、5、8 次分配（2.1、2.1、3.4 KiB），kcp-go 对应 3.37/4.43/6.35 µs 与 10/10/14 次、0.3/0.3/0.6 KiB。不含 socket 时一个 1400 字节数据报：加密 none 138 ns、xor 211 ns、aes 2,455 ns（kcp-go 为 135、222、2,384；fib 这里 3 次 16 B 分配是 CFB 的密钥流块，kcp-go 用两个缓冲区加锁代替）、aes-128-gcm 565 ns；FEC 10/3 编码一个数据分片（摊入校验）1,814 ns，无丢失解码一个分片 104 ns，丢失十分之一数据分片时 722 ns（4 次分配）；只跑 ARQ 时一个 1 KiB 消息及其确认 355 ns。这就是 2026-12-07 安全那一行点名的 KCP 每数据报数字，只是单向而非回显。顺序不对的一格曾是 fib 写、kcp-go 读（1 KiB 明文 190 MB/s，AES 336；批量下 418 与 413），原因是 fib 的 GSO 发送合批：会话把整个 flush 作为一次 UDP_SEGMENT 发送，最多 64 个数据报（33 KiB），fib 自己的服务端用一次 GRO 读走并因此获益，而 kcp-go 的 Linux 服务端面对更长的突发会拉长确认往返；AES 显得更快只是因为每数据报 2.4 µs 的加密把发送摊开了。2026-12-13 已决定（D008，M4-T04）：一次分段发送、以及 KCP 的一次 flush，都是 16 个数据报（`kcp.Config.SendBatch`、`DefaultSendBatch`），混合配对因此从 93 到 195 MB/s（1 KiB）、从 256 到 426（32 KiB），代价是 fib 自己的 0–8%；8 个再换 2 倍（403 MB/s），代价 29%。数字见上面的 UDP 批量收发与 GSO 一行以及 docs/kcp.md 的「性能」。剩下要优化的：然后是 `KCP.parseData` 里每 segment 一次拷贝（1 KiB 消息分配 2.1 KiB，kcp-go 的池为 0.3 KiB）、FEC 恢复的每分片缓冲区、CFB 密钥流那两次分配 |
 | WebRTC SCTP 数据通道 | `webrtc/sctp` | 是（`BenchmarkThroughput`，2026-11-01，[webrtc](webrtc.zh-CN.md)） | 部分 | 240 MB/s，pion 为 163 MB/s，每条消息零分配；没有剖析记录 |
 | SRTP、RTP、SDP | `webrtc/srtp`、`webrtc/rtp`、`webrtc/sdp` | 是（`BenchmarkProtectRTP`、`BenchmarkUnprotectRTP`、`BenchmarkPacketUnmarshal`、`BenchmarkParse`） | 部分 | 没有优化记录；AES-CM 加 HMAC-SHA1（1200 字节包 890 ns）是候选 |
-| STUN、ICE、TURN 中继 | `webrtc/stun`、`webrtc/ice`、`webrtc/turn` | 否 | 否 | TURN 中继吞吐和每个中继包的分配；STUN 消息解析 |
+| STUN、ICE、TURN 中继 | `webrtc/stun`、`webrtc/ice`、`webrtc/turn` | 是（2026-12-14，`webrtc/stun/bench_test.go` 与 `webrtc/turn/bench_test.go`，[webrtc](webrtc.zh-CN.md) 的「性能」） | 否（无需优化：两个方向的中继包都不分配，客户端到对端 130.5 ns、对端到客户端 114.7 ns；每个 STUN 解码与构建都是 0 allocs/op） | ICE 的候选与 checklist 路径仍未做基准；中继数字是服务端自身的开销，不含 socket 写入 |
 | 媒体 hub 分发，RTMP、RTSP、SRT、HTTP-FLV、MPEG-TS、fMP4 复用 | `media/...` | 否 | 否 | hub 向大量观众分发；各复用器和解复用器的每帧开销；SRT 包路径 |
 | HLS 复用器 | `media/hls` | 部分（`BenchmarkMuxerEncryption`、`BenchmarkMuxerPlaylistWait`） | 否 | 不加密的切片路径，以及大量并发读播放列表 |
 | BitTorrent 下载 | `bittorrent`、`bittorrent/peer` | 是（2026-11-09，[bittorrent](bittorrent.zh-CN.md) 性能一节） | 是（a5511a8、d12e3f3） | — |
@@ -66,7 +66,7 @@
 
 根据上表，留给压测任务的：
 
-- 完全没有基准：STUN/ICE/TURN 中继、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
+- 完全没有基准：ICE 的候选与 checklist 路径、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
 - 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器、发送队列缓冲定大小和默认 `Date`
   （只有 HttpArena，2026-12-07）。
 - 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode、KCP。
