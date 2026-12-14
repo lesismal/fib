@@ -49,8 +49,8 @@
 | HLS 复用器 | `media/hls` | 部分（`BenchmarkMuxerEncryption`、`BenchmarkMuxerPlaylistWait`） | 否 | 不加密的切片路径，以及大量并发读播放列表 |
 | BitTorrent 下载 | `bittorrent`、`bittorrent/peer` | 是（2026-11-09，[bittorrent](bittorrent.zh-CN.md) 性能一节） | 是（a5511a8、d12e3f3） | — |
 | Bencode | `bittorrent/bencode` | 是（`BenchmarkMarshalStruct`、`BenchmarkUnmarshalStruct`） | 否 | 没有优化记录 |
-| uTP | `bittorrent/utp` | 是（2026-12-14，`bittorrent/utp/bench_test.go`） | 否（无需改动：回环上 64 KiB 回显突发约 505 MB/s，对端持续读时每个 1200 字节包 4.5 µs、每包 1 次分配） | 与 libutp 的对比仍未做：需要先编译 C 库并写一层基准壳，留给后续任务。SOCKS 中继的基准也未做：它的 Dialer 把连接交给回调，需要写 handler，是这一行下一刀 |
-| SOCKS 中继 | `socks` | 否 | 否 | 中继吞吐和每连接分配 |
+| uTP | `bittorrent/utp` | 是（2026-12-14，`bittorrent/utp/bench_test.go`） | 否（无需改动：回环上 64 KiB 回显突发约 505 MB/s，对端持续读时每个 1200 字节包 4.5 µs、每包 1 次分配） | 与 libutp 的对比仍未做（M4-T09）：仓库里的 libutp 没有自带的基准，它的 `ucat` 示例（单线程 poll 循环、一次只写 1400 字节）在回环上测出 2.1 MB/s，那是示例而不是 libutp；公平对比需要写一个 C++ 回显壳，驱动与本行相同的 64 KiB 突发 |
+| SOCKS 中继 | `socks` | 是（2026-12-14，`socks/bench_test.go`） | 否（无需改动：经代理、长连接中继 64 KiB 响应约 757 MB/s、15 次分配；一次连接（greeting、CONNECT、请求、关闭）198 µs、93 次分配） | 每连接的分配来自代理的 SOCKS 握手和客户端，不单独测握手就看不到可省的部分 |
 | 发送队列缓冲按待发数据定大小（`queueHeadLocked`、`compactSendsLocked`） | `core` | 部分（HttpArena json-h2c、static-h2，2026-12-07，M1-T03） | 否 | 2026-12-07 在 100.64.0.2（Ryzen 7 7800X3D，16 线程）测量（M1-T03）：HttpArena 的 fib 条目，8bd8e33 对比回退 2da86e5 的 8bd8e33（只用轮次大小的缓冲），quiet.sh 下交替 3 轮，沿用 harness 的 CPU 划分（服务端 0-3,8-11），取每轮 3 次中最好一次的中位数：json-h2c 1024c 752,885 -> 728,361 req/s（-3.3%），4096c 703,932 -> 671,280（-4.6%），定大小的每一轮都低于不定大小的每一轮；容器内存（docker stats）1024c 1.1 -> 0.82 GiB，4096c 3.9 -> 2.4 GiB（-38%）；static-h2 256c/1024c -0.0%/-0.1%，在波动（0.9%）之内。即定大小用 json-h2c 3-5% 的吞吐换来了它的内存，原因可能是每次写不动时的那次复制（未做 profile）。待测：json-h2c 4096c 下有无压缩的 CPU profile，找出这 3-5% 花在哪；HTTP/1 pipelining；归还的轮次缓冲有多少留在池的储备里。待优化：在不丢掉省下的内存的前提下拿回 json-h2c 的吞吐 |
 | HTTP/2、HTTP/3 默认 `Date`（`internal/httpdate`、`Config.DisableDefaultDate`、`http3.Config.DisableDefaultDate`） | `http`、`http3`、`internal/httpdate` | 部分（HttpArena json-h2c、static-h2、baseline-h3，2026-12-07，M1-T03） | 否 | 2026-12-07 在 100.64.0.2 测量（M1-T03）：HttpArena 的 fib 条目，8bd8e33 默认带 `date`，对比同一构建在 `http.Config` 和 `http3.Config` 上都设 `DisableDefaultDate`，quiet.sh 下交替 3 轮，取每轮 3 次中最好一次的中位数，默认对比关闭：json-h2c 1024c -0.7%，4096c -0.6%；static-h2 256c -0.6%，1024c -0.9%（除 json-h2c 1024c 外，带该字段的每一轮都低于不带的每一轮，波动不到 1%）；baseline-h3 1,986,739 -> 1,921,864 req/s（-3.3%；各轮 1.92M/1.77M/1.96M 对比 1.97M/2.00M/1.99M），服务端只用了 8 个 CPU 中的约 5 个，瓶颈在 h2load-h3 客户端（由其 docker 镜像运行，绑在 8-15），这部分开销很可能在客户端，与 akio 同轮 A/B 得到的 3% 一致。待测：每秒一次的 QPACK 字段行缓存对比每个响应编码一次；HPACK 每秒把新 date 插入已满动态表的开销；用不成瓶颈的客户端测 baseline-h3 |
 | `Context.Received`（`Config.RecordReceived`、`http3.Config.RecordReceived`） | `http`、`http3` | 否 | 否 | 默认关闭，此时 HTTP/1、HTTP/2 每个请求多一次存储。待测：打开后固定响应 h2c（h2load，64 连接，32 流）与 HTTP/1 对比关闭；fit 的指标用 `Received` 和 `Status` 对比用 `OnFinish` 钩子（A18 的证据：3.86M 对 3.28M req/s） |
@@ -66,8 +66,8 @@
 
 根据上表，留给压测任务的：
 
-- 完全没有基准：ICE 的候选与 checklist 路径、SOCKS 中继、WebDAV；uTP 有了数字，但还没有与
-  libutp 的对比。
+- 完全没有基准：ICE 的候选与 checklist 路径、WebDAV；uTP 有了数字，但还没有与 libutp 的对比
+  （M4-T09）。
 - 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器、发送队列缓冲定大小和默认 `Date`
   （只有 HttpArena，2026-12-07）。
 - 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode、KCP。
