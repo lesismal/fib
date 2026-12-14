@@ -305,6 +305,16 @@ func DefaultConfig() Config {
 	}
 }
 
+// SetStreamRequestBodyAtHeader sets the hook that picks the requests whose
+// bodies stream to their handlers from their headers, whatever
+// StreamRequestBodyThreshold says, and returns c. A package grpc Server's
+// StreamsAtHeader picks only a bidirectional call, as it does for package
+// http (see http.Config.SetStreamRequestBodyAtHeader).
+func (c *Config) SetStreamRequestBodyAtHeader(fn func(*stdhttp.Request) bool) *Config {
+	c.StreamRequestBodyAtHeader = fn
+	return c
+}
+
 // ConfigureTLS returns a copy of config offering "h3" through ALPN, which a
 // QUIC handshake has to agree on, and requiring TLS 1.3, which QUIC is built
 // on.

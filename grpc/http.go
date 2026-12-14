@@ -64,7 +64,7 @@ import (
 //	server := grpc.NewServer()
 //	// register the services ...
 //	config := fibhttp.DefaultConfig()
-//	config.StreamRequestBodyAtHeader = server.StreamsAtHeader
+//	config.SetStreamRequestBodyAtHeader(server.StreamsAtHeader)
 //	r.Handle("/pkg.Service/*", server)
 func (s *Server) StreamsAtHeader(r *stdhttp.Request) bool {
 	if !fibhttp.StreamsGRPCAtHeader(r) {

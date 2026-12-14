@@ -427,6 +427,20 @@ func DefaultConfig() Config {
 		StreamRequestBodyAtHeader:  StreamsGRPCAtHeader}
 }
 
+// SetStreamRequestBodyAtHeader sets the hook that picks the requests whose
+// bodies stream to their handlers from their headers, whatever
+// StreamRequestBodyThreshold says, and returns c. A package grpc Server's
+// StreamsAtHeader picks only a bidirectional call, so that a unary call's body
+// arrives whole and its handler runs on the task that read it, rather than on
+// a goroutine and a body pipe of its own:
+//
+//	config := http.DefaultConfig()
+//	config.SetStreamRequestBodyAtHeader(server.StreamsAtHeader)
+func (c *Config) SetStreamRequestBodyAtHeader(fn func(*stdhttp.Request) bool) *Config {
+	c.StreamRequestBodyAtHeader = fn
+	return c
+}
+
 // Parser incrementally turns arbitrary TCP chunks into complete HTTP requests.
 type Parser struct {
 	config Config

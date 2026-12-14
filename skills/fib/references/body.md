@@ -1,7 +1,8 @@
 # Streamed request bodies
 
 `fibhttp.DefaultConfig()` streams request bodies: `Config.StreamRequestBody` on,
-`Config.StreamRequestBodyThreshold` 4 KiB, `Config.StreamRequestBodyAtHeader` picking gRPC calls.
+`Config.StreamRequestBodyThreshold` 4 KiB, `Config.StreamRequestBodyAtHeader` picking gRPC calls; a gRPC server's
+`StreamsAtHeader` installed with `SetStreamRequestBodyAtHeader` picks only a bidirectional call.
 The handler runs once the header is in for a body with a `Content-Length` over the threshold, and
 once more than the threshold has arrived for a chunked one. Smaller bodies arrive whole first.
 HTTP/2 uses the same `Config`; HTTP/3 has the same fields on `http3.Config`.

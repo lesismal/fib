@@ -74,8 +74,8 @@ HttpArena 公布过的 fib 数字所用的源码。
   开销来自 D001 的 `StreamsGRPCAtHeader`：它让每个 gRPC 调用都从 header 起在自己的 goroutine 和
   body pipe 上跑，而只有"客户端发一条就等回答、再发下一条"的调用才需要这样。现在 `grpc.Server` 会把
   **客户端不流式**的方法的请求体收齐，请求结束后在 handler pool 的 task 上服务（无接线时 797k req/s，
-  +44%），而 `grpc.Server.StreamsAtHeader` 只挑双向流调用给
-  `http.Config.StreamRequestBodyAtHeader`，接上后 unary-grpc 回到 1,804k req/s，与 entry 旧源码相同。
+  +44%），而 `grpc.Server.StreamsAtHeader` 只挑双向流调用，用
+  `config.SetStreamRequestBodyAtHeader(server.StreamsAtHeader)` 装上后，unary-grpc 回到 1,804k req/s，与 entry 旧源码相同。
   客户端流式与双向流调用仍保留 goroutine 和 pipe。
 - **较小的回退**，都在 entry 源码与 HEAD 之间：baseline-h2c -5.0%/-3.8%、baseline-h2 -4.2%/-3.1%、
   pipelined -3.0%、limited-conn -2.4%。

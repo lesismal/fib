@@ -35,8 +35,11 @@ the reader:
 - Give gRPC its own bounded pool with `grpc.TaskPool(pool)`; size it for concurrent streams.
 - Bound every call with a deadline; check `stream.Context()` in loops.
 - Default limits: 4 MiB per message, 100 concurrent streams per connection.
-- gRPC on the same port as HTTP: `Config.StreamRequestBodyAtHeader` (default
-  `StreamsGRPCAtHeader`) must keep streaming gRPC at the header, or bidi calls stall.
+- gRPC on the same port as HTTP: install the server's predicate,
+  `config.SetStreamRequestBodyAtHeader(server.StreamsAtHeader)`, so only a
+  bidirectional call streams from its header. The `StreamsGRPCAtHeader` default
+  streams every call, which costs a unary call 3.3x its requests (D009,
+  docs/httparena.md); without header streaming for a bidi call, it stalls.
 
 ## Tunnels, CONNECT, SOCKS, Upgrade
 

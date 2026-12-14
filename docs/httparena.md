@@ -83,9 +83,9 @@ profile's best; µs/req is what the server spent per request at a fixed rate (lo
   its own, and only a call whose client waits for an answer before sending the next message needs
   that. `grpc.Server` now collects the body of a call whose method does not stream from the client
   and serves it once the request has ended, on a handler-pool task (797k req/s, +44% with no
-  wiring), and `grpc.Server.StreamsAtHeader` picks only a bidirectional call for
-  `http.Config.StreamRequestBodyAtHeader`, which wired puts unary-grpc back at 1,804k req/s, what
-  the entry's previous source does. Client-streaming and bidirectional calls keep the goroutine and
+  wiring), and `grpc.Server.StreamsAtHeader` picks only a bidirectional call, which
+  `config.SetStreamRequestBodyAtHeader(server.StreamsAtHeader)` installs; wired, unary-grpc is back
+  at 1,804k req/s, what the entry's previous source does. Client-streaming and bidirectional calls keep the goroutine and
   the pipe.
 - **Smaller regressions**, all between the entry's source and HEAD: baseline-h2c -5.0%/-3.8%,
   baseline-h2 -4.2%/-3.1%, pipelined -3.0%, limited-conn -2.4%.
