@@ -97,6 +97,26 @@ the request is then answered 503 Service Unavailable with `Retry-After`, the err
   `WriteNoWait` and `OnWritable`. A request for several ranges is answered with the whole file
   (RFC 9110, 14.2 allows it) rather than a multipart body.
 
+## Performance
+
+Medians of five runs on the benchmark host (AMD Ryzen 7 7800X3D, 16 threads,
+`-benchtime 300ms`): a 1 MiB PUT through the Handler, inline on the serving
+goroutine and offloaded to a four-goroutine pool (what the pool hop per
+gathered piece costs), and `MemLS` at growing lock counts.
+
+| Path | Per op | Allocs/op |
+| --- | --- | --- |
+| PUT 1 MiB, inline | 628 µs (1.67 GB/s) | 169 (3.4 MB) |
+| PUT 1 MiB, offloaded | 669 µs (1.57 GB/s) | 228 (4.6 MB) |
+| MemLS Lookup, 10 / 1,000 / 100,000 locks | 96 / 102 / 95 ns | 3 (152 B) |
+| MemLS Create+Unlock, 10 / 1,000 / 100,000 locks | 823 / 838 / 888 ns | 17 (792 B) |
+
+A lookup stays flat as the lock count grows by four orders of magnitude, the
+path index doing its job; a lock's create and release grows only with the
+expiry heap's depth. Offloading a 1 MiB PUT costs 6% more time and a little
+more memory than inline, the price of the pool hop the tests of the offload
+path pay for; the PUT itself allocates about three times its payload.
+
 ## Methods
 
 | Method | Notes |

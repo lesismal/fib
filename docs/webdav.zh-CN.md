@@ -82,6 +82,23 @@ h := &webdav.Handler{Prefix: "/dav", FileSystem: dir, Offload: func(work func(er
   中每次读 32 KiB，由 `WriteNoWait` 与 `OnWritable` 控制节奏。请求多个范围时答整个文件（RFC 9110 14.2
   允许），不发 multipart。
 
+## 性能
+
+基准机上 5 次运行的中位数（AMD Ryzen 7 7800X3D，16 线程，`-benchtime 300ms`）：经 Handler 的 1 MiB PUT，
+内联在服务 goroutine 上跑，以及丢给四 goroutine 的池（每 gathered piece 的池跳转代价），还有不同锁数量下的
+`MemLS`。
+
+| 路径 | 每次 | 分配/次 |
+| --- | --- | --- |
+| PUT 1 MiB，内联 | 628 µs（1.67 GB/s） | 169（3.4 MB） |
+| PUT 1 MiB，offload | 669 µs（1.57 GB/s） | 228（4.6 MB） |
+| MemLS Lookup，10 / 1,000 / 100,000 把锁 | 96 / 102 / 95 ns | 3（152 B） |
+| MemLS Create+Unlock，10 / 1,000 / 100,000 把锁 | 823 / 838 / 888 ns | 17（792 B） |
+
+锁数量涨四个数量级，lookup 仍是平的——路径索引起了作用；取锁与释放只随过期堆的深度略涨。把 1 MiB 的
+PUT offload 比内联多花 6% 的时间和一点内存，这是 offload 路径的池跳转代价；PUT 本身会分配约三倍于负载的
+内存。
+
 ## 方法
 
 | 方法 | 说明 |
