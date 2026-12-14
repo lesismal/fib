@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-14T02:08:50+08:00"
+created_at: "2026-12-14T12:39:04+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: fc7feef6
-note: 'HttpArena backed: fib entry source vs HEAD (afba1ca8), 28 results x 2 rounds; D008 within 1-2% on the only UDP profiles (same build at 64: 1,887k/395k vs 1,874k/386k), 16-session KCP load neutral; found version drift: gRPC -69% (M4-T06 filed), json-h2c +113%, json-tls +70%; docs/httparena.md (EN+zh), dev-plan rows, qwen4 restored and host cleaned'
+commit: dfbd0133
+note: 'gRPC unary over package http: cause D001''s StreamsGRPCAtHeader (every call on a goroutine+pipe; only bidi needs it), reproduced 1,831k vs 555k isolating the entry; fixed by collecting the body for non-client-streaming methods and serving on the handler pool via TryGo (797k unwired, +44%) plus grpc.Server.StreamsAtHeader for the recommended wiring (1,804k, back to the entry''s source); D009, docs/httparena.md, changelog, dev-plan row, pool submission listed; full race suite green'
 ---
 
 Next todo: M3-T02 Benchmark STUN parsing and TURN relay
