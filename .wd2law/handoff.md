@@ -1,10 +1,10 @@
 ---
-created_at: "2026-12-14T14:56:12+08:00"
+created_at: "2026-12-14T15:19:06+08:00"
 created_by: lesismal
 actor: agent:dsh
 branch: main
-commit: 60c5bb73
-note: 'benchmarked the hub''s fan-out (20.1 ns one subscriber, 96.4 ns ten, 871 ns a hundred, 5.24 us a thousand, linear, 0 allocs) and a frame through each muxer: FLV 461/62.8 ns, MPEG-TS 2.55us/102 ns, fMP4 494/53.7 ns, RTMP chunker 1.16us/25.2 ns (all 0 allocs), RTP packetizer 525 ns video (3 allocs) and 41.3 ns Opus (2), SRT 291 ns per 1316 B (2 allocs, 1472 B); docs/media.md Performance table + dev-plan row, host medians of 5'
+commit: f115f49c
+note: 'optimized what the media benchmarks found: SRT sender pools send-buffer entries with their datagrams (1472 B/2 allocs -> 0, 291 -> 36.4 ns per 1316-byte packet) and the RTP packetizer keeps its output packet and emit callback (video P-frame 3 allocs -> 0 at 388 ns, Opus 41.3 -> 8.3 ns at 0; only a keyframe''s parameter sets allocate, 96 B, once a keyframe); TestWriteNoAlloc and TestPacketizeNoAlloc assert it; D010, CHANGELOG, docs/media Performance table, dev-plan row; srt/rtpcodec/rtsp/rtc/hls/httpflv suites green'
 ---
 
 Next todo: M3-T04 Benchmark uTP against libutp and the SOCKS relay
