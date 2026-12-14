@@ -680,16 +680,18 @@ look at.
 | fMP4 mux, audio | 53.7 ns | 0 |
 | RTMP chunk write, video | 1.16 µs | 0 |
 | RTMP chunk write, audio | 25.2 ns | 0 |
-| RTP packetize (RTSP/WebRTC), video | 525 ns | 3 (256 B) |
-| RTP packetize (RTSP/WebRTC), Opus | 41.3 ns | 2 (160 B) |
-| SRT write, 1316 bytes | 291 ns | 2 (1472 B) |
+| RTP packetize (RTSP/WebRTC), video keyframe | 454 ns | 1 (96 B) |
+| RTP packetize (RTSP/WebRTC), video P-frame | 388 ns | 0 |
+| RTP packetize (RTSP/WebRTC), Opus | 8.3 ns | 0 |
+| SRT write, 1316 bytes | 36.4 ns | 0 |
 
 The hub's fan-out is linear: an extra subscriber costs about 5 ns a frame,
-and none of it allocates. The muxers' and the chunker's paths allocate
-nothing either. Two per-frame allocations remain and are what to optimize
-first: the RTP packetizer's per-packet buffers (3 allocations for a 30 KB
-video frame) and the SRT sender's packet buffer and bookkeeping (2
-allocations, 1472 bytes, per 1316-byte packet).
+and none of it allocates. The muxers', the chunker's and the SRT sender's
+paths allocate nothing, and the RTP packetizer allocates only the parameter
+sets a keyframe is sent with. D010 took those allocations out: the SRT sender
+kept 2 allocations and 1472 bytes per 1316-byte packet, the packetizer 3 and
+256 bytes per video frame and 2 and 160 per Opus packet, no more than a year
+of garbage at a stream's frame rate.
 
 ## Configuration and limits
 

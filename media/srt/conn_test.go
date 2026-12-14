@@ -793,3 +793,24 @@ func TestListenerEdges(t *testing.T) {
 func s0addr() netip.AddrPort { return netip.MustParseAddrPort("192.0.2.9:1000") }
 
 func netipMust(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+
+// TestWriteNoAlloc checks that sending a packet allocates nothing once the
+// connection has done it before: the entry and its datagram come back to the
+// pool as the peer acknowledges them.
+func TestWriteNoAlloc(t *testing.T) {
+	c, err := NewCaller(Config{FlowWindow: 8192, SendBufferPackets: 8192, Output: func([]byte) {}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.state = StateConnected
+	payload := make([]byte, 1316)
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := c.Write(payload, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		c.popSent(1)
+	})
+	if allocs != 0 {
+		t.Fatalf("%v allocations per packet", allocs)
+	}
+}

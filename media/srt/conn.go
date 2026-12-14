@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/netip"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -235,6 +236,12 @@ type sndPacket struct {
 	buf    []byte // the whole datagram
 	queued bool   // in the retransmission queue
 }
+
+// sndPktPool keeps the send path from allocating per packet: the entry a
+// packet is queued in, its whole datagram in the entry's own buffer, comes
+// back here once the peer has acknowledged it, so a stream that stays within
+// its window allocates nothing per sent packet.
+var sndPktPool = sync.Pool{New: func() any { return new(sndPacket) }}
 
 type rcvPacket struct {
 	ts      int64 // the unwrapped timestamp, microseconds
@@ -497,6 +504,10 @@ func (c *Conn) closeWith(err error) {
 	}
 	c.state = StateClosed
 	c.err = err
+	for _, p := range c.snd {
+		p.buf = p.buf[:0]
+		sndPktPool.Put(p)
+	}
 	c.snd, c.rexmit, c.loss, c.sndBytes = nil, nil, nil, 0
 	clear(c.rcv)
 	c.rcvCount = 0
@@ -722,13 +733,18 @@ func (c *Conn) Write(payload []byte, now time.Time) error {
 	}
 	c.msgno = c.msgno%msgnoMask + 1
 	h := header{seq: c.sndNext, info: ppSolo | uint32(c.kk)<<kkShift | c.msgno, ts: c.timestamp(now), dst: c.peerID}
-	buf := make([]byte, 0, headerSize+len(payload))
-	buf = append(h.append(buf), payload...)
+	p := sndPktPool.Get().(*sndPacket)
+	if cap(p.buf) < headerSize+len(payload) {
+		p.buf = make([]byte, 0, headerSize+len(payload))
+	}
+	p.origin, p.queued = now, false
+	p.buf = h.append(p.buf[:0])
+	p.buf = append(p.buf, payload...)
 	if c.crypt != nil {
-		c.crypt.xor(c.kk, c.sndNext, buf[headerSize:])
+		c.crypt.xor(c.kk, c.sndNext, p.buf[headerSize:])
 	}
 	c.sndNext = seqAdd(c.sndNext, 1)
-	c.snd = append(c.snd, &sndPacket{origin: now, buf: buf})
+	c.snd = append(c.snd, p)
 	c.sndBytes += len(payload)
 	c.trySend(now)
 	return nil
@@ -767,14 +783,20 @@ func (c *Conn) trySend(now time.Time) {
 func (c *Conn) popSent(n int) {
 	for _, p := range c.snd[:n] {
 		c.sndBytes -= len(p.buf) - headerSize
+		p.buf = p.buf[:0]
+		sndPktPool.Put(p)
 	}
-	clear(c.snd[:n])
-	c.snd = c.snd[n:]
+	if n == len(c.snd) {
+		// Emptied: keep the array, so that the next packet's entry does not
+		// allocate one.
+		clear(c.snd)
+		c.snd = c.snd[:0]
+	} else {
+		clear(c.snd[:n])
+		c.snd = c.snd[n:]
+	}
 	c.sndSent = max(c.sndSent-n, 0)
 	c.sndBase = seqAdd(c.sndBase, n)
-	if len(c.snd) == 0 {
-		c.snd = nil
-	}
 }
 
 // dropTooLate gives up on the packets at the head of the send buffer that

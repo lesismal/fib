@@ -14,11 +14,14 @@ var avcC = []byte{1, 0x64, 0x00, 0x28, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00,
 
 // benchFrame is an AVCC access unit of n bytes: one NAL in a four-byte length
 // prefix, as a track's packets carry.
-func benchFrame(n int) *av.Packet {
+func benchFrame(n int, key bool) *av.Packet {
 	nal := make([]byte, n)
 	nal[0] = 0x41
+	if key {
+		nal[0] = 0x65
+	}
 	data := append([]byte{byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}, nal...)
-	return &av.Packet{Track: 0, Data: data, Keyframe: true}
+	return &av.Packet{Track: 0, Data: data, Keyframe: key}
 }
 
 // BenchmarkPacketize measures what one video frame costs the RTP packetizer
@@ -29,9 +32,11 @@ func BenchmarkPacketize(b *testing.B) {
 		name  string
 		codec av.CodecID
 		frame int
+		key   bool
 	}{
-		{"video", av.CodecH264, 30000},
-		{"audio", av.CodecOpus, 400},
+		{"video", av.CodecH264, 30000, true},
+		{"video-p", av.CodecH264, 30000, false},
+		{"audio", av.CodecOpus, 400, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			f := &Format{PayloadType: 96, ClockRate: 90000, Track: &av.Track{Codec: tc.codec, Config: avcC}}
@@ -42,7 +47,7 @@ func BenchmarkPacketize(b *testing.B) {
 			if err := p.SetTrack(f.Track); err != nil {
 				b.Fatal(err)
 			}
-			pkt := benchFrame(tc.frame)
+			pkt := benchFrame(tc.frame, tc.key)
 			emit := func(*rtp.Packet) error { return nil }
 			b.SetBytes(int64(len(pkt.Data)))
 			b.ReportAllocs()
@@ -52,5 +57,28 @@ func BenchmarkPacketize(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// TestPacketizeNoAlloc checks that packetizing a frame allocates nothing but
+// the parameter sets a keyframe is sent with: the packet handed to emit and
+// the payloads are the Packetizer's, reused frame after frame.
+func TestPacketizeNoAlloc(t *testing.T) {
+	f := &Format{PayloadType: 96, ClockRate: 90000, Track: &av.Track{Codec: av.CodecH264, Config: []byte{1, 0x64, 0x00, 0x28, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00, 0x28, 0x01, 0x00, 0x04, 0x68, 0xee, 0x3c, 0x80}}}
+	p, err := NewPacketizer(f, PacketizerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetTrack(f.Track); err != nil {
+		t.Fatal(err)
+	}
+	pkt := benchFrame(30000, false)
+	emit := func(*rtp.Packet) error { return nil }
+	if allocs := testing.AllocsPerRun(50, func() {
+		if err := p.Packetize(pkt, emit); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("%v allocations per frame", allocs)
 	}
 }

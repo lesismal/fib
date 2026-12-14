@@ -12,6 +12,18 @@
   `ErrDHTState`, and the nodes bootstrap from the routers as before. The state is the caller's to
   keep, as fast resume data is.
 
+### Changed: the SRT sender and the RTP packetizer allocate nothing per packet
+
+The media benchmarks (docs/media.md "Performance") found the SRT sender
+allocating 1472 bytes in 2 allocations per 1316-byte packet and the RTP
+packetizer 256 bytes in 3 per 30 KB video frame: at a stream's packet and
+frame rates that is gigabytes of garbage a second. `srt.Conn` now pools the
+send-buffer entries, each with its datagram, and gets them back when the peer
+acknowledges them; `rtpcodec.Packetizer` keeps its output packet and its emit
+callback, so a frame allocates only the parameter sets a keyframe carries.
+SRT's write goes from 291 to 36 ns a packet at 0 allocations, a video
+P-frame and an Opus packet allocate nothing. Decision D010; tests assert it.
+
 ### Fixed: a unary gRPC call over package http costs what it did before bodies streamed
 
 - **grpc**, **http**: `grpc.Server.ServeHTTP` collects the request body of a call whose method does

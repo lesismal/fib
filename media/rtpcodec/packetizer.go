@@ -61,11 +61,18 @@ type Packetizer struct {
 
 	packets, octets uint32
 	buf             []byte
+	out             rtp.Packet
+	// userEmit is the callback of the Packetize call under way, and
+	// onPayload the Packetizer's own, handed to the payloader in place of a
+	// closure made per call, which would allocate.
+	userEmit  func(*rtp.Packet) error
+	onPayload func([]byte, bool) error
 }
 
 // NewPacketizer returns a Packetizer of format f.
 func NewPacketizer(f *Format, config PacketizerConfig) (*Packetizer, error) {
 	p := &Packetizer{f: f, mtu: config.MTU, ts: config.Timestamp}
+	p.onPayload = p.emitPayload
 	if p.mtu == 0 {
 		p.mtu = DefaultMTU
 	}
@@ -158,16 +165,22 @@ func (p *Packetizer) Packetize(pkt *av.Packet, emit func(*rtp.Packet) error) err
 		p.SetOrigin(pkt.PTS)
 	}
 	p.header.Timestamp = p.Timestamp(pkt.PTS)
-	out := rtp.Packet{}
-	return p.pl.payload(p, pkt, p.mtu-rtp.HeaderSize, func(payload []byte, marker bool) error {
-		out.Header = p.header
-		out.Marker = marker
-		out.Payload = payload
-		p.header.SequenceNumber++
-		p.packets++
-		p.octets += uint32(len(payload))
-		return emit(&out)
-	})
+	p.userEmit = emit
+	return p.pl.payload(p, pkt, p.mtu-rtp.HeaderSize, p.onPayload)
+}
+
+// emitPayload hands the payloader's packet to the caller of Packetize. It is
+// the Packetizer's, not a closure of each call, and out is its field, so that
+// a frame's packetization allocates nothing but what a payloader needs.
+func (p *Packetizer) emitPayload(payload []byte, marker bool) error {
+	out := &p.out
+	out.Header = p.header
+	out.Marker = marker
+	out.Payload = payload
+	p.header.SequenceNumber++
+	p.packets++
+	p.octets += uint32(len(payload))
+	return p.userEmit(out)
 }
 
 // Counts returns the packets and the payload octets sent, as an RTCP
