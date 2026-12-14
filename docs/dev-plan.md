@@ -51,7 +51,7 @@ measures, optimizes where it pays, and updates the row.
 | WebRTC SCTP data channels | `webrtc/sctp` | yes (`BenchmarkThroughput`, 2026-11-01, [webrtc](webrtc.md)) | partial | 240 MB/s against pion's 163 MB/s and no allocation per message; no profiling pass recorded |
 | SRTP, RTP, SDP | `webrtc/srtp`, `webrtc/rtp`, `webrtc/sdp` | yes (`BenchmarkProtectRTP`, `BenchmarkUnprotectRTP`, `BenchmarkPacketUnmarshal`, `BenchmarkParse`) | partial | No optimization recorded; AES-CM with HMAC-SHA1 (890 ns a 1200-byte packet) is the candidate |
 | STUN, ICE, TURN relay | `webrtc/stun`, `webrtc/ice`, `webrtc/turn` | yes (2026-12-14, `webrtc/stun/bench_test.go` and `webrtc/turn/bench_test.go`, [webrtc](webrtc.md) "Performance") | no (nothing to fix: a relayed packet allocates nothing either way, 130.5 ns client to peer and 114.7 ns peer to client, and every STUN decode and build is 0 allocs/op) | ICE's candidate and checklist paths are still unbenchmarked; the relay numbers are the server's own work, without the socket's write |
-| Media hub fan-out and RTMP, RTSP, SRT, HTTP-FLV, MPEG-TS, fMP4 muxing | `media/...` | no | no | Hub fan-out to many viewers; per-frame cost of each muxer and demuxer; SRT packet path |
+| Media hub fan-out and RTMP, RTSP, SRT, HTTP-FLV, MPEG-TS, fMP4 muxing | `media/...` | yes (2026-12-14, `media/{hub,flv,mpegts,fmp4,rtmp,rtpcodec,srt}/bench_test.go`, [media](media.md) "Performance") | no (hub fan-out 20.1 ns for one subscriber and 5.24 µs for a thousand, linear and allocating nothing; FLV 461/62.8 ns, TS 2.55 µs/102 ns, fMP4 494/53.7 ns, RTMP 1.16 µs/25.2 ns, all 0 allocs; the two per-frame allocations left are the RTP packetizer's 3 and SRT's 2, named as the first candidates) | HTTP-FLV's sink and the demuxers' per-frame cost are not measured on their own |
 | HLS muxer | `media/hls` | partial (`BenchmarkMuxerEncryption`, `BenchmarkMuxerPlaylistWait`) | no | The segmenting path without encryption, and many concurrent playlist readers |
 | BitTorrent download | `bittorrent`, `bittorrent/peer` | yes (2026-11-09, [bittorrent](bittorrent.md) "Performance") | yes (a5511a8, d12e3f3) | — |
 | Bencode | `bittorrent/bencode` | yes (`BenchmarkMarshalStruct`, `BenchmarkUnmarshalStruct`) | no | No optimization recorded |
@@ -72,8 +72,7 @@ measures, optimizes where it pays, and updates the row.
 
 From the table, for benchmark tasks:
 
-- Not benchmarked at all: ICE's candidate and checklist paths, media hub and the muxers other
-  than HLS, uTP, SOCKS relay, WebDAV.
+- Not benchmarked at all: ICE's candidate and checklist paths, uTP, SOCKS relay, WebDAV.
 - Benchmarked only in part: UDP batching and GSO, the HTTP/2 client, the HLS muxer, the send
   queue's shaping and the default `Date` (HttpArena only, 2026-12-07).
 - Benchmarked but not (fully) optimized: TLS handshakes, permessage-deflate, arpc, SCTP, SRTP,

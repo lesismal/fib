@@ -45,7 +45,7 @@
 | WebRTC SCTP 数据通道 | `webrtc/sctp` | 是（`BenchmarkThroughput`，2026-11-01，[webrtc](webrtc.zh-CN.md)） | 部分 | 240 MB/s，pion 为 163 MB/s，每条消息零分配；没有剖析记录 |
 | SRTP、RTP、SDP | `webrtc/srtp`、`webrtc/rtp`、`webrtc/sdp` | 是（`BenchmarkProtectRTP`、`BenchmarkUnprotectRTP`、`BenchmarkPacketUnmarshal`、`BenchmarkParse`） | 部分 | 没有优化记录；AES-CM 加 HMAC-SHA1（1200 字节包 890 ns）是候选 |
 | STUN、ICE、TURN 中继 | `webrtc/stun`、`webrtc/ice`、`webrtc/turn` | 是（2026-12-14，`webrtc/stun/bench_test.go` 与 `webrtc/turn/bench_test.go`，[webrtc](webrtc.zh-CN.md) 的「性能」） | 否（无需优化：两个方向的中继包都不分配，客户端到对端 130.5 ns、对端到客户端 114.7 ns；每个 STUN 解码与构建都是 0 allocs/op） | ICE 的候选与 checklist 路径仍未做基准；中继数字是服务端自身的开销，不含 socket 写入 |
-| 媒体 hub 分发，RTMP、RTSP、SRT、HTTP-FLV、MPEG-TS、fMP4 复用 | `media/...` | 否 | 否 | hub 向大量观众分发；各复用器和解复用器的每帧开销；SRT 包路径 |
+| 媒体 hub 分发，RTMP、RTSP、SRT、HTTP-FLV、MPEG-TS、fMP4 复用 | `media/...` | 是（2026-12-14，`media/{hub,flv,mpegts,fmp4,rtmp,rtpcodec,srt}/bench_test.go`，[media](media.zh-CN.md) 的「性能」） | 否（hub 分发 1 个订阅者 20.1 ns、1000 个 5.24 µs，线性且不分配；FLV 461/62.8 ns、TS 2.55 µs/102 ns、fMP4 494/53.7 ns、RTMP 1.16 µs/25.2 ns，都是 0 分配；剩下的两处每帧分配是 RTP 打包器的 3 次和 SRT 的 2 次，已列为首要候选） | HTTP-FLV 的 sink 与各解复用器自身的每帧开销没有单独测 |
 | HLS 复用器 | `media/hls` | 部分（`BenchmarkMuxerEncryption`、`BenchmarkMuxerPlaylistWait`） | 否 | 不加密的切片路径，以及大量并发读播放列表 |
 | BitTorrent 下载 | `bittorrent`、`bittorrent/peer` | 是（2026-11-09，[bittorrent](bittorrent.zh-CN.md) 性能一节） | 是（a5511a8、d12e3f3） | — |
 | Bencode | `bittorrent/bencode` | 是（`BenchmarkMarshalStruct`、`BenchmarkUnmarshalStruct`） | 否 | 没有优化记录 |
@@ -66,7 +66,7 @@
 
 根据上表，留给压测任务的：
 
-- 完全没有基准：ICE 的候选与 checklist 路径、媒体 hub 和 HLS 以外的复用器、uTP、SOCKS 中继、WebDAV。
+- 完全没有基准：ICE 的候选与 checklist 路径、uTP、SOCKS 中继、WebDAV。
 - 只测了一部分：UDP 批量收发与 GSO、HTTP/2 客户端、HLS 复用器、发送队列缓冲定大小和默认 `Date`
   （只有 HttpArena，2026-12-07）。
 - 测过但未（完全）优化：TLS 握手、permessage-deflate、arpc、SCTP、SRTP、bencode、KCP。
