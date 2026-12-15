@@ -2,6 +2,9 @@
 
 English | [简体中文](httparena.zh-CN.md)
 
+The v1.13.0 entries on the same 8-core host, and prefork against one process, are in
+[httparena-v1.13](httparena-v1.13.md).
+
 [HttpArena](../../../root/arena) runs a containerized server through its profile set: HTTP/1.1,
 HTTP/2 (ALPN and h2c), HTTP/3 and gRPC, each profile a load generator held at a fixed
 concurrency or rate, three runs, the best reported. Its `fib` entry vendors a fib tree
