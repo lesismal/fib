@@ -192,7 +192,7 @@ gantt
 
 ## Token 用量 / Token usage
 
-**4.5B** · 输入 / input 4.6M · 输出 / output 13M · 缓存 / cache 4.4B/36.2M · 18462 次模型调用 / model calls
+**4.5B** · 输入 / input 4.6M · 输出 / output 13M · 缓存 / cache 4.4B/36.2M · 18463 次模型调用 / model calls
 
 | 按人 / By person | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
@@ -206,7 +206,7 @@ gantt
 | 按模型 / By model | Token / Tokens | % | 输入 / input | 输出 / output | 缓存 / cache |
 |---|---|---|---|---|---|
 | claude-opus-5-5 | 3.7B | 83% | 33.2K | 10.3M | 3.7B |
-| deepseek-flash | 756M | 17% | 4.5M | 2.6M | 749M |
+| deepseek-flash | 757M | 17% | 4.5M | 2.6M | 750M |
 | qwen4-35b-a3b-ud-q4_k_xl | 12.4M | 0% | 119K | 78.5K | 12.2M |
 | claude-haiku-5-5 | 75.4K | 0% | 4 | 15.8K | 59.6K |
 
@@ -217,7 +217,7 @@ gantt
 | .claude | 125M | 3% | 1.4K | 524K | 125M |
 | (root) | 113M | 3% | 75.3K | 581K | 113M |
 | http3 | 81.6M | 2% | 696 | 246K | 81.4M |
-| docs | 79.2M | 2% | 155K | 355K | 78.7M |
+| docs | 79.5M | 2% | 156K | 356K | 79M |
 | kcp | 70.9M | 2% | 87K | 284K | 70.5M |
 | tls | 61M | 1% | 725 | 317K | 60.6M |
 | core | 53.7M | 1% | 713 | 211K | 53.5M |
