@@ -49,6 +49,10 @@ type DialerConfig struct {
 	// MaxMessageBytes bounds one message from the server, reassembled, or one
 	// frame of it when the handler implements FrameHandler.
 	MaxMessageBytes int64
+	// ValidateText is Config.ValidateText for the dialer's connections: it
+	// reports whether an incoming complete text message and a text message
+	// WriteMessage sends are valid UTF-8. nil means utf8.Valid.
+	ValidateText func([]byte) bool
 	// MaxHandshakeBytes bounds the server's handshake response header.
 	MaxHandshakeBytes int
 	// EnableCompression offers the server permessage-deflate (RFC 7692). If
@@ -116,7 +120,7 @@ func NewDialer(engine *fib.Engine, config DialerConfig) *Dialer {
 	// The dialer's own copy, which the caller cannot change under it.
 	config.Subprotocols = slices.Clone(config.Subprotocols)
 	return &Dialer{engine: engine, config: config,
-		settings:   newConnSettings(config.Subprotocols, config.PendingWriteLimit),
+		settings:   newConnSettings(config.Subprotocols, config.PendingWriteLimit, config.ValidateText),
 		writeQueue: resolveWriteQueueLimit(config.MaxWriteQueueBytes, config.MaxMessageBytes)}
 }
 

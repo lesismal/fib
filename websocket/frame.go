@@ -180,14 +180,20 @@ func (p *Parser) Feed(data []byte) ([]Event, error) {
 // FeedOne returns at most one complete event without allocating an event
 // slice. Call it again with nil to drain additional frames already buffered.
 func (p *Parser) FeedOne(data []byte) (Event, bool, error) {
-	return p.feedOne(data, false)
+	return p.feedOne(data, false, nil)
 }
 
 // FeedOneBorrowed is the allocation-free variant used by ServerHandler for
 // unfragmented frames. Event.Payload remains valid only until the next parser
 // call and must not be retained by the callback.
 func (p *Parser) FeedOneBorrowed(data []byte) (Event, bool, error) {
-	return p.feedOne(data, true)
+	return p.feedOne(data, true, nil)
+}
+
+// feedOneBorrowedSettings is FeedOneBorrowed for a connection whose settings
+// carry a text validator of its own; nil is utf8.Valid.
+func (p *Parser) feedOneBorrowedSettings(data []byte, settings *connSettings) (Event, bool, error) {
+	return p.feedOne(data, true, settings)
 }
 
 // ReleaseBorrowed detaches any input buffer retained by FeedOneBorrowed. It is
@@ -221,7 +227,7 @@ func (p *Parser) releaseOwned() {
 	p.owned = nil
 }
 
-func (p *Parser) feedOne(data []byte, borrowPayload bool) (Event, bool, error) {
+func (p *Parser) feedOne(data []byte, borrowPayload bool, settings *connSettings) (Event, bool, error) {
 	if p.pendingConsume != 0 {
 		p.consume(p.pendingConsume)
 		p.pendingConsume = 0
@@ -248,7 +254,19 @@ func (p *Parser) feedOne(data []byte, borrowPayload bool) (Event, bool, error) {
 		p.keepOwned()
 	}
 	for {
-		event, emit, complete, err := p.next(borrowPayload)
+		if event, size, err, ok := p.shortFrame(settings); ok {
+			if err != nil {
+				p.buffer = nil
+				p.releaseOwned()
+				p.borrowedBuffer = false
+				p.borrowedTail = nil
+				p.dropExtra()
+				return Event{}, false, err
+			}
+			p.finishFrame(size, borrowPayload)
+			return event, true, nil
+		}
+		event, emit, complete, err := p.next(borrowPayload, settings)
 		if err != nil {
 			p.buffer = nil
 			p.releaseOwned()
@@ -371,7 +389,66 @@ func frameSize(data []byte) (int, bool) {
 	return headerSize + int(payloadLen), true
 }
 
-func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
+// shortFrame parses, in place, one complete text or binary frame of at most
+// 125 bytes that is final and uncompressed: the shape an echo's frames arrive
+// in, and the one the general state machine is busiest with. It reports ok
+// false for anything else (a control frame, a long, fragmented or compressed
+// frame, a mask the direction forbids, a frame not yet whole, a message past
+// the limit), leaving the frame to next, which also reports protocol errors.
+// A text payload is validated with the parser's validator, utf8.Valid when it
+// has none. The frame must be consumed by the caller as next's are.
+func (p *Parser) shortFrame(settings *connSettings) (Event, int, error, bool) {
+	if p.perFrame {
+		return Event{}, 0, nil, false
+	}
+	if extra := p.extra; extra != nil && (extra.fragment != nil || extra.textChecked != 0) {
+		return Event{}, 0, nil, false
+	}
+	buf := p.buffer
+	if len(buf) < 2 {
+		return Event{}, 0, nil, false
+	}
+	first, second := buf[0], buf[1]
+	if first&0x80 == 0 || first&0x70 != 0 {
+		return Event{}, 0, nil, false
+	}
+	opcode := Opcode(first & 0x0f)
+	if opcode != Text && opcode != Binary {
+		return Event{}, 0, nil, false
+	}
+	masked := second&0x80 != 0
+	if masked == p.fromServer {
+		return Event{}, 0, nil, false
+	}
+	n := int(second & 0x7f)
+	if n >= 126 || int64(n) > p.maxMessageBytes {
+		return Event{}, 0, nil, false
+	}
+	headerLen := 2
+	if masked {
+		headerLen += 4
+	}
+	total := headerLen + n
+	if len(buf) < total {
+		return Event{}, 0, nil, false
+	}
+	payload := buf[headerLen:total]
+	if masked {
+		applyMask(payload, buf[2:6])
+	}
+	if opcode == Text {
+		if !validText(payload, settings) {
+			return Event{}, 0, ErrInvalidPayload, true
+		}
+	}
+	if extra := p.extra; extra != nil {
+		extra.textChecked = 0
+		extra.text.reset()
+	}
+	return Event{Opcode: opcode, Payload: payload, Fin: true}, total, nil, true
+}
+
+func (p *Parser) next(borrowPayload bool, settings *connSettings) (Event, bool, bool, error) {
 	if len(p.buffer) < 2 {
 		return Event{}, false, false, nil
 	}
@@ -446,7 +523,7 @@ func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
 	text := (opcode == Text && !compressed) ||
 		(opcode == Continuation && fragment.opcode == Text && !fragment.compressed)
 	if payloadLen > uint64(len(p.buffer)-offset) {
-		if text && !p.checkPartialText(p.buffer[offset:], mask) {
+		if text && (settings == nil || settings.validateText == nil) && !p.checkPartialText(p.buffer[offset:], mask) {
 			return Event{}, false, false, ErrInvalidPayload
 		}
 		return Event{}, false, false, nil
@@ -489,7 +566,7 @@ func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
 			if err != nil {
 				return Event{}, false, false, err
 			}
-			if opcode == Text && !utf8.Valid(payload) {
+			if opcode == Text && !validText(payload, settings) {
 				return Event{}, false, false, ErrInvalidPayload
 			}
 			p.finishFrame(frameEnd, borrowPayload)
@@ -497,7 +574,11 @@ func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
 		}
 		if fin {
 			if text {
-				if checked == 0 {
+				if settings != nil && settings.validateText != nil {
+					if !validText(payload, settings) {
+						return Event{}, false, false, ErrInvalidPayload
+					}
+				} else if checked == 0 {
 					if !utf8.Valid(payload) {
 						return Event{}, false, false, ErrInvalidPayload
 					}
@@ -512,7 +593,7 @@ func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
 			return Event{Opcode: opcode, Payload: payload, Fin: true}, true, true, nil
 		}
 		extra := p.more()
-		if text && !extra.text.write(payload[checked:]) {
+		if text && (settings == nil || settings.validateText == nil) && !extra.text.write(payload[checked:]) {
 			return Event{}, false, false, ErrInvalidPayload
 		}
 		if p.perFrame && !compressed {
@@ -529,7 +610,7 @@ func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
 	}
 	// A continuation has a fragment, which lives in extra.
 	extra := p.extra
-	if text && (!extra.text.write(payload[checked:]) || (fin && !extra.text.complete())) {
+	if text && (settings == nil || settings.validateText == nil) && (!extra.text.write(payload[checked:]) || (fin && !extra.text.complete())) {
 		return Event{}, false, false, ErrInvalidPayload
 	}
 	if p.perFrame && !fragment.compressed {
@@ -552,9 +633,11 @@ func (p *Parser) next(borrowPayload bool) (Event, bool, bool, error) {
 		if event.Payload, err = p.inflate(event.Payload, borrowPayload); err != nil {
 			return Event{}, false, false, err
 		}
-		if event.Opcode == Text && !utf8.Valid(event.Payload) {
+		if event.Opcode == Text && !validText(event.Payload, settings) {
 			return Event{}, false, false, ErrInvalidPayload
 		}
+	} else if event.Opcode == Text && settings != nil && settings.validateText != nil && !validText(event.Payload, settings) {
+		return Event{}, false, false, ErrInvalidPayload
 	}
 	extra.text.reset()
 	extra.fragment = nil
@@ -606,6 +689,15 @@ func (p *Parser) dropExtra() {
 // that arrived since the last call, so invalid UTF-8 fails the connection
 // without waiting for the rest of the frame. available is the payload received
 // so far, still masked when mask is set.
+// validText reports whether a complete text payload is valid UTF-8: the
+// connection's validator when its settings carry one, utf8.Valid otherwise.
+func validText(payload []byte, settings *connSettings) bool {
+	if settings != nil && settings.validateText != nil {
+		return settings.validateText(payload)
+	}
+	return utf8.Valid(payload)
+}
+
 func (p *Parser) checkPartialText(available, mask []byte) bool {
 	checked := 0
 	if p.extra != nil {

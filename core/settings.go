@@ -39,6 +39,7 @@ type Settings struct {
 	TaskPool                 string
 	TaskPoolMode             taskpool.Mode
 	MinWorkerCount           int
+	TaskPoolSharding         taskpool.Sharding
 	StreamWorkerCount        int
 	SidePools                sidepool.Sizing
 	SharedTaskPool           bool
@@ -91,6 +92,7 @@ func (e *Engine) Settings() Settings {
 		TaskPool:                 pool,
 		TaskPoolMode:             c.TaskPoolMode,
 		MinWorkerCount:           c.MinWorkerCount,
+		TaskPoolSharding:         c.TaskPoolSharding,
 		StreamWorkerCount:        e.streamCeiling(),
 		SidePools:                sidepool.Current(),
 		SharedTaskPool:           c.SharedTaskPool,
@@ -118,8 +120,8 @@ func (s Settings) String() string {
 		s.Name, s.Network, s.Backlog, s.WorkerCount, s.MaxEvents, s.PollBatchSize)
 	fmt.Fprintf(&b, "readBuffer=%d readBufferStart=%d writeWatermark=%d writeLowWatermark=%d maxPendingBytes=%d maxWriteQueueBytes=%d maxConns=%d ",
 		s.ReadBufferSize, s.ReadBufferStartSize, s.WriteBufferHighWatermark, s.WriteBufferHighWatermark/4, s.MaxPendingBytes, s.MaxWriteQueueBytes, s.MaxConns)
-	fmt.Fprintf(&b, "taskPool=%s taskPoolMode=%s minWorkers=%d streamWorkers=%d sharedTaskPool=%t ",
-		s.TaskPool, s.TaskPoolMode, s.MinWorkerCount, s.StreamWorkerCount, s.SharedTaskPool)
+	fmt.Fprintf(&b, "taskPool=%s taskPoolMode=%s minWorkers=%d taskPoolSharding=%s streamWorkers=%d sharedTaskPool=%t ",
+		s.TaskPool, s.TaskPoolMode, s.MinWorkerCount, s.TaskPoolSharding, s.StreamWorkerCount, s.SharedTaskPool)
 	for _, p := range s.SidePools.Pools() {
 		fmt.Fprintf(&b, "%s=%d/%d ", p.Name, p.Workers, p.Queue)
 	}
@@ -177,6 +179,7 @@ func (s Settings) Parameters() []Parameter {
 		{"taskPool", s.TaskPool, source("taskPool"), "the pool connections run on; built from the settings unless supplied"},
 		{"taskPoolMode", s.TaskPoolMode.String(), source("taskPoolMode"), "how the pool grows and shrinks: elastic, adaptive or inline"},
 		{"minWorkers", intValue(int64(s.MinWorkerCount)), source("minWorkers"), "resident workers an adaptive pool retires down to; zero retires all"},
+		{"taskPoolSharding", s.TaskPoolSharding.String(), source("taskPoolSharding"), "how an adaptive pool assigns tasks to shards: by task key or by P"},
 		{"streamWorkers", intValue(int64(s.StreamWorkerCount)), source("streamWorkers"), "ceiling of the HTTP/2 and HTTP/3 handlers' pool; twice workers, held under its share of the memory"},
 		{"sharedTaskPool", boolValue(s.SharedTaskPool), source("sharedTaskPool"), "engines of one name share one task pool"},
 		{"splitEventLoops", boolValue(s.SplitEventLoops), source("splitEventLoops"), "split the engine across event loops that wait for readiness"},

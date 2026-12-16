@@ -77,10 +77,18 @@ type Connection struct {
 	// corkedBytes is output queued under a cork that pendingBytes does not
 	// count yet; see queueCorkedLocked. Guarded by mu.
 	corkedBytes int64
-	// corkedPending mirrors corkedBytes for readers that have no lock to
-	// take, such as waitOutput's fast path: a sender must not be told the
-	// queue is short while another goroutine's cork holds the backlog.
+	// corkedPending is the lock-free view of corkedBytes for readers that
+	// have no lock to take, such as waitOutput's fast path: a sender must not
+	// be told the queue is short while another goroutine's cork holds the
+	// backlog. It is raised in steps (corkedReserved) rather than by every
+	// send, so that queuing a message under a cork does not write a cache
+	// line other cores read, and it is never below corkedBytes. Guarded by
+	// mu for its writers.
 	corkedPending atomic.Int64
+	// corkedReserved is the part of corkedPending raised for the current
+	// cork: a whole number of corkedReserveSteps at or above corkedBytes.
+	// Guarded by mu.
+	corkedReserved int64
 	// attachType and attachData are the two words of the attachment, an any
 	// kept unboxed, so that reading it is not a trip to an object of its own.
 	// SetAttachment writes them under mu between two steps of the sequence
@@ -849,7 +857,27 @@ func (c *Connection) queueCorkedLocked(first, second []byte) {
 	c.queueLocked(first, second)
 	n := int64(len(first) + len(second))
 	c.corkedBytes += n
-	c.corkedPending.Add(n)
+	c.reserveCorkedLocked()
+}
+
+// corkedReserveStep is the granularity at which a cork raises corkedPending.
+// One atomic add per step of queued output instead of one per message keeps
+// the shared cache line of the lock-free readers quiet; the reservation may
+// sit above corkedBytes by less than a step, never below it. Callers hold
+// c.mu.
+const corkedReserveStep = 4 << 10
+
+// reserveCorkedLocked raises corkedPending to cover c.corkedBytes, when the
+// reservation no longer does. Callers hold c.mu.
+func (c *Connection) reserveCorkedLocked() {
+	if c.corkedBytes <= c.corkedReserved {
+		return
+	}
+	next := (c.corkedBytes + corkedReserveStep - 1) / corkedReserveStep * corkedReserveStep
+	if delta := next - c.corkedReserved; delta > 0 {
+		c.corkedReserved = next
+		c.corkedPending.Add(delta)
+	}
 }
 
 // queueCorkedSharedLocked is queueCorkedLocked for a parts send whose second
@@ -861,7 +889,7 @@ func (c *Connection) queueCorkedSharedLocked(first, second []byte) {
 	c.queueSharedPartsLocked(first, second)
 	n := int64(len(first) + len(second))
 	c.corkedBytes += n
-	c.corkedPending.Add(n)
+	c.reserveCorkedLocked()
 }
 
 // queueSharedPartsLocked queues what a parts send the caller shares did not
@@ -906,8 +934,11 @@ func (c *Connection) queueOwnedPartsLocked(first, second []byte, offset int) {
 func (c *Connection) foldCorkedLocked() {
 	if n := c.corkedBytes; n != 0 {
 		c.corkedBytes = 0
-		c.corkedPending.Add(-n)
 		c.pendingBytes.Add(n)
+	}
+	if r := c.corkedReserved; r != 0 {
+		c.corkedReserved = 0
+		c.corkedPending.Add(-r)
 	}
 }
 
@@ -1360,7 +1391,7 @@ func (c *Connection) sendParts(first, second []byte, mode int) error {
 		case partsOwned:
 			c.queueOwnedPartsLocked(first, second, 0)
 			c.corkedBytes += int64(total)
-			c.corkedPending.Add(int64(total))
+			c.reserveCorkedLocked()
 		default:
 			c.queueCorkedLocked(first, second)
 		}
@@ -1436,6 +1467,12 @@ func (c *Connection) sendParts(first, second []byte, mode int) error {
 	}
 	return nil
 }
+
+// ShardKey implements taskpool.ShardKeyer: the connection's descriptor, so that
+// its rounds keep to one shard of the engine's pool and, while one worker keeps
+// up with them, to that worker's CPU. A reused descriptor gives a new
+// connection the old one's shard, which orders nothing.
+func (c *Connection) ShardKey() uint32 { return uint32(c.fd.Load()) }
 
 // RunTask implements taskpool.Task without allocating a method value for each
 // readiness notification.

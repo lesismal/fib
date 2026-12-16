@@ -1331,8 +1331,17 @@ type Config struct {
 	// large it is, and one it takes in part is judged by the rest. It is the
 	// bound a broadcast to many connections wants, since
 	// WriteBufferHighWatermark only pauses reads and MaxPendingBytes bounds
-	// the server's total rather than one peer's queue. Zero, the default, means no limit. A connection
-	// can set its own with Connection.SetWriteQueueLimit.
+	// the server's total rather than one peer's queue. Zero, the default,
+	// means no limit. A connection can set its own with
+	// Connection.SetWriteQueueLimit.
+	//
+	// For an HTTP/2 server, whose handlers can queue a round's worth of
+	// response frames before its flusher writes them, a cap below that burst
+	// closes healthy connections under ordinary concurrency: a 32-stream JSON
+	// burst held about 300 KiB, and a 64 KiB cap closed every connection in
+	// HttpArena's json-h2c profile. Size it above the largest burst a round
+	// may hold, or leave it zero; the h2 server bounds its own queued output
+	// at 1 MiB per connection.
 	MaxWriteQueueBytes int64
 	UseWritev          bool
 	// MaxConns caps the connections the engine's bindings have accepted and
@@ -1409,6 +1418,13 @@ type Config struct {
 	// lets an idle pool retire every worker and start them again when work
 	// arrives. The other modes ignore it.
 	MinWorkerCount int
+	// TaskPoolSharding picks how a ModeAdaptive task pool assigns a task to a
+	// shard: by the task's own key when it has one — a connection's rounds are
+	// keyed by the connection, and HTTP/2 and HTTP/3 handlers by the
+	// connection they serve — which keeps one connection's work on one shard
+	// and its CPUs (the default), or by the P the submitter runs on. The
+	// modes other than ModeAdaptive ignore it.
+	TaskPoolSharding taskpool.Sharding
 	// StreamWorkerCount is the ceiling of the pool HTTP/2 and HTTP/3 run
 	// their handlers on, "<Name>-streams". Zero means twice WorkerCount, held
 	// under what that pool's share of the process's memory pays for; see

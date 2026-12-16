@@ -33,6 +33,10 @@ type AdaptiveConfig struct {
 	// ShrinkInterval is how often the pool retires workers that stayed idle
 	// for the whole of the previous interval. Zero means one second.
 	ShrinkInterval time.Duration
+	// Sharding picks how a task is assigned to a shard: by the task's own key
+	// when it is a ShardKeyer (the default), or by the submitter's P. See
+	// Sharding.
+	Sharding Sharding
 }
 
 // NewAdaptive creates a ModeAdaptive pool.
@@ -77,6 +81,7 @@ func validateAdaptiveRange(minWorkers, maxWorkers int) {
 // the rest. A submission goes to the lighter of two shards; see pick.
 type adaptiveBackend struct {
 	shards      []*adaptivePool
+	sharding    Sharding
 	budget      workerBudget
 	interval    time.Duration
 	workerWG    sync.WaitGroup
@@ -96,7 +101,7 @@ func newAdaptiveBackend(executor *executor, config AdaptiveConfig) *adaptiveBack
 		// Every shard needs a slot to queue into.
 		queueSize = shards
 	}
-	b := &adaptiveBackend{interval: interval, stopJanitor: make(chan struct{}), janitorDone: make(chan struct{})}
+	b := &adaptiveBackend{interval: interval, sharding: config.Sharding, stopJanitor: make(chan struct{}), janitorDone: make(chan struct{})}
 	b.budget.shards = int32(shards)
 	for i := 0; i < shards; i++ {
 		p := newAdaptivePool(b, executor, share(queueSize, shards, i), int32(i))
@@ -164,14 +169,90 @@ func (b *adaptiveBackend) spill(full *adaptivePool, task Task) bool {
 	return false
 }
 
-func (b *adaptiveBackend) submit(task Task) bool { return b.pick().submit(task) }
+func (b *adaptiveBackend) submit(task Task) bool { return b.pickTask(task).submit(task) }
 
 func (b *adaptiveBackend) trySubmit(task Task) bool {
-	p := b.pick()
+	p := b.pickTask(task)
 	return p.trySubmit(task) || b.spill(p, task)
 }
 
-func (b *adaptiveBackend) submitBatch(tasks []Task) int { return b.pick().submitBatch(tasks) }
+func (b *adaptiveBackend) submitBatch(tasks []Task) int {
+	if b.sharding == ShardByTask {
+		return b.submitBatchByTask(tasks)
+	}
+	return b.pick().submitBatch(tasks)
+}
+
+// submitBatchByTask queues each task of the batch on the shard its key picks,
+// counting the shards it touches in once and sending workers to each of them
+// once at the end, so that a batch of one submitter's tasks spread over many
+// shards does not wake a worker for each. A task that is not a ShardKeyer goes
+// where pick sends it. It returns how many tasks were accepted; a shorter
+// count means the pool stopped mid-batch.
+func (b *adaptiveBackend) submitBatchByTask(tasks []Task) int {
+	n := len(b.shards)
+	if n > shardBitLimit {
+		return b.submitEachByTask(tasks)
+	}
+	var touched, deep, queued uint64
+	submitted := 0
+	for _, task := range tasks {
+		p := b.pickTask(task)
+		bit := uint64(1) << uint(p.index)
+		if touched&bit == 0 {
+			p.submitting.Add(1)
+			touched |= bit
+		}
+		if p.stopped.Load() {
+			break
+		}
+		r := p.ring.put(task)
+		if r == pushFull {
+			if !p.pushSlow(task) {
+				break
+			}
+			r = pushed
+		}
+		if r == pushedDeep {
+			deep |= bit
+		}
+		queued |= bit
+		submitted++
+	}
+	for i := range n {
+		bit := uint64(1) << uint(i)
+		if touched&bit == 0 {
+			continue
+		}
+		p := b.shards[i]
+		p.submitting.Add(-1)
+		if deep&bit != 0 {
+			p.deep()
+		}
+		if queued&bit != 0 {
+			p.kick()
+		}
+	}
+	return submitted
+}
+
+// shardBitLimit is the number of shards submitBatchByTask groups with bit
+// sets, enough for the machines Go programs run on.
+const shardBitLimit = 64
+
+// submitEachByTask is submitBatch for a pool of more shards than
+// submitBatchByTask counts in a word: the same order and stopping, one
+// submission per task.
+func (b *adaptiveBackend) submitEachByTask(tasks []Task) int {
+	submitted := 0
+	for _, task := range tasks {
+		if !b.submit(task) {
+			break
+		}
+		submitted++
+	}
+	return submitted
+}
 
 func (b *adaptiveBackend) stop() {
 	b.stopOnce.Do(func() {
@@ -226,7 +307,7 @@ func (b *adaptiveBackend) attrs() []any {
 		queueSize += int(p.ring.limit)
 	}
 	return []any{
-		"shards", len(b.shards), "workers", b.workerCount(), "minWorkers", minWorkers,
+		"shards", len(b.shards), "sharding", b.sharding.String(), "workers", b.workerCount(), "minWorkers", minWorkers,
 		"maxWorkers", int(b.budget.ceiling.Load()), "queueSize", queueSize, "shrinkInterval", b.interval,
 	}
 }

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Changed: adaptive pools shard by the connection by default
+
+`taskpool.Sharding` picks how a `ModeAdaptive` pool assigns a task to a shard: `ShardByTask` (the
+zero value, now the default) sends a `taskpool.ShardKeyer` to the shard its key picks, and anything
+else to the submitter's P; `ShardByP` is the former behaviour. A connection's key is its
+descriptor, and HTTP/2 and HTTP/3 handler tasks and the h2 flush task take the connection's key, so
+one connection's rounds keep to one shard, and while its worker keeps up, to one CPU's caches. A
+batch is queued per task and each shard it touches is woken once; before, a batch went whole to one
+shard and a keyed notion did not exist. `fib.Config.TaskPoolSharding` selects it for the engine's
+pools. Decision D011.
+
+### Added: websocket.Config.ValidateText (and DialerConfig.ValidateText)
+
+Replaces the UTF-8 check of text messages: it is called for each complete text message the parser
+delivers and for each text message `WriteMessage` sends; nil means `utf8.Valid`. A function that
+always returns true skips the check, as some other Go WebSocket libraries do; RFC 6455 section 8.1
+then has the peer's invalid text accepted. Close reasons and `NewPreparedMessage` still use
+`utf8.Valid`. With a validator of its own the parser checks each complete message instead of
+validating text incrementally as it arrives.
+
+### Perf: short WebSocket frames and corked sends
+
+- **websocket**: a final, uncompressed text or binary frame of at most 125 bytes is parsed in one
+  pass by `Parser.shortFrame` (header, mask, validation, event), leaving control, long, fragmented,
+  compressed and partial frames to the general parser.
+- **core**: a corked send raises the lock-free `corkedPending` count in 4 KiB steps instead of an
+  atomic add per message, so queuing a message does not write a cache line other cores read. The
+  count stays at or above the corked bytes.
+
 ## v1.13.0 (2026-12-14)
 
 ### Added: the BitTorrent client's DHT node state across a restart

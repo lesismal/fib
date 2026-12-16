@@ -82,6 +82,7 @@ if err := engine.Run(); err != nil {
 | `MaxEvents` | *动态* | 池里等待 worker 的任务上限。`ModeAdaptive` 下能容纳进程可持有的每个连接各一个 round：`min(max(C, WorkerCount×10), 4,194,304)`，C 是软 `RLIMIT_NOFILE`，限定在 10,000 到 4,194,304 之间（读不到时为 1,048,576）。`ModeElastic` 和 `ModeAdaptiveChan` 的队列是一次分配好的 channel，仍为 `clamp(WorkerCount×10, 10,000, 100,000)`。 |
 | `TaskPoolMode` | `ModeAdaptive` | 池的伸缩方式：`elastic` 每次提交 fork 一个 worker；`adaptive` 保留 parked worker、按需增长；`adaptive-chan` 通过 channel 做同样的事；`inline` 在提交者 goroutine 上直接跑。优先用 `SetTaskPoolMode`，它会同时调整 sizing。 |
 | `MinWorkerCount` | `0` | adaptive 池缩容后保留的常驻 worker 数。0 表示空闲时全部退休，有任务再启动；其他模式忽略。 |
+| `TaskPoolSharding` | `ShardByTask` | adaptive 池把任务分到 shard 的方式：`ShardByTask` 按任务自己的 key（fib 用连接的 fd 作为连接轮次、HTTP/2 与 HTTP/3 handler 的 key），`ShardByP` 按提交者所在的 P。其他模式忽略。 |
 | `StreamWorkerCount` | `0` → *动态* | `<Name>-streams`（HTTP/2、HTTP/3 handler 池）的 worker 上限：`WorkerCount` 的 2 倍，再以该池分到的内存为上限，但不低于 `WorkerCount`。同名 Engine 共享这个池，上限取它们要求的最大值。 |
 | `SidePools` | 零值 → *动态* | 进程级 sidepool `fib-client`、`fib-tls-handshake`、`fib-file`、`fib-flush`、`fib-notify` 的 worker 上限和队列（`sidepool.Sizing`）；字段为 0 表示用 fib 的默认值 `sidepool.DefaultSizing()`。这些池是整个进程共用的，第一次使用时才创建，所以 Engine 的设置只作用于还没创建的池；见[协程池大小](#协程池大小)。 |
 | `SharedTaskPool` | `true` | 同名 Engine 共享一个 worker 池和一个 handler 池。第一个启动的 Engine 按自己的设置创建；之后的同名 Engine 直接使用。要隔离就设 false 或换名字。 |

@@ -210,6 +210,17 @@ type streamTask struct {
 
 func (t *streamTask) RunTask() { t.run() }
 
+// ShardKey implements taskpool.ShardKeyer: the connection the request is on,
+// so a connection's streams run on one shard of the handlers' pool. A task
+// with no connection (an internal callback) has no key and is assigned by
+// the submitter's P.
+func (t *streamTask) ShardKey() uint32 {
+	if t.conn == nil {
+		return 0
+	}
+	return t.conn.ShardKey()
+}
+
 // run serves the request and gives back the connection's slot. A handler
 // that panics ends its connection, as one that panics on the connection's
 // own worker does, since the engine is not there to do it: the panic reaches

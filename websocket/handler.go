@@ -30,7 +30,18 @@ type Config struct {
 	// MaxMessageBytes bounds one message, reassembled, or one frame of it
 	// when the handler implements FrameHandler.
 	MaxMessageBytes int64
-	Subprotocols    []string
+	// ValidateText reports whether a text payload is valid UTF-8. It is
+	// called for each complete text message the parser delivers to OnMessage
+	// (one that arrives compressed, once it is inflated), and for each text
+	// message WriteMessage sends. nil means utf8.Valid. A function that
+	// always returns true skips the check, as some other Go WebSocket
+	// libraries do; a deployment that does so accepts what RFC 6455 section
+	// 8.1 says to fail, so use it only for trusted peers. Close reasons and
+	// NewPreparedMessage are validated with utf8.Valid either way. With a
+	// FrameHandler, frames are not text messages and are not passed to it;
+	// ValidateText on a dialer is DialerConfig.ValidateText.
+	ValidateText func([]byte) bool
+	Subprotocols []string
 	// CheckOrigin decides whether a handshake request may open a WebSocket.
 	// When it is nil, CheckSameOrigin decides: a request with no Origin
 	// header, or whose Origin names the request's Host, is accepted, and a
@@ -294,15 +305,19 @@ type Connection struct {
 type connSettings struct {
 	subprotocol  string
 	pendingLimit int64
+	// validateText is Config.ValidateText or DialerConfig.ValidateText for the
+	// connections sharing these settings; nil means utf8.Valid.
+	validateText func([]byte) bool
 }
 
 // newConnSettings returns the settings of the connections of a handler or a
 // dialer offering subprotocols: the first for those that chose none, then
 // one for each of subprotocols in turn.
-func newConnSettings(subprotocols []string, pendingLimit int64) []connSettings {
+func newConnSettings(subprotocols []string, pendingLimit int64, validateText func([]byte) bool) []connSettings {
 	settings := make([]connSettings, len(subprotocols)+1)
 	for i := range settings {
 		settings[i].pendingLimit = pendingLimit
+		settings[i].validateText = validateText
 		if i > 0 {
 			settings[i].subprotocol = subprotocols[i-1]
 		}
@@ -362,10 +377,19 @@ func (c *Connection) WriteMessage(opcode Opcode, payload []byte) error {
 	if opcode != Text && opcode != Binary {
 		return errDataOpcode
 	}
-	if opcode == Text && !utf8.Valid(payload) {
+	if opcode == Text && !c.validText(payload) {
 		return ErrInvalidPayload
 	}
 	return c.writeFrame(opcode, payload)
+}
+
+// validText reports whether payload is valid UTF-8 text: the validator the
+// connection's Config chose, or utf8.Valid when it chose none.
+func (c *Connection) validText(payload []byte) bool {
+	if c.settings != nil && c.settings.validateText != nil {
+		return c.settings.validateText(payload)
+	}
+	return utf8.Valid(payload)
 }
 
 func (c *Connection) WriteText(text string) error {
@@ -594,7 +618,7 @@ func NewHandlerWithConfig(config Config, handler Handler) *ServerHandler {
 			needsRequest = true
 		}
 	}
-	h := &ServerHandler{config: config, settings: newConnSettings(config.Subprotocols, config.PendingWriteLimit),
+	h := &ServerHandler{config: config, settings: newConnSettings(config.Subprotocols, config.PendingWriteLimit, config.ValidateText),
 		handler: handler, frames: frameHandler(handler), needsRequest: needsRequest,
 		writeQueue: resolveWriteQueueLimit(config.MaxWriteQueueBytes, config.MaxMessageBytes)}
 	h.handshakeParsers.New = func() any {
@@ -742,7 +766,7 @@ func serveFrames(handler Handler, frames FrameHandler, ws *Connection, parser *P
 		if ws.closeSent.Load() {
 			return
 		}
-		event, complete, err := parser.FeedOneBorrowed(data)
+		event, complete, err := parser.feedOneBorrowedSettings(data, ws.settings)
 		data = nil
 		if err != nil {
 			closeParserError(ws, err)

@@ -1608,6 +1608,12 @@ handler := websocket.HandlerFuncs{
   消息按窗口大小分段、各段独立压缩后拼成一个 DEFLATE 流，保证回溯距离不超过窗口。
 - `MaxMessageBytes` 限制的是解压后的大小，超过时以 1009 关闭；解压失败或解压后的
   Text 不是合法 UTF-8 时以 1007 关闭。
+- Text 的 UTF-8 校验可以换成自己的：`Config.ValidateText`（server）与
+  `DialerConfig.ValidateText`（client）在每条完整 Text 消息交付前和每次 `WriteMessage` 发送前被调用，
+  nil 表示 `utf8.Valid`。返回恒为 true 的函数会跳过校验（有些 Go WebSocket 库默认如此），
+  此时对端发来的非法 UTF-8 会被接受，RFC 6455 第 8.1 节不再保证；Close 的原因和
+  `NewPreparedMessage` 仍然用 `utf8.Valid`。设置了校验函数后，分片/跨多次读取的 Text 在消息收齐时
+  校验一次，不再边收边增量校验。
 
 ### 向多个连接广播（fan-out）
 
@@ -2055,7 +2061,7 @@ Engine 的 worker 池（`<Name>-workers`），每条连接的每一轮都在 wor
 
 - 默认没有 Engine 自己的循环，由 poller 自己监听、accept 和读 UDP（见下面几条）；设置
   `Config.EngineLoop` 时，Engine 自己的循环负责 accept 和 UDP socket。accept 到的连接按 `fd % pollerCount`
-  交给其中一个 poller（`AcceptPlacement` 的默认），此后由那个 poller 负责它的事件注册、读写和关闭。poller 数量由
+  交给其中一个 poller（`AcceptPlacement` 的默认），此后由那个 poller 负责它的事件注册、读写和关闭。每条连接的轮次交给 worker 池时，默认按连接的 fd 分到池的 shard 上（`Config.TaskPoolSharding` 的默认 `ShardByTask`，HTTP/2、HTTP/3 handler 用自己的连接做 key），同一个连接的一轮轮任务因此落在一个 shard 上、尽量在同一个 CPU 上跑；`taskpool.ShardByP` 回到按提交者 P 分片。poller 数量由
   `Config.EventLoopCount` 指定，不大于 0（默认）时 4 个 CPU 以内 1 个，16 个以内 2 个，更多时为 CPU 数/8
   （CPU 数同上，向下取整）：8 核和 16 核 2 个，24 核 3 个，32 核 4 个，64 核 8 个。下面是早期默认
   （CPU/4、CPU/2）时的测量。8、16、32 个 CPU 上 poller 数取 CPU/4、CPU/2 还是每 CPU 一个，HTTP/1 和 WebSocket

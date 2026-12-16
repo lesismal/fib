@@ -282,6 +282,10 @@ func (f *h2Flusher) RunTask() {
 	_ = f.sc.conn.Flush()
 }
 
+// ShardKey implements taskpool.ShardKeyer: the connection whose output is
+// flushed, so flushes of one connection keep to its shard.
+func (f *h2Flusher) ShardKey() uint32 { return f.sc.conn.ShardKey() }
+
 // h2ServerStream is one request and its response.
 type h2ServerStream struct {
 	sc *h2ServerConn

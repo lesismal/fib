@@ -416,6 +416,7 @@ func newTaskPool(config Config) *taskpool.TaskPool {
 	name := taskPoolName(engineName(config))
 	adaptive := taskpool.AdaptiveConfig{
 		Name: name, MinWorkers: config.MinWorkerCount, MaxWorkers: config.WorkerCount, QueueSize: config.MaxEvents,
+		Sharding: config.TaskPoolSharding,
 	}
 	switch config.TaskPoolMode {
 	case taskpool.ModeAdaptive:
