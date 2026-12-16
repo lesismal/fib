@@ -1,0 +1,480 @@
+# HttpArena: fib vs uio vs fnet — results and why
+
+English | [简体中文](httparena-fib-uio-fnet.zh-CN.md)
+
+2026-12-16 · measurement host **gpu51** (the RTX 5090 box: AMD Ryzen 7 7800X3D, 8 cores / 16
+threads, 61 GiB, Ubuntu 24.04, Linux 7.0) · board data from
+[http-arena.com](https://http-arena.com/) (64-core fleet, AMD Threadripper PRO 3995WX, fetched
+2026-12-16)
+
+## Summary
+
+On the board, "uio and fnet score higher than fib" holds **fully for the WebSocket scope**
+(uio-ws 2710.2 > fnet-ws 2586.8 > fib 2000.9, fib behind on all eight ws profiles) and, for the
+**HTTP/1.1 scope, only for uio** (uio-http1 4234.7 > fib-tuned 3482.3 > fib 3345.1 > fnet-h1
+2120.8) — fnet's h1 entry is the lowest of the three.
+
+Two layers explain this:
+
+1. **The board's fib rows come from a heavily regressed entry update.** b8cc8e0 (2026-12-15)
+   moved `fib` / `fib-websocket` from v1.8.0 + prefork to v1.13.0 + **single process** and re-ran
+   them on the 64-core fleet: gRPC -74%, h2 -44%, limited-conn -37%, ws -15..-34%, baseline -22%.
+   `fib-tuned` — also v1.13.0 but keeping prefork — did not regress. On the 8-core gpu51, single
+   process vs prefork differs by only -0.8% on the ws composite (see
+   [httparena-v1.13](httparena-v1.13.md)), so the regression is a **64-core scaling** problem.
+   Separately, fib and fib-tuned's json-h2c collapsed to ~4,000 req/s (-99.8%), apparently a bug in
+   the v1.13 h2c wiring; that needs its own fix and is not a performance comparison.
+2. **Even on 8 cores, where fib's rps is within ~10% of its rivals, fib spends the most CPU per
+   message of the three** (echo-ws-pipeline-4096: fib 5.62 µs/msg, fnet 4.92, uio 4.67; user-space
+   part fib 1.57 µs, fnet 0.84, uio 0.68). All three make the same number of syscalls per message,
+   and syscalls dominate the CPU (87% at p1, 72-85% at p16; on loopback a send costs ~4.5x a
+   receive). The difference is **user space**: a heavier general-purpose ws parser, a full
+   `utf8.Valid` on every text message (uio skips ASCII), engine-level cork-queue bookkeeping
+   (mutex/atomics/queue records) and the taskpool hand-off. uio/fnet's ws paths are narrow
+   echo-oriented paths; fib's is a general engine path.
+
+HTTP/1.1: uio-http1 leads baseline (8 cores 983K vs fib 889K vs fnet 821K), limited-conn, async
+and json-comp; fib wins static-tls by a wide margin (312K vs uio 187K vs fnet 147K — in-memory
+FileCache vs reading from disk per request); fnet-h1 is last because of the per-request allocations
+of stdlib `http.ReadRequest`, a whole-request copy, and per-request disk reads for static files;
+in the async profile its `/delay` handler calls `time.Sleep` and holds a taskpool worker. Both
+uio-http1 and fib suspend the delayed request non-blockingly (`uhttp.Defer` + timer / `Context.Async`).
+
+## 1. Data and method
+
+- **Board**: `https://http-arena.com/data.js` (fetched 2026-12-16); composites recomputed on the
+  live data with HttpArena's `scripts/gen_leaderboard_data.badge_composite` (all-types league;
+  experimental league also listed). fib rows are the b8cc8e0 / 54d1a29 entries (v1.13.0, single
+  process); uio-ws and uio-http1 are uio v1.11.0 (4da337a); fnet-ws is v1.0.0 and fnet-h1
+  v1.0.1-0.20261027.
+- **gpu51**: host profile `scripts/lib/hosts/gpu51.sh` — server cpuset `0-3,8-11`, load generators
+  `4-7,12-15`, 8 threads; 3 runs per profile, best kept, cool-down between runs and 30 s between
+  profiles. ws uses gcannon (io_uring): `--ws -c <conns> -t 8 -d 5s -p <pipeline>` sending **text
+  frames `"hello"`** (11 bytes on the wire); `echo-ws-limited` closes a connection after 10 frames.
+  h1 uses gcannon's mixed GET/POST/chunked templates, `-r 10` for limited-conn, `/delay` for async
+  and zrk for latency-10k. `qwen4.service` (holding :8081) was stopped for the h1 runs and
+  restarted afterwards; it was left alone for ws (which only needs :8080).
+- **pprof / trace**: for each ws entry a copy with only `net/http/pprof` added
+  (127.0.0.1:6060), everything else identical (built from the gpu51 entries at 54d1a29). At
+  echo-ws-4096 saturation: 30 s CPU profile, heap/allocs/goroutine, 3 s runtime trace;
+  `go tool trace -pprof=sched` for the scheduler-latency profile. **fib's binary is the v1.13.0
+  single-process entry.**
+- Raw artifacts on gpu51: `/root/ha-uio-fnet-fib/profiles/` (9 capture sets),
+  `ws-run.log`, `h1-suite.log`. Sources: fnet v1.0.0, uio v1.11.0 (exact tags), fib v1.13.0
+  (this repo).
+
+## 2. Board today
+
+### 2.1 Composites (live, all types)
+
+| Scope | Entry | Score | Rank |
+| --- | --- | ---: | --- |
+| WebSocket | uio-ws | 2710.2 | 12/90 |
+| WebSocket | fnet-ws | 2586.8 | 17/90 |
+| WebSocket | fib (fib-websocket results under the fib name) | 2000.9 | 34/90 |
+| HTTP/1.1 | uio-http1 | 4234.7 | 26/219 |
+| HTTP/1.1 | fib-tuned | 3482.3 | 50/219 |
+| HTTP/1.1 | fib | 3345.1 | 55/219 |
+| HTTP/1.1 | fnet-h1 | 2120.8 | 87/219 |
+
+The experimental league orders the same way: ws uio-ws 2740.9 > fnet-ws 2615.5 > fib 2023.7;
+h1 uio-http1 > fib-tuned > fib > fnet-h1.
+
+### 2.2 Board per-profile rps (fleet)
+
+WebSocket:
+
+| Profile | fib | fnet-ws | uio-ws |
+| --- | ---: | ---: | ---: |
+| echo-ws-512 | 2,895,976 | 4,048,155 | 3,946,094 |
+| echo-ws-4096 | 3,337,470 | 4,010,433 | 4,112,501 |
+| echo-ws-16384 | 3,408,821 | 3,724,021 | 3,890,470 |
+| echo-ws-pipeline-512 | 40,774,224 | 58,564,982 | 60,145,436 |
+| echo-ws-pipeline-4096 | 48,440,908 | 57,613,001 | 62,325,564 |
+| echo-ws-pipeline-16384 | 46,943,110 | 54,231,328 | 59,703,372 |
+| echo-ws-limited-512 | 1,348,344 | 1,987,081 | 2,198,790 |
+| echo-ws-limited-4096 | 1,682,040 | 2,349,425 | 2,408,686 |
+
+HTTP/1.1 (profiles with at least two entries):
+
+| Profile | fib | fib-tuned | fnet-h1 | uio-http1 |
+| --- | ---: | ---: | ---: | ---: |
+| baseline-4096 | 2,294,262 | 2,894,102 | 2,404,492 | 3,252,726 |
+| limited-conn-4096 | 1,467,142 | 2,294,479 | 2,010,211 | 2,200,117 |
+| async-32000 | 1,139,411 | 1,576,537 | 1,494,896 | 1,568,356 |
+| json-comp-4096 | 289,111 | 769,623 | 230,866 | 485,870 |
+| json-comp-16384 | 349,434 | 758,112 | 228,590 | 501,369 |
+| json-tls-4096 | 807,857 | 1,386,334 | 457,968 | 863,552 |
+| static-tls-1024 | 949,699 | 1,198,124 | 244,877 | 407,224 |
+| latency-10k-1024 (pinned) | 9,983 | 9,983 | 9,981 | 9,982 |
+| latency-1m-1024 (pinned) | 997,940 | 998,020 | 997,258 | 997,606 |
+| 8gbit-512 (pinned 50K) | 49,284 | 49,313 | 49,243 | 49,083 |
+| uneven-con-64000 | 2,447,553 | — | — | 2,664,125 |
+| connections-1m (pinned) | 249,957 | — | — | 249,968 |
+| async-db-1024 | 136,259 | 198,078 | — | 161,072 |
+
+fib's own h2/h3/gRPC (fib family only): baseline-h2-1024 fib 7,088,791 vs fib-tuned 10,969,769;
+baseline-h3-64 fib 4,057,754 vs fib-tuned 5,396,437; unary-grpc-1024 fib 1,463,398 vs fib-tuned
+5,545,237; json-h2c-1024 fib 4,479, fib-tuned 770 (both broken, see §3).
+
+## 3. Where fib's board numbers come from: the v1.13 entry regressed at 64 cores
+
+b8cc8e0 replaced v1.8.0 + prefork with v1.13.0 + single process and re-ran on the fleet. Same
+fleet, same profiles, before vs after:
+
+| Profile | old (v1.8 + prefork) | new (v1.13 single process) | Δ |
+| --- | ---: | ---: | ---: |
+| unary-grpc-1024 | 5,810,949 | 1,463,398 | **-74.8%** (CPU 6355%→2543%, ~25/64 cores busy) |
+| unary-grpc-tls-1024 | 5,624,533 | 1,466,714 | -73.9% |
+| baseline-h2c-256 | 12,277,080 | 6,487,848 | -47.2% |
+| baseline-h2-1024 | 12,603,489 | 7,088,791 | -43.8% |
+| baseline-h3-64 | 6,071,037 | 4,057,754 | -33.2% (CPU 3895%→5771%) |
+| limited-conn-4096 | 2,322,128 | 1,467,142 | -36.8% |
+| json-tls-4096 | 1,284,302 | 807,857 | -37.1% |
+| json-comp-4096 | 397,990 | 289,111 | -27.4% |
+| baseline-4096 | 2,955,113 | 2,294,262 | -22.4% |
+| async-32000 | 1,569,756 | 1,139,411 | -27.4% |
+| echo-ws-512 | 3,404,354 | 2,895,976 | -14.9% |
+| echo-ws-4096 | 3,879,735 | 3,337,470 | -14.0% |
+| echo-ws-limited-512 | 1,948,652 | 1,348,344 | -30.8% |
+| echo-ws-pipeline-512 | 46,200,144 | 40,774,224 | -11.7% |
+| json-h2c-1024 | 2,574,834 | 4,479 | **-99.8%** (CPU 84%, ~187 µs/req) |
+| static-tls-1024 | 1,185,282 | 949,699 | -19.9% |
+| uneven-con-64000 | 760,386 | 2,447,553 | **+221.9%** (the only big gain) |
+
+Meanwhile **fib-tuned is also v1.13.0 but keeps prefork, and did not regress**: baseline
+2,894,102, baseline-h2-1024 10,969,769, unary-grpc-1024 5,545,237, json-comp-4096 769,623 — at or
+above its old level.
+
+**Inference**: the board's fib regression is not the library going v1.8→v1.13 (fib-tuned shares the
+library), it is **prefork → single process** at 64 cores plus the v1.13 entry's new resilience
+limits (16 KiB request headers, 8 KiB streamed-body threshold, 256 MiB pending, 64 KiB ws send
+queue). On 8-core gpu51 the two entries are nearly equal (ws composite -0.8%), so the regression is
+a function of core count: a shared heap/GC, shared taskpool, the global `pendingTotal` atomic and
+8 pollers all contend at 64 cores, while 32 prefork children each with their own engine, heap and
+scheduler scale. gRPC using only ~25/64 cores (CPU 2543%) shows the single process never got its
+work spread across all cores.
+
+**json-h2c anomaly**: fib and fib-tuned both collapse to a few thousand req/s with very low CPU
+(fib 1024c: 4479 req/s @84%), with normal 2xx counts (no errors), so requests are serialized or
+blocked behind some new limit or the h2c wiring (v1.13 gave h2c its own engine and a 4096-connection
+cap, and JSON goes through the resilience `/parse` path). That needs an entry-level investigation
+and should not be read as a performance difference.
+
+## 4. gpu51 (8 cores) reproduction
+
+### 4.1 WebSocket suite (rps @ CPU%, µs/req in parentheses)
+
+| Profile | fib-websocket v1.13 single process | fnet-ws v1.0.0 | uio-ws v1.11.0 |
+| --- | --- | --- | --- |
+| echo-ws-512 | 1,101,362 @786.6% (7.14) | **1,189,986** @760.9% (**6.39**) | 1,130,041 @779.0% (6.89) |
+| echo-ws-4096 | 1,096,766 @777.8% (7.09) | 1,006,936 @634.5% (**6.30**) | **1,157,981** @771.0% (6.66) |
+| echo-ws-16384 | 933,021 @742.5% (7.96) | 864,325 @664.9% (7.69) | **982,549** @719.6% (**7.32**) |
+| echo-ws-pipeline-512 | 14,486,451 @805.2% (0.56) | 14,608,611 @706.4% (0.48) | **16,772,611** @784.9% (**0.47**) |
+| echo-ws-pipeline-4096 | 14,335,308 @806.2% (0.56) | 14,206,352 @699.3% (0.49) | **16,626,208** @775.7% (**0.47**) |
+| echo-ws-pipeline-16384 | 12,484,195 @759.5% (0.61) | 12,213,356 @694.0% (0.57) | **14,339,699** @755.4% (**0.53**) |
+| echo-ws-limited-512 | 731,509 @681.1% (9.31) | 727,153 @709.8% (9.76) | **755,503** @756.4% (10.01) |
+| echo-ws-limited-4096 | **752,414** @685.0% (9.10) | 721,839 @692.0% (9.59) | 737,169 @725.8% (9.85) |
+
+- **rps**: uio-ws wins 6 of 8; fib and fnet trade places (fib ahead on 4096/16384 non-pipeline and
+  limited-4096, fnet ahead at 512). On 8 cores the spread is ≤18%, far smaller than on the fleet.
+- **CPU per message**: all three saturate 8 cores (700-806%), so what remains is CPU per message:
+  fnet cheapest on non-pipeline echo, uio cheapest on pipeline, **fib highest on every steady-state
+  profile** (not on limited, where fib is lowest at 9.10).
+- **Against the fleet** (echo-ws-4096): gpu51→fleet scaling fib 3.04×, fnet 3.98×, uio 3.55× —
+  **fib scales worst from 8 to 64 cores**. `limited` (10 messages per connection, the
+  upgrade/close path) is where the three are closest, and fib actually wins at 4096c, so fib's
+  upgrade fast path (`validateMinimalHandshake`) is not the problem.
+
+### 4.2 HTTP/1.1 mini suite (gpu51, rps @ CPU%, µs/req)
+
+| Profile | fib v1.13 single process | fnet-h1 | uio-http1 |
+| --- | --- | --- | --- |
+| baseline-4096 | 889,005 @811.6% (9.13) | 820,584 @799.6% (9.74) | **983,045** @784.5% (**7.98**) |
+| limited-conn-4096 | 704,179 @745.8% (10.59) | 704,965 @764.9% (10.85) | **781,323** @754.6% (**9.66**) |
+| async-16384 | 558,459 @768.8% (13.77) | 388,848 @544.2% (14.00) | **604,089** @697.7% (**11.55**) |
+| json-comp-4096 | 105,983 @779.0% (73.50) | 81,699 @766.9% (93.87) | **140,726** @796.4% (**56.59**) |
+| json-comp-16384 | 105,098 @774.3% (73.67) | 80,150 @750.5% (93.64) | **136,802** @786.7% (**57.51**) |
+| static-tls-1024 | **312,396** @585.5% (**18.74**) | 147,234 @736.4% (50.02) | 187,267 @776.9% (41.49) |
+| latency-10k (pinned 10K) | 9,977 @23.6% | 9,971 @20.2% | 9,968 @22.2% |
+
+- uio-http1 leads baseline, limited-conn, async and json-comp with the lowest CPU per request; fib
+  wins **static-tls** by a wide margin (FileCache in memory plus an inotify watch; uio and fnet read
+  from disk or `SendFile` per request); fnet-h1 is mostly last or tied with fib on limited.
+- **fnet-h1's async drops to 388K at 544% CPU**: its `/delay` handler calls `time.Sleep(...)` and
+  the handler runs on a taskpool worker — sleeping holds the worker and worker count caps
+  concurrency. fib suspends via `Context.Async` and uio via `uhttp.Defer` + `time.AfterFunc`; both
+  do not block a thread, so they keep the CPUs busy and serve more. That is the real role of async
+  handling here: non-blocking suspension is the advantage; fib's async gap is not "more callbacks"
+  but single-process scaling (fleet async-32000: fib 1.14M vs fib-tuned 1.58M vs uio 1.57M).
+- **Against the fleet**: baseline gpu51→fleet scaling fib 2.58×, fnet 2.93×, uio 3.31× — fib scales
+  worst again, consistent with §3.
+
+## 5. pprof / trace
+
+### 5.1 fib (echo-ws-4096, 30 s CPU profile, ~800% busy)
+
+**pipeline=1 (1.10M msg/s, 239.35 s of samples):**
+
+| Part | CPU |
+| --- | ---: |
+| write syscall (uncork→flushLocked→sysWrite→RawSyscall6) | **71.5%** |
+| read syscall (readLoop→sysRead) | 15.7% |
+| ws parse (OnData→serveFrames→Parser, incl. applyMask) | ~4.3% |
+| engine/taskpool/queue/other (runLoop 2.4%, sync.Pool, queueLocked…) | ~8.4% |
+
+**pipeline=16 (16.6M msg/s, 240 s of samples):**
+
+| Part | CPU |
+| --- | ---: |
+| syscalls total | 72.0% (write 59.8%, read 12.2%) |
+| ws parse (serveFrames cumulative) | 20.7% |
+| **utf8.Valid (full scan every message)** | **2.5%** |
+| cork queue management (sendParts 5.8% + queueCorkedLocked 3.9% + mergeLocked 1.6% + rest of WriteMessage) | ~10% |
+| applyMask | 1.2% |
+
+Takeaways:
+
+1. fib's CPU is dominated by kernel syscalls (p1 87%, p16 72%), and a **write syscall costs about
+   5x a read** — the kernel send/receive asymmetry on loopback, which is the same for all three
+   (see 5.2). Frameworks differ in the remaining user space and in syscalls per message.
+2. fib's batching works: at p16 the write share drops from 71.5% to 59.8% (one write for 16
+   messages per round).
+3. **`utf8.Valid` on every message costs 2.5% CPU** (p16, even for a 5-byte payload) — uio skips
+   it entirely for ASCII.
+4. Cork-queue bookkeeping is ~10% at p16: `queueCorkedLocked`'s mutex + copy + queue record +
+   atomic (`corkedPending.Add`), plus the engine's pending budget/watermarks. (uio's turn scratch
+   and fnet's cork buffer do the same job with shorter paths.)
+5. The event loop itself (runLoop) is only 2.4% — the poller→taskpool hand-off is not a big CPU
+   item, though it adds one queue submission and worker wake-up per batch (visible in the trace,
+   5.3).
+6. No GC/malloc function in the top 46 — pooling is in place; GC is not the problem.
+
+### 5.2 Side by side (same host, same load, same capture)
+
+**p1 (echo-ws-4096, one receive and one send per round):**
+
+| | fib | fnet | uio |
+| --- | ---: | ---: | ---: |
+| profile total CPU | 797.7% | 789.0% | 799.6% |
+| write syscall share | 71.5% | 75.3% | 75.0% |
+| read syscall share | 15.7% | 16.5% | 17.1% |
+| **user-space share** | **12.8%** | **8.2%** | **7.9%** |
+| suite µs/req | 7.09 | 6.30 | 6.66 |
+| user-space µs/req | **0.91** | **0.52** | **0.53** |
+
+**p16 (pipeline-4096, one receive and one send per 16 messages):**
+
+| | fib | fnet | uio |
+| --- | ---: | ---: | ---: |
+| syscall share | 72.0% | 82.9% | 85.4% |
+| **user-space share** | **28.0%** | **17.1%** | **14.6%** |
+| suite µs/req | 5.62 | 4.92 | 4.67 |
+| syscall µs/req | 4.05 | 4.08 | 3.99 |
+| user-space µs/req | **1.57** | **0.84** | **0.68** |
+
+At p16 the three syscall µs/req are nearly equal (4.05/4.08/3.99) — **the same syscalls per
+message, the same kernel cost**; the difference is entirely user space: **fib costs about 2.3x
+uio and 1.9x fnet in user space per message**. p1 points the same way (0.91 vs 0.52/0.53).
+
+**fib's extra user space (p16, share of total CPU):**
+
+| Item | fib | fnet | uio |
+| --- | ---: | ---: | ---: |
+| frame parsing (pure) | ~10% | ~6.4% | ~5% |
+| utf8.Valid every message | **2.5%** | **1.6%** | **~0% (no such function in the profile)** |
+| echo write-buffer management | ~10% (mutex/copy/queue/atomics) | ~5% (cork buffer + bytepool.Append) | ~7% (turn scratch + batch submit) |
+| engine machinery (RunTask/process/flags/budget, taskpool hand-off) | ~5% | ~1% (inline, no hand-off) | ~2% (shardpool queue) |
+
+Goroutines: fib 66, fnet 68, uio 150 (shardpool workers); none has a goroutine per connection, and
+GC is off the hot path in all three.
+
+### 5.3 Trace (3 s runtime trace, echo-ws-4096)
+
+Scheduler-latency profile via `go tool trace -pprof=sched` (time a goroutine was runnable but not
+running, attributed to the stack that woke it):
+
+| Entry | sched-latency total | main contributor |
+| --- | ---: | --- |
+| fib | 52.11 s | `runtime.chansend1` (taskpool.adaptivePool.kick waking workers) 89.4%, `runtime.Gosched` 10.5% |
+| fnet | **23.41 ms** | essentially empty (inline executor, no handler hand-off) |
+| uio | 89.48 s | `runtime.chansend1` (eventLoop.dispatch→shardpool.SubmitBatch waking workers) 94.3%, `Gosched` 5.6% |
+
+fib's and uio's pollers/waiters wake workers through a channel (fib: taskpool kick, uio: shardpool
+notify) and both `Gosched` after submitting (fib's code comment records +10-25% on ws/h2 at 10k
+connections); fnet-ws's inline executor runs the connection task directly on the loop worker that
+found it ready, with **no hand-off**. But note **uio has the largest scheduling latency and the
+highest rps** — on a saturated 8-core box runnable waiting is queueing, not wasted CPU, and it is
+**not** what orders throughput; the user-space µs/req in 5.2 is. The trace's value is confirming
+the three execution models and their hand-off shape, not quantifying the throughput gap.
+
+### 5.4 echo-ws-limited
+
+fib's limited profile has the steady-state shape: syscall 86.7% (write 65.4%, read 19.1%), parse
+and upgrade <5%. The three are closest on limited (720-760K rps), so the upgrade/close path is not a
+bottleneck for any of them.
+
+## 6. Source-level explanation
+
+### 6.1 WebSocket execution model (@GOMAXPROCS=8)
+
+| | fib (v1.13 entry) | fnet-ws (v1.0.0) | uio-ws (v1.11.0) |
+| --- | --- | --- | --- |
+| Process | one (since v1.13; prefork before) | one | one |
+| Event loops | 2 pollers (default ≤4→1, ≤16→2, then /8) | 8 loops (entry sets `NumLoops=GOMAXPROCS`) | 2 loops (default 1 per 4 P, ≤8; entry sets `ReusePort`) |
+| Where connection data runs | **taskpool worker** (poller collects ready connections→batch `GoTasks`→worker runs `readRound`) | **inline executor** (entry-defined: the task runs on the loop worker's stack) | **shardpool worker** (one turn = read+parse+echo+flush; turnKey is connection-affine) |
+| Hand-off | ≥1 queue submission per batch + possible wake | **0** | 1 batch submit / wake on demand |
+| Affinity | none (any idle worker runs any connection) | fixed to the loop that found it | same shard/CPU (comment: cross-CPU turns 12% vs 96%) |
+
+### 6.2 Per-message hot path (small-frame echo, pipeline=1)
+
+| | fib | fnet-ws | uio-ws |
+| --- | --- | --- | --- |
+| read | `sysRead` in readRound (16 KiB buffer) | 1× `recvfrom` (raw, 16 KiB pooled) | 1× `recvfrom` (raw @≥8P, 4 KiB per-P pooled) |
+| parse | `FeedOneBorrowed` zero-copy view; unfragmented never allocates `parserExtra`; general state machine | custom `parseHeader` (avoids gobwas `ReadHeader`'s scratch), `ws.Header` by value, in-place unmask | fused short-frame path (no Frame struct), in-place unmask (AVX2 at ≥128 B) |
+| UTF-8 | full `utf8.Valid` for Text in `WriteMessage` | full validation for text | **ASCII skipped**: unmask accumulates a non-ASCII bitmask; validates only if a high bit appeared; outgoing text not re-validated (comment: 0.5% of an echo host's CPU) |
+| echo write | `SendParts(header,payload)`→`c.mu`→cork queue (copy) + `corkedPending` atomic | ≤4 KiB: header+payload copied into cork buffer (pooled ≤64 KiB); >4 KiB: writev zero-copy | copied into the turn's scratch (pooled 8 KiB, reused across rounds) |
+| flush | round end `uncork`: `foldCorkedLocked` + one write | `OnData` end `uncork`: one write/sendto | round end: one sendto |
+| locks/atomics per message | `c.mu`×2-3, `corkedPending.Add`, `inOnData` store×2, flags load, `pendingTotal.Load` (budget on) | `writeMu`×1, phase/closing load, state CAS×2/round | `writes.mu`×1, pending atomic, state load, turn claim CAS/round |
+| timers | none | none (IdleTimeout=0: SetDeadline stores zero, skips time.Now) | none (per-loop time wheel; busy connection pays no timer work) |
+
+### 6.3 Why fib's user space is ~2x
+
+1. **Generalized parser**: fib's `Parser` covers fragmentation, compression, perFrame, borrowed vs
+   owned buffers (unfragmented short frames take the borrowed fast path, but the state and
+   branches remain); uio has a dedicated fused short-frame loop, fnet a custom `parseHeader` plus
+   direct `deliver`. p16: fib parse ~10% vs fnet ~6.4% vs uio ~5%.
+2. **UTF-8**: gcannon sends text frames `"hello"`; fib/fnet run `utf8.Valid` every message, uio's
+   ASCII fast path never calls it. p16: 2.5%/1.6% vs 0.
+3. **Engine-level cork queue**: fib's `sendParts` takes `c.mu`, writes a cork queue record, adds to
+   `corkedPending`, and at round end `foldCorkedLocked` folds into a contiguous buffer (and counts
+   residue into the global budget via `chargeLocked`); uio uses a turn-local scratch (reserve
+   within the round, no cross-connection lock/budget); fnet a per-connection cork buffer.
+4. **Hand-off and engine state machine**: fib sends each batch of ready connections through the
+   taskpool queue (trace shows the chansend wake), and connection processing goes through the
+   `RunTask`/`process`/flags state machine, `inOnData`, read gates etc.; fnet-ws's inline executor
+   keeps read→parse→echo→write on one stack with no hand-off. uio has a shardpool hand-off but its
+   scheduling is more connection-aware (same shard) and the handler runs inside the turn.
+
+This is the cost of **fib being a general network library with ws as just one handler** — not a
+missing feature, not GC or malloc; it is a per-message constant factor. For 5-byte messages at 16M
+msg/s, 0.9 µs per message is worth 25% of throughput.
+
+### 6.4 HTTP/1.1 request path
+
+| | fib (http pkg) | uio-http1 (uhttp) | fnet-h1 (fhttp) |
+| --- | --- | --- | --- |
+| request head | `parseSimpleRequestHead`: one string holds the whole header, keys/values are slices; irregular requests fall back to `net/http.ReadRequest`; `requestBlock` is one allocation (request+url+values+body); optional ReuseRequests | single-pass owned parse: head copied once into a pooled buffer, fields are unsafe zero-copy views (no header map, no URL parse); framing captured in the same pass; bodyless requests skip resolveFraming | framer only finds `\r\n\r\n` + Content-Length (doesn't parse); **whole request message copied into a pooled buffer**; then **stdlib `http.ReadRequest`** (allocates Request + Header map + URL per request) |
+| dispatch | poller→taskpool worker (logical worker pool, one connection = ordered task) | waiter→turn worker (parse)→**handler shardpool worker** (same shard/CPU); keep-alive completion skips Wake | first request of a busy period `taskpool.DefaultTaskPool.Submit`, worker drains the queue in order |
+| response | Context response path (buffered/streamed), batched | head + small body serialized into pooled respBuf (cached Date, fast-200 head); handler worker **sendto directly** (atomic claim, no queue, no copy); only >32 KiB enters writeGate | whole response buffered, header+body in one **Writev** at finish |
+| allocs per request | requestBlock one allocation (poolable) | **core 0 allocations** (asyncState per-P pooled + hot-connection cache); entry's QueryValue copies a value, 2-3 small allocs | `http.ReadRequest`'s Request/Header map/URL + request-body copy |
+| large body | 64 KiB threshold streaming | ≤256 KiB buffered; larger streams in 64 KiB blocks with backpressure | >1 MB/chunked/unusual → Detach the connection to an internal net/http server (one request, then closed) |
+| static files | **FileCache in memory + inotify + pre-compressed twins** | `SendFile` from disk per request + pre-compressed twins | from disk per request + pre-compressed twins |
+| timeouts | engine level | header/idle/body on a per-loop time wheel; WriteTimeout armed only when output is queued | fhttp level |
+
+Results: uio-http1 baseline 983K / 7.98 µs/req is best (zero-allocation request path +
+CPU affinity + direct write); fib 889K / 9.13 µs next (one requestBlock allocation, but every
+request passes router/Context/compress); fnet-h1 821K / 9.74 µs last (stdlib parsing allocations +
+whole-request copy); on static-tls fib's FileCache dominates both per-request-disk rivals (312K vs
+187K vs 147K). On the fleet fib's standard numbers are lower because of §3's single-process
+regression; fleet baseline: uio-http1 3.25M, fib-tuned 2.89M, fnet-h1 2.40M, fib 2.29M.
+
+## 7. The two hypotheses
+
+**"fib carries more HTTP-related features and struct fields"** — directionally right, with a
+correction:
+- fib's feature surface is much wider (HTTP/1.1, h2, h3, gRPC, WebSocket, compression middleware,
+  Router, Context, FileCache, global pending budget, queue limits, trace/debug hooks), and those
+  **general mechanisms** (cork queue records, mutex/budget/watermark/flags, taskpool) are exactly
+  the extra user-space cost on the ws hot path (§6.3).
+- But "more struct fields" is not the main explanation: fib optimizes sizes and allocations
+  (`Connection`/`Parser` are sized, default 16 KiB read buffer, `requestBlock` one allocation, ws
+  `connectionState` under 160 B, no `parserExtra` for unfragmented frames), and the profiles show
+  no GC/malloc hotspot. The gap is **general per-message bookkeeping** plus the **64-core
+  single-process regression** (§3), which lowers the board's fib numbers by 20-45%.
+- fib-tuned (prefork) vs fib (single process), both v1.13.0: h1 composite 3482 vs 3345, baseline
+  2.89M vs 2.29M, gRPC 5.5M vs 1.46M — this contrast separates the library from the entry
+  architecture.
+
+**"Async request handling may cause multiple callbacks per request"** — does not apply to the two
+profiles compared here, but it is the dividing line in the h1 async profile (only not as a penalty
+for fib):
+- ws echo: one `OnData` per read, N messages per round loop `OnMessage`→`WriteMessage`, one round-end
+  `uncork` write; no callback splitting; fib's `Context.Async`/`OnBody` multi-stage callbacks are
+  not used on the echo path.
+- h1 async (`/delay`): fib suspends via `Context.Async` to a timer (does not hold a worker); uio
+  uses `uhttp.Defer` + `time.AfterFunc`; **fnet-h1 calls `time.Sleep` directly in the handler**,
+  and the handler runs on a taskpool worker → workers held, CPU only 544%, rps 388K (fib 558K, uio
+  604K). A timer/streaming callback model is a **non-blocking** implementation and is an advantage
+  on the async profile, not a penalty.
+
+## 8. Conclusions and recommendations
+
+**For the fib entry (fleet)**
+1. Restore prefork (or fix the 64-core single-process scaling first) and re-run on the fleet — the
+   board's fib ws/h1 rows are the regressed single-process numbers; fib-tuned (prefork) scores ~4% higher on the
+   h1 composite (baseline +26%).
+2. Investigate the json-h2c -99.8% separately (both fib and fib-tuned collapse, and h2 is -44%):
+   most likely the v1.13 entry's separate h2c engine/limits or the `/parse` wiring; don't leave it
+   distorting the composite.
+3. Run a 64-core single-process vs prefork A/B for the standard fib entry before the next fleet
+   run, and find why gRPC only uses ~25/64 cores (which layer fails to spread: poller, taskpool or
+   stream pool).
+
+**For the fib library (per-message constant factor)**
+1. Avoid the full `utf8.Valid` before sending ws text frames: track whether a high byte was seen
+   during parse/unmask and validate only then (uio's approach), or add an explicit switch — saves
+   ~2.5% CPU at p16.
+2. Shrink engine-level cork bookkeeping for ws/short messages: when already corked, can `sendParts`
+   avoid the per-message `c.mu` + queue record (e.g. a handler-local round buffer, one enqueue and
+   one write at round end)? At least merge the header+payload copy and queue operations; ~10% of
+   CPU at p16.
+3. A fused short-frame fast path before `FeedOneBorrowed` (FIN+no-RSV+Text/Binary, direct delivery
+   with inlined unmask and a UTF-8 ASCII check) would avoid general state-machine branches; parse
+   is ~10% vs uio's ~5%.
+4. Keep batching (one write per round — verified), borrowed views and pooling (no GC hotspot); an
+   optional inline executor (like fnet's `Executor`) for the ws path is worth an A/B, but only
+   after checking that the general engine semantics (write/read gates, budget) still hold inline.
+
+**For h1**
+- fib's static-tls advantage (FileCache) is unique — keep it; the baseline/json-comp gap is mostly
+  the single-process regression plus router/Context/compression constant factors. uio-http1's
+  zero-allocation request path (single-pass owned head parse + field views) is a good target to
+  compress further; fnet-h1's blocking async is a cautionary tale, fib's `Context.Async` is right.
+
+## 9. Reproduction and raw data
+
+gpu51 artifacts: `/root/ha-uio-fnet-fib/profiles/` (for fib-websocket / fnet-ws / uio-ws, each
+`ws4096-p1`, `ws4096-p16`, `wslimited-p1`: `cpu.pb.gz`, `heap.pb.gz`, `allocs.pb.gz`,
+`goroutine.txt`, `trace.out`, `gcannon.log`), `ws-run.log`, `h1-suite.log`. The pprof variant
+images and source copies were removed; `qwen4.service` was restored.
+
+```bash
+# ws suite (gpu51; qwen4 can stay up)
+cd /root/HttpArena
+HOST_PROFILE=gpu51 ./scripts/benchmark.sh fnet-ws
+HOST_PROFILE=gpu51 ./scripts/benchmark.sh uio-ws
+HOST_PROFILE=gpu51 ./scripts/benchmark.sh fib-websocket
+
+# h1 mini suite (all three need :8081, stop qwen4 first)
+systemctl stop qwen4.service
+HOST_PROFILE=gpu51 ./scripts/benchmark.sh fib baseline,limited-conn,async,json-comp,static-tls,latency-10k
+HOST_PROFILE=gpu51 ./scripts/benchmark.sh fnet-h1 baseline,limited-conn,async,json-comp,static-tls,latency-10k
+HOST_PROFILE=gpu51 ./scripts/benchmark.sh uio-http1 baseline,limited-conn,async,json-comp,static-tls,latency-10k
+systemctl start qwen4.service
+
+# profiles: add net/http/pprof (127.0.0.1:6060) to the entry main, saturate echo-ws-4096, then
+curl -o cpu.pb.gz "http://127.0.0.1:6060/debug/pprof/profile?seconds=30"
+curl -o trace.out "http://127.0.0.1:6060/debug/pprof/trace?seconds=3"
+go tool trace -pprof=sched trace.out   # scheduler-latency profile (Go 1.27: build from GOROOT/src/cmd/trace)
+```
+
+Board data: `https://http-arena.com/data.js` (2026-12-16); composites via HttpArena's
+`scripts/gen_leaderboard_data.badge_composite`. The fleet before/after comparison uses
+`git show b8cc8e0~1:site/data/results/fib.json` vs the file at `b8cc8e0`.
+
+Caveats: this report covers ws and an h1 subset on 8 cores at a single load point (gcannon
+`"hello"` text frames); no same-time fiber-vs-uio-vs-fnet run on the 64-core fleet was made (the
+board rows come from fleet runs at different times/entry versions), so the "64-core regression"
+rests on the board's before/after rows and the fib-tuned contrast, not on a dedicated fleet
+single-process vs prefork re-run.

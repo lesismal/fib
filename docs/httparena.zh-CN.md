@@ -5,6 +5,9 @@
 同一台 8 核机器上的 v1.13.0 entry、prefork 与单进程的对比见
 [httparena-v1.13](httparena-v1.13.zh-CN.md)。
 
+fib / uio / fnet 的对比、v1.13 条目在 64 核上的回退与 WebSocket 的 pprof/trace 分析见
+[httparena-fib-uio-fnet](httparena-fib-uio-fnet.zh-CN.md)。
+
 [HttpArena](../../../root/arena) 把服务端装进容器，按它的 profile 集跑：HTTP/1.1、HTTP/2（ALPN 与
 h2c）、HTTP/3 和 gRPC，每个 profile 由一个负载生成器按固定并发或固定速率压，跑三次取最好。它的
 `fib` entry 自带一份 fib 源码（`frameworks/fib/fib-src`，entry 的 `go.mod` 写的是 v1.7.2），也就是
