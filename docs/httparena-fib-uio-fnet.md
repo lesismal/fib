@@ -214,6 +214,23 @@ the profile), single process vs prefork is nearly equal on 8 cores, yet scaling 
   cores between the connection task and stream handlers → lock/cache-line contention; gRPC's 2543%
   CPU is direct evidence that cores are left idle (this attribution awaits a 64-core profile).
 
+
+**uio's shard imbalance and how it is handled**: a uio shard is just a queue keyed by connection;
+workers belong to the global pool (each has a home shard and, when idle, can be lent to another
+shard or started for it) — **not static CPU pinning**. So a hot shard does not idle other CPUs: it
+can grow workers (up to 512 per shard) and borrow from other shards (a lender keeps
+`homeReserve=64` for itself and lends at most 448); `watch` (1ms) and `Rescue` cover queues whose
+head stops moving; a shard queue that fills (default 4096) overflows to a goroutine that helps
+drain; the shard count doubles with keys at `base*64` and `base*256` (up to 4×base) to shorten
+queues. The price is that under skew/backlog a connection's turns are served by several workers and
+affinity drops (uio's own measurements: at 4096 connections on 24 Ps the same-worker probability
+is 71% with one shard per P vs 83% with two; cross-CPU turns 12% at 512 connections vs 27% at
+4096; the kernel's share of per-request cost +3%). Only a single connection cannot scale (one
+in-flight turn per connection, at most one core — same as fib and fnet). In contrast fnet-ws's
+inline executor has one worker per loop and no borrowing: a hot loop is a hard serial bottleneck
+while other loops may idle. Board evidence: uneven-con-64000 (connections uneven across CPUs)
+uio-http1 2,664,125 vs fib 2,447,553.
+
 So uio/fnet's single process avoids these shared points by construction: ~0 allocations per
 request/message (a single heap has almost no GC work), strong connection-to-loop/shard affinity,
 and no shared taskpool (fnet inline, uio sharded). fib's prefork partitions the scheduler, heap

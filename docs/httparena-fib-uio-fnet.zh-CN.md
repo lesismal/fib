@@ -193,6 +193,18 @@ json-tls 56 万→87 万（每请求用户态 CPU 66µs→46µs），baseline 27
   （流控窗口、流表、send 队列、锁）在连接任务与 stream 处理之间跨核共享 → 锁/缓存行争用；gRPC
   只有 2543% CPU 是"没铺满"的直接证据（该归因待 64 核 pprof 验证）。
 
+
+**uio 的分片偏斜问题及其处理**：uio 的 shard 只是"按连接键排队的队列"，worker 属于全局池
+（每个有 home shard，空闲时被别的 shard 借走或新起），**不是静态绑核** —— 所以某个 shard 负载偏斜
+不会让其他 CPU 空转：忙 shard 可扩 worker（每 shard 上限 512），从其他 shard 借（借出方保留
+`homeReserve=64` 给自身、最多借出 448），队列长期不动有 `watch`（1ms）和 `Rescue` 兜底，队列满
+（默认 4096）则溢出 goroutine 帮忙排空；shard 数随 key 数在 `base*64`、`base*256` 翻倍（最多
+4×base）以缩短队列。代价是偏斜/积压时同一连接的轮次会被多个 worker 执行，亲和性下降（uio 自测：
+4096 连接 24 P 时同 worker 概率 71%（1 shard/P）→83%（2 shard/P），跨 CPU turn 12%（512 连接）→27%
+（4096 连接），内核份额 +3%）。真无法扩展的只有单连接（每连接同时只有一轮，最多 1 核，fib/fnet 同）。
+对比 fnet-ws：inline 执行器每 loop 一个 worker、没有借调，loop 偏斜时那个 loop 是硬串行瓶颈，
+其余 loop 可能空转。榜单 uneven-con-64000（连接在 CPU 上不均）uio-http1 2,664,125 vs fib 2,447,553。
+
 所以 uio/fnet 的单进程"结构上"就避开了这些共享点：每请求/消息 0 分配（单堆几乎没有 GC 活）、
 连接与事件循环/分片强亲和、没有共享任务池（fnet inline、uio 分片池）。fib 的 prefork 用 32 个
 2-P 进程把调度器、堆和 GC 也分片了，补上了单进程缺的连接亲和与隔离（代价是进程间不共享内存）。
