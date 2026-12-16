@@ -148,6 +148,55 @@ b8cc8e0 把条目从 v1.8.0 + prefork 换成 v1.13.0 + 单进程并在 fleet 重
 上（v1.13 给 h2c 单独起了 engine 并加了 4096 连接上限、JSON 走 `POST /parse` 的 resilience 路径）。
 这需要单独排查条目代码，不应算作性能差异。
 
+
+### 3.1 为什么 fib 单进程在 64 核上扩展不动
+
+fleet 上的 CPU 占用（live 数据）给出两种症状：
+
+| Profile | fib（单进程） | fib-tuned（prefork） | uio | fnet |
+| --- | --- | --- | --- | --- |
+| unary-grpc-1024 | 1,463,398 @ **2543%**（25/64 核） | 5,545,237 @ 6222% | — | — |
+| baseline-4096 | 2,294,262 @ 5896%（59 核） | 2,894,102 @ 6244% | 3,252,726 @ 6404% | 2,404,492 @ 6606% |
+| limited-conn-4096 | 1,467,142 @ **4779%**（48 核） | 2,294,479 @ 5868% | 2,200,117 @ 6061% | 2,010,211 @ 6364% |
+| json-comp-4096 | 289,111 @ **5110%** | 769,623 @ 6244% | 485,870 @ 6238% | 230,866 @ 5403% |
+| async-32000 | 1,139,411 @ **3759%** | 1,576,537 @ 3947% | 1,568,356 @ 4218% | 1,494,896 @ 5125% |
+| echo-ws-4096 | 3,337,470 @ 6169%（62 核） | — | 4,112,501 @ 6221% | 4,010,433 @ 6515% |
+| echo-ws-limited-4096 | 1,682,040 @ **4286%**（43 核） | — | 2,408,686 @ 5614% | 2,349,425 @ 6068% |
+
+（8 核上单进程与 prefork 的 ws 综合分只差 -0.8%。）
+
+症状一：h1/h2/gRPC/limited 上单进程 **用不满 64 核**（gRPC 25 核、limited-conn 48、ws-limited 43、
+json-comp 51、async 38），同 profile 的 fib-tuned（prefork）用 59-63 核 —— 有环节在排队或串行。
+症状二：ws 稳态 fib 用满 62/64 核，但每消息用户态 CPU 高（§5.2），这是效率问题。
+
+**fib 自己的指南（`docs/guide.zh-CN.md` 的 Prefork 一节）已经写明原因**：一个进程里 64 个 P 时，
+Go GC 标记阶段的工作缓冲区和堆由所有 P 共用，分配多的服务大部分时间花在这上面而不是请求上；
+prefork 的每个子进程有自己的堆和 GC。其 64 核 HttpArena 实测（32 子进程 × 2 P vs 单进程）：
+json-tls 56 万→87 万（每请求用户态 CPU 66µs→46µs），baseline 279 万→351 万，limited-conn
+163 万→273 万，pipelined 1820 万→2540 万，async 161 万→194 万，latency-1m 的 p99 从 1.6ms 降到
+124µs、同时少用四分之一的核。
+
+但 **GC 共享不是全部**：ws echo 每消息 0 分配（profile 无 GC 热点），8 核上单进程与 prefork 几乎
+无差，却仍只扩 3.04×（uio 3.55×、fnet 3.98×）。这时更相关的是 fib 单进程另外几个设计差异（对照 §6.1）：
+
+- **连接亲和性**：poller 只把连接固定到 poller（`AcceptPlacement` 默认 fd % pollerCount；64 核默认
+  8 个 poller），每轮的读/解析/写由共享 `<Name>-workers` 池里**任意** worker 执行；64 核（8 个
+  CCD/NUMA）下连接热状态（mutex、parser、send 队列、缓冲区）跨 CCD 弹跳。uio 按连接分片固定 CPU
+  （源码注释：跨 CPU turn 12% vs 96%），fnet-ws 的 inline executor 把连接固定在发现它的 loop
+  worker 上。8 核（单 CCD）时这几乎免费，64 核放大。
+- **共享任务池**：8 个 poller 喂一个共享 adaptive taskpool（`kick` 用 channel 唤醒 worker）；8 核
+  trace 里 `taskpool.kick` 的 chansend1 已是调度延迟第一来源（52.1s / 3s trace 的 89%）；64 核下
+  提交与唤醒放大 8 倍。uio 是连接亲和的分片池（按需才唤醒），fnet-ws 根本没有池（inline）。
+- **每消息固定成本**（§5.2）：fib 用户态 ~2× uio/fnet；per-message 成本与核数无关，但 64 核每连接
+  请求率高 3-4 倍，先撞上限。
+- **h2/gRPC 特有**：handler 跑在独立的 `-streams` 池（与连接轮不在同一 worker），h2 连接状态
+  （流控窗口、流表、send 队列、锁）在连接任务与 stream 处理之间跨核共享 → 锁/缓存行争用；gRPC
+  只有 2543% CPU 是"没铺满"的直接证据（该归因待 64 核 pprof 验证）。
+
+所以 uio/fnet 的单进程"结构上"就避开了这些共享点：每请求/消息 0 分配（单堆几乎没有 GC 活）、
+连接与事件循环/分片强亲和、没有共享任务池（fnet inline、uio 分片池）。fib 的 prefork 用 32 个
+2-P 进程把调度器、堆和 GC 也分片了，补上了单进程缺的连接亲和与隔离（代价是进程间不共享内存）。
+
 ## 4. gpu51（8 核）复现
 
 ### 4.1 WebSocket 套件（rps @ CPU%，括号内 µs/req）

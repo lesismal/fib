@@ -161,6 +161,65 @@ blocked behind some new limit or the h2c wiring (v1.13 gave h2c its own engine a
 cap, and JSON goes through the resilience `/parse` path). That needs an entry-level investigation
 and should not be read as a performance difference.
 
+
+### 3.1 Why fib's single process does not scale at 64 cores
+
+Live CPU utilization on the fleet shows two symptoms:
+
+| Profile | fib (single process) | fib-tuned (prefork) | uio | fnet |
+| --- | --- | --- | --- | --- |
+| unary-grpc-1024 | 1,463,398 @ **2543%** (25/64 cores) | 5,545,237 @ 6222% | — | — |
+| baseline-4096 | 2,294,262 @ 5896% (59 cores) | 2,894,102 @ 6244% | 3,252,726 @ 6404% | 2,404,492 @ 6606% |
+| limited-conn-4096 | 1,467,142 @ **4779%** (48 cores) | 2,294,479 @ 5868% | 2,200,117 @ 6061% | 2,010,211 @ 6364% |
+| json-comp-4096 | 289,111 @ **5110%** | 769,623 @ 6244% | 485,870 @ 6238% | 230,866 @ 5403% |
+| async-32000 | 1,139,411 @ **3759%** | 1,576,537 @ 3947% | 1,568,356 @ 4218% | 1,494,896 @ 5125% |
+| echo-ws-4096 | 3,337,470 @ 6169% (62 cores) | — | 4,112,501 @ 6221% | 4,010,433 @ 6515% |
+| echo-ws-limited-4096 | 1,682,040 @ **4286%** (43 cores) | — | 2,408,686 @ 5614% | 2,349,425 @ 6068% |
+
+(On 8 cores single process vs prefork differs by only -0.8% on the ws composite.)
+
+Symptom 1: on h1/h2/gRPC/limited the single process **does not fill 64 cores** (gRPC 25 cores,
+limited-conn 48, ws-limited 43, json-comp 51, async 38) while fib-tuned (prefork) uses 59-63 on
+the same profiles — something serializes or queues. Symptom 2: in steady-state ws fib fills 62/64
+cores but spends more user-space CPU per message (§5.2): that is efficiency, not idling.
+
+**fib's own guide (`docs/guide.zh-CN.md`, Prefork section) already states the reason**: with 64 Ps
+in one process, the Go GC's mark-phase work buffers and the heap are shared by every P, and
+allocation-heavy services spend most of their time there instead of on requests; each prefork
+child has its own heap and GC. Its 64-core HttpArena measurements (32 children × 2 P vs one
+process): json-tls 560K→870K (user CPU per request 66µs→46µs), baseline 2.79M→3.51M, limited-conn
+1.63M→2.73M, pipelined 18.2M→25.4M, async 1.61M→1.94M, latency-1m p99 1.6ms→124µs with a
+quarter fewer cores.
+
+But **shared GC is not the whole story**: ws echo allocates nothing per message (no GC hotspot in
+the profile), single process vs prefork is nearly equal on 8 cores, yet scaling is still only
+3.04× (uio 3.55×, fnet 3.98×). What matters there are the other single-process design differences
+(compare §6.1):
+
+- **Connection affinity**: the poller pins a connection only to a poller (default `AcceptPlacement`
+  fd % pollerCount; 8 pollers at 64 cores), while each read round runs on **any** worker of the
+  shared `<Name>-workers` pool. On 64 cores (8 CCDs/NUMA) a connection's hot state (mutex, parser,
+  send queue, buffers) bounces across CCDs. uio shards turns by connection onto fixed CPUs (source
+  comment: cross-CPU turns 12% vs 96%), and fnet-ws's inline executor fixes a connection to the
+  loop worker that found it. On 8 cores (one CCD) this is almost free; at 64 cores it is not.
+- **Shared taskpool**: 8 pollers feed one adaptive taskpool (`kick` wakes workers through a
+  channel); the 8-core trace already shows `taskpool.kick`'s chansend1 as the largest scheduling
+  delay (52.1 s over a 3 s trace, 89%). At 64 cores submissions and wake-ups multiply 8×. uio has
+  a connection-affine sharded pool (wakes only on demand); fnet-ws has no pool at all (inline).
+- **Per-message fixed cost** (§5.2): fib uses ~2× uio/fnet user-space CPU per message; the cost
+  does not grow with cores, but the per-connection request rate is 3-4× higher at 64 cores, so the
+  ceiling arrives sooner.
+- **h2/gRPC specific**: handlers run on a separate `-streams` pool (not the connection's worker),
+  and h2 connection state (flow-control windows, stream table, send queue, locks) is shared across
+  cores between the connection task and stream handlers → lock/cache-line contention; gRPC's 2543%
+  CPU is direct evidence that cores are left idle (this attribution awaits a 64-core profile).
+
+So uio/fnet's single process avoids these shared points by construction: ~0 allocations per
+request/message (a single heap has almost no GC work), strong connection-to-loop/shard affinity,
+and no shared taskpool (fnet inline, uio sharded). fib's prefork partitions the scheduler, heap
+and GC into 32 two-P processes, which restores the connection affinity and isolation that the
+single process lacks (at the cost of no cross-process shared memory).
+
 ## 4. gpu51 (8 cores) reproduction
 
 ### 4.1 WebSocket suite (rps @ CPU%, µs/req in parentheses)
