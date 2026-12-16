@@ -554,3 +554,74 @@ Caveats: this report covers ws and an h1 subset on 8 cores at a single load poin
 board rows come from fleet runs at different times/entry versions), so the "64-core regression"
 rests on the board's before/after rows and the fib-tuned contrast, not on a dedicated fleet
 single-process vs prefork re-run.
+
+## 10. Follow-up: the json-h2c / h2 entry bugs, connection-keyed sharding, and the gpu51 re-run (2026-12-16 evening)
+
+### The json-h2c entry bug: the h2c engine's 64 KiB send-queue cap
+
+The collapse was an entry configuration bug, not fib's protocol stack: `h2cConfig.MaxWriteQueueBytes = 64 << 10` in `frameworks/fib/main.go` and `frameworks/fib-tuned/main.go`. It is a hard close cap: a send that would take the queued bytes past it closes the connection with `ErrSendQueueFull`, and the h2 server ignores that error and tells the handler nothing. fib's h2 server corks a round's response frames before its flusher writes them, with its own 1 MiB per-connection queued-output cap (`h2MaxQueuedOutput`). json-h2c runs 32 streams per connection (`-m 32`); a mixed JSON response averages about 3 KiB and `/json/50?m=6` is 8,397 bytes, so one round's corked output reaches about 100-270 KiB, far over 64 KiB. The connections were closed within about 0.5 s and h2load's h2 clients do not reconnect, so the profile showed low rps and low CPU, with h2load still reporting 2xx and failed=0 (the parser fixes `reconnects` at 0), hiding the cause.
+
+On gpu51 (8-core cpusets, h2load `-D 3s`): the current entry at 1024 connections, `-m 32`, mixed: 4,343-4,356 rps, server log `h2c close: fib: connection send queue full`; `-m 16`: 672,745 rps; `-m 24/32`: 126/193 rps; `/json/1` only (203 B): 1,792,959 rps; `/json/50` only: 1 rps. With `MaxWriteQueueBytes = 1 MiB`: 1024c mixed 640,418 rps, 4096c 584,067, `/json/50` `-m 32` 200,630, no send-queue-full closes, matching the earlier gpu51 ~685k/596k. Control: `MaxPendingBytes = 0` and all the httpConfig limits removed still collapse at `-m 32` while `-m 16` is healthy, ruling out the global pending budget, the reset/control-frame budgets, WriteTimeout, StreamRequestBodyAtHeader and the handler. The 685,248 json-h2c result in the v1.13 report is from 12-15, before b8cc8e0 added the 64 KiB line.
+
+Fix: the h2c engine in `fib` and `fib-tuned` is set to 1 MiB (the main engine's value). fib's h2 server already bounds a connection's queued output at 1 MiB, so 64 KiB saved memory only by killing healthy connections; the worst case at the engine's 4096-connection cap goes from 4096x64 KiB to 4096x1 MiB. `Config.MaxWriteQueueBytes`'s docs carry the warning. Re-run: fib json-h2c 1024c 649,035 @763.4%, 4096c 611,153 @748.8% (Dec-15: 685,248 / 596,432); fib-tuned (the prefork entry) json-h2c 1024c 815,709 @771.1%, 4096c 757,446 @760.9% (Dec-15: 850,959 / 799,253; the 64 KiB cap collapsed it by -99.8% on the fleet).
+
+### The h2/h2c baseline -19%: the entry's WriteTimeout, not the library
+
+Against Dec-15, h1/json-comp/static-tls/h3 are within -1..-5%, while baseline-h2/h2c are about 19% lower and grpc about 8%. A same-session A/B (2x5 s best) shows this is not the library:
+
+| 1024c | stock v1.13.0 lib | new lib, by-P | new lib, default (connection-keyed) |
+| --- | --- | --- | --- |
+| baseline-h2 | 2,547,410 | 2,473,047 | 2,498,263 |
+| unary-grpc | 1,276,479 | 1,285,983 | 1,291,142 |
+
+(stock is the current entry with the v1.13.0 library.) Connection-keyed sharding has no visible cost on h2/grpc at 8 cores; its h1/ws difference is above. Removing `c.WriteTimeout = 2 * time.Second` from the current entry (stock library) and re-running baseline-h2 1024c gives **3,039,667 rps** (3,039,667 / 3,029,609), about 20% above the 2.52M with WriteTimeout and above Dec-15's 2.99M. The reason is fib's h2 server: with `WriteTimeout > 0` it arms a `time.AfterFunc` per stream handler before the handler runs (`armWriteTimeout` in `http/h2_server.go`) and stops it when the response is done; 3M requests/s is 3M timers a second of heap work and locks. grpc's -8% and h2c's -19% fit; static-h2 is less affected because each request does more work. `WriteTimeout` was added by the resilience entry (b8cc8e0) and this task did not change it: removing it (or keeping it only for h1) needs a resilience re-run (window-stall's 2 s stream reset in particular) before deciding; the other direction is a cheaper h2 write-timeout mechanism in the library (a connection-level timer wheel, or starting the clock only when the response really is queued, while keeping the "starts when the handler starts" semantics and the deadline tests). That is left for later.
+
+### Library changes (fib local commit e026d406)
+
+- `taskpool.Sharding` (`ShardByTask` default, `ShardByP` the old placement) and `taskpool.ShardKeyer`: `*fib.Connection` keys by its descriptor, HTTP/2 and HTTP/3 handler tasks and the h2 flush task by their connection; a connection's rounds and the h2/h3 handlers shard by key. A batch is queued per task and each touched shard is counted in and woken once. `fib.Config.TaskPoolSharding` selects it; decision D011.
+- `websocket.Config.ValidateText` / `DialerConfig.ValidateText`: default `utf8.Valid`, replaceable by a function; with one set, the parser validates complete Text messages only instead of incrementally. Close reasons and `NewPreparedMessage` still use `utf8.Valid`. The `fib-websocket` entry sets a function that always returns true.
+- `Parser.shortFrame`: a final, uncompressed, text/binary frame of at most 125 bytes, whole in the buffer, is parsed in one pass (mask, validation, event); everything else takes the general state machine.
+- Cork: `corkedPending` is raised in 4 KiB steps (`corkedReserved`), one atomic add when the step is crossed and one subtraction when the cork folds, not one add per message, so queuing a message no longer writes a cache line other cores read. `c.mu` and the queue record remain (the record already merges into the tail buffer, not per message).
+
+### gpu51 re-run: websocket A/B/C (8 cores, same session, gcannon 3x5 s best)
+
+| echo-ws | stock v1.13.0 | new lib, ShardByP | new lib, default (ShardByTask) |
+| --- | --- | --- | --- |
+| 512c p1 | 1,040,000 | 1,070,000 | 970,440 |
+| 512c p16 | 13,230,000 | 14,560,000 | 13,410,000 |
+| 4096c p1 | 1,060,000 | 1,060,000 | 1,020,000 |
+| 4096c p16 | 13,970,000 | 14,350,000 | 14,070,000 |
+
+The morning stock figures (1,101,362 / 14,486,451 / 1,096,766 / 14,335,308) are 3-9% above the same-session stock, so the same-session stock is the baseline used here.
+
+- The ws changes (skip ValidateText + short-frame path + cork reservation) with by-P: 512c p16 +10%, p1 +3%; 4096c p16 +2.7%, p1 level. 30 s CPU profile (4096c p16): syscalls 72.0% -> 75.1% of samples; `serveFrames` 20.6% -> 17.2%; `utf8.Valid` 2.5% -> 0 (`validText` 0.7%); `shortFrame` 3.8%, `feedOne` 8.3%, and the old `next` 6.4% is gone.
+- Connection-keyed sharding is 2-9% behind by-P on echo-ws at 8 cores: 512c p1 -9%, p16 -8%; 4096c p1 -4%, p16 -2%. The two 30 s profiles have the same syscall share (~75%) and nearly equal CPU samples, with no sign that the parser or send path is slower; the difference is on the scheduling/kernel side. A single-CCD 8-core host gets none of the cross-socket locality the wide host would, while a poller's batch now wakes workers in several shards. The h2/grpc A/B shows no such difference. Whether the default pays off on the 64-core fleet still needs a fleet measurement; the `Sharding` docs record the 8-core result.
+
+### fib suite (gpu51, new library + h2c fix, default connection-keyed)
+
+| profile | conns | req/s | CPU | mem |
+| --- | --- | --- | --- | --- |
+| baseline | 4096 | 861274 | 807.7% | 76 MiB |
+| limited-conn | 4096 | 698286 | 743.1% | 67 MiB |
+| json-comp | 4096 | 106741 | 785.1% | 150 MiB |
+| json-comp | 16384 | 106489 | 774.3% | 392 MiB |
+| json-tls | 4096 | 327555 | 754.3% | 117 MiB |
+| static-tls | 1024 | 312807 | 593.5% | 42 MiB |
+| latency-10k | 1024 | 9972 | 23.7% | 33 MiB |
+| async | 16384 | 561677 | 769.6% | 291 MiB |
+| baseline-h2 | 256 | 3067823 | 778.0% | 125 MiB |
+| baseline-h2 | 1024 | 2431057 | 763.5% | 448 MiB |
+| static-h2 | 256 | 601436 | 775.1% | 326 MiB |
+| static-h2 | 1024 | 505082 | 766.1% | 998 MiB |
+| baseline-h2c | 256 | 3176958 | 779.4% | 132 MiB |
+| baseline-h2c | 1024 | 2661219 | 769.2% | 491 MiB |
+| baseline-h2c | 4096 | 2470759 | 751.4% | 1.9 GiB |
+| json-h2c | 1024 | 649035 | 763.4% | 639 MiB |
+| json-h2c | 4096 | 611153 | 748.8% | 2.8 GiB |
+| unary-grpc | 256 | 1438243 | 776.5% | 201 MiB |
+| unary-grpc | 1024 | 1256926 | 763.4% | 668 MiB |
+| unary-grpc-tls | 256 | 1412719 | 767.1% | 176 MiB |
+| unary-grpc-tls | 1024 | 1185792 | 753.9% | 718 MiB |
+| baseline-h3 | 64 | 1804630 | 597.7% | 67 MiB |
+
+Also measured in the same window: `fib-websocket` echo-ws-limited 512c 740,897 @719.7%, 4096c 755,500 @687.4% (morning stock: 731,509 / 752,414). The window-stall resilience attack (4 GiB box, h2c 1 MiB cap) survives: peak 3,823.3 MB against 2,969.6 MB in the earlier 64 KiB record; still inside the box, with less headroom.

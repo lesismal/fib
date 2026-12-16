@@ -508,3 +508,74 @@ site/data/results/fib.json` 与 `b8cc8e0` 的该文件。
 fleet 的 fib vs uio vs fnet 同机对照未做（榜单数字来自不同时间/不同条目版本的 fleet 运行），
 结论里"64 核回退"的证据是榜单前后差异与 fib-tuned 对照，而非一次专门的单进程 vs prefork fleet
 复测。
+
+## 10. 后续：json-h2c / h2 条目 bug、按连接分片与 gpu51 复测（2026-12-16 晚）
+
+### json-h2c 的条目 bug：h2c 引擎 64 KiB 发送队列上限
+
+根因在条目配置，不在 fib 协议栈：`h2cConfig.MaxWriteQueueBytes = 64 << 10`（`frameworks/fib/main.go`、`frameworks/fib-tuned/main.go`）。它是硬关闭上限：一次发送让排队字节超过它时，连接以 `ErrSendQueueFull` 关闭；h2 server 忽略这个错误，handler 也收不到通知。fib 的 h2 server 会把一轮读到的请求的响应先 cork 进队列再交给 flusher，它自己有每连接 1 MiB 的排队输出上限（`h2MaxQueuedOutput`）；json-h2c 用 `-m 32`，一个连接同时有 32 个响应在途，混合 JSON 平均约 3 KiB、`/json/50?m=6` 为 8,397 B，一轮 cork 可达约 100–270 KiB，远超 64 KiB。连接在约 0.5 s 内陆续被关掉，h2load 的 h2 客户端不重连，于是表现为低 rps、低 CPU；h2load 仍报 2xx、failed=0（解析脚本把 reconnects 固定为 0），把原因藏了起来。
+
+gpu51 8 核 cpuset、h2load `-D 3s`：当前条目 1024 连接、`-m 32` mixed 4,343–4,356 rps，服务端日志为 `h2c close: fib: connection send queue full`；`-m 16` 672,745 rps；`-m 24/32` 126/193 rps；只打 `/json/1`（203 B）1,792,959 rps，只打 `/json/50` 1 rps。把 `MaxWriteQueueBytes` 设为 1 MiB 后 1024c mixed 640,418 rps、4096c 584,067、`/json/50` `-m 32` 200,630，没有 send-queue-full 关闭，与之前 gpu51 的 ~685k/596k 相符。对照：`MaxPendingBytes = 0` 且去掉全部 httpConfig 限制，`-m 32` 仍崩、`-m 16` 正常，排除全局 pending 预算、reset/control 帧预算、WriteTimeout、StreamRequestBodyAtHeader 与 handler。v1.13 报告里 gpu51 json-h2c 的 685,248 是 12-15 的结果，早于 b8cc8e0 加入 64 KiB 上限。
+
+修复：`fib` 与 `fib-tuned` 的 h2c 引擎设为 1 MiB（与主引擎一致）；fib 的 h2 server 本来就把每连接排队输出限制在 1 MiB，64 KiB 只能靠关掉健康连接省内存；最坏情况（h2c 引擎 4096 连接上限）从 4096×64 KiB 变成 4096×1 MiB。库的 `Config.MaxWriteQueueBytes` 文档加了这条警告。复测：fib 条目 json-h2c 1024c 649,035 @763.4%、4096c 611,153 @748.8%（Dec-15 为 685,248 / 596,432）；`fib-tuned`（prefork 条目）json-h2c 1024c 815,709 @771.1%、4096c 757,446 @760.9%（Dec-15 为 850,959 / 799,253；64 KiB 上限在 fleet 上让它 −99.8%）。
+
+### h2/h2c baseline 的 −19%：条目里的 WriteTimeout，不是库
+
+与 Dec-15 相比，本次 h1/json-comp/static-tls/h3 在 −1..−5% 内，而 baseline-h2/h2c 低约 19%、grpc 低约 8%。同机同段的 A/B（当前条目，2 次 5 s 取最好）表明这不是库改动：
+
+| 1024c | stock v1.13.0 库 | 新库 by-P | 新库默认（按连接） |
+| --- | --- | --- | --- |
+| baseline-h2 | 2,547,410 | 2,473,047 | 2,498,263 |
+| unary-grpc | 1,276,479 | 1,285,983 | 1,291,142 |
+
+（stock 也是当前条目、只是库用 v1.13.0。）按连接分片在 h2/grpc 上 8 核没有可见代价；h1/ws 上的差别见上节。把当前条目（stock 库）的 `c.WriteTimeout = 2 * time.Second` 去掉再测 baseline-h2 1024c：**3,039,667 rps**（3,039,667 / 3,029,609），比带 WriteTimeout 的 2.52M 高约 20%，也回到 Dec-15 的 2.99M 以上。原因是 fib 的 h2 server 在 `WriteTimeout > 0` 时给每个 stream 的 handler 起一个 `time.AfterFunc`（`http/h2_server.go` 的 `armWriteTimeout`，handler 开始前）并在完成时停掉；3M 次/秒就是每秒 300 万个 timer 的堆操作与锁。grpc 的 −8%、h2c 的 −19% 与之相符；static-h2 每请求工作更重，受影响小。`WriteTimeout` 是 resilience 条目加的（b8cc8e0），本任务没有改它：去掉（或只对 h1 保留）需要重跑 resilience（尤其 window-stall 的 2 s stream 重置）再决定；另一个方向是在库里把 h2 的写超时改成更便宜的机制（连接级 timer 轮，或只在响应确实排队未发完时起算，但要保持现有“handler 开始就计时”的语义与 deadline 测试）。这一项留给后续。
+
+### 库侧改动（fib 本地提交 e026d406）
+
+- `taskpool.Sharding`（`ShardByTask` 默认、`ShardByP` 旧方式）与 `taskpool.ShardKeyer`：`*fib.Connection` 用 fd 作 key，HTTP/2、HTTP/3 handler 任务与 h2 flush 任务用连接的 key；连接轮次与 h2/h3 handler 的任务按 key 分片。批量提交按任务路由，每个触到的 shard 只计一次 in-flight、只唤醒一次。`fib.Config.TaskPoolSharding` 选择它；决策 D011。
+- `websocket.Config.ValidateText` / `DialerConfig.ValidateText`：默认 `utf8.Valid`，可设自己的函数；设置了之后只在完整 Text 消息上调用，不再边收边增量校验。Close 原因与 `NewPreparedMessage` 仍用 `utf8.Valid`。`fib-websocket` 条目设为恒 true。
+- `Parser.shortFrame`：FIN、无 RSV、Text/Binary、≤125 字节、整帧已在缓冲区时一步解析（unmask、校验、事件），其余走原状态机。
+- cork：`corkedPending` 改为按 4 KiB 步进预留（`corkedReserved`），跨步时一次原子加、收口时一次减回；每消息不再写这条被其它核读取的 cache line。`c.mu` 与队列记录仍在（记录本来就按 tail buffer 合并，不按消息）。
+
+### gpu51 复测：websocket A/B/C（8 核，同机同时段，gcannon 3×5 s 取最好）
+
+| echo-ws | stock v1.13.0 | 新库 by-P | 新库默认（按连接） |
+| --- | --- | --- | --- |
+| 512c p1 | 1,040,000 | 1,070,000 | 970,440 |
+| 512c p16 | 13,230,000 | 14,560,000 | 13,410,000 |
+| 4096c p1 | 1,060,000 | 1,060,000 | 1,020,000 |
+| 4096c p16 | 13,970,000 | 14,350,000 | 14,070,000 |
+
+今早的 stock 数字（1,101,362 / 14,486,451 / 1,096,766 / 14,335,308）比同机同时段的 stock 高 3–9%，所以比较以同段 stock 为准。
+
+- ws 改动（ValidateText 跳过 + 短帧快路径 + cork 预留）在 by-P 下：512c p16 +10%，p1 +3%；4096c p16 +2.7%，p1 持平。30 s CPU profile（4096c p16）：syscall 占 72.0% → 75.1%；`serveFrames` 20.6% → 17.2%；`utf8.Valid` 2.5% → 0（`validText` 0.7%）；`shortFrame` 3.8%，`feedOne` 8.3%，原状态机 `next` 6.4% 消失。
+- 8 核上按连接分片在 echo-ws 上比 by-P 慢：512c p1 −9%、p16 −8%；4096c p1 −4%、p16 −2%。两份 30 s profile 的 syscall 占比相同（约 75%）、CPU 采样几乎相等，没有解析/发送路径变慢的迹象，差在调度/内核侧；8 核单 CCD 没有宽机器上跨 socket 的亲和收益，而一个 poller 的批量现在会在多个 shard 上各唤醒 worker。h2/grpc 的 A/B 没有这个差别。是否值得这个默认需要 64 核 fleet 复测；`Sharding` 的文档记录了 8 核的结果。
+
+### fib 套件（gpu51，新库 + h2c 修复，默认按连接）
+
+| profile | conns | req/s | CPU | mem |
+| --- | --- | --- | --- | --- |
+| baseline | 4096 | 861274 | 807.7% | 76 MiB |
+| limited-conn | 4096 | 698286 | 743.1% | 67 MiB |
+| json-comp | 4096 | 106741 | 785.1% | 150 MiB |
+| json-comp | 16384 | 106489 | 774.3% | 392 MiB |
+| json-tls | 4096 | 327555 | 754.3% | 117 MiB |
+| static-tls | 1024 | 312807 | 593.5% | 42 MiB |
+| latency-10k | 1024 | 9972 | 23.7% | 33 MiB |
+| async | 16384 | 561677 | 769.6% | 291 MiB |
+| baseline-h2 | 256 | 3067823 | 778.0% | 125 MiB |
+| baseline-h2 | 1024 | 2431057 | 763.5% | 448 MiB |
+| static-h2 | 256 | 601436 | 775.1% | 326 MiB |
+| static-h2 | 1024 | 505082 | 766.1% | 998 MiB |
+| baseline-h2c | 256 | 3176958 | 779.4% | 132 MiB |
+| baseline-h2c | 1024 | 2661219 | 769.2% | 491 MiB |
+| baseline-h2c | 4096 | 2470759 | 751.4% | 1.9 GiB |
+| json-h2c | 1024 | 649035 | 763.4% | 639 MiB |
+| json-h2c | 4096 | 611153 | 748.8% | 2.8 GiB |
+| unary-grpc | 256 | 1438243 | 776.5% | 201 MiB |
+| unary-grpc | 1024 | 1256926 | 763.4% | 668 MiB |
+| unary-grpc-tls | 256 | 1412719 | 767.1% | 176 MiB |
+| unary-grpc-tls | 1024 | 1185792 | 753.9% | 718 MiB |
+| baseline-h3 | 64 | 1804630 | 597.7% | 67 MiB |
+
+同段另测：`fib-websocket` 的 echo-ws-limited 512c 740,897 @719.7%、4096c 755,500 @687.4%（今早 stock 为 731,509 / 752,414）。window-stall（4 GiB box，h2c 上限 1 MiB）：survived，peak 3823.3 MB（旧 64 KiB 上限时为 2969.6 MB），仍在 box 内但余量变小。
