@@ -574,7 +574,7 @@ Against Dec-15, h1/json-comp/static-tls/h3 are within -1..-5%, while baseline-h2
 | baseline-h2 | 2,547,410 | 2,473,047 | 2,498,263 |
 | unary-grpc | 1,276,479 | 1,285,983 | 1,291,142 |
 
-(stock is the current entry with the v1.13.0 library.) Connection-keyed sharding has no visible cost on h2/grpc at 8 cores; its h1/ws difference is above. Removing `c.WriteTimeout = 2 * time.Second` from the current entry (stock library) and re-running baseline-h2 1024c gives **3,039,667 rps** (3,039,667 / 3,029,609), about 20% above the 2.52M with WriteTimeout and above Dec-15's 2.99M. The reason is fib's h2 server: with `WriteTimeout > 0` it arms a `time.AfterFunc` per stream handler before the handler runs (`armWriteTimeout` in `http/h2_server.go`) and stops it when the response is done; 3M requests/s is 3M timers a second of heap work and locks. grpc's -8% and h2c's -19% fit; static-h2 is less affected because each request does more work. `WriteTimeout` was added by the resilience entry (b8cc8e0) and this task did not change it: removing it (or keeping it only for h1) needs a resilience re-run (window-stall's 2 s stream reset in particular) before deciding; the other direction is a cheaper h2 write-timeout mechanism in the library (a connection-level timer wheel, or starting the clock only when the response really is queued, while keeping the "starts when the handler starts" semantics and the deadline tests). That is left for later.
+(stock is the current entry with the v1.13.0 library.) Connection-keyed sharding has no visible cost on h2/grpc at 8 cores; its h1/ws difference is above. Removing `c.WriteTimeout = 2 * time.Second` from the current entry (stock library) and re-running baseline-h2 1024c gives **3,039,667 rps** (3,039,667 / 3,029,609), about 20% above the 2.52M with WriteTimeout and above Dec-15's 2.99M. The reason is fib's h2 server: with `WriteTimeout > 0` it arms a `time.AfterFunc` per stream handler before the handler runs (`armWriteTimeout` in `http/h2_server.go`) and stops it when the response is done; 3M requests/s is 3M timers a second of heap work and locks. grpc's -8% and h2c's -19% fit; static-h2 is less affected because each request does more work. `WriteTimeout` was added by the resilience entry (b8cc8e0). It was then kept only on the HTTP/1.1-only listener configs (8081, 9000); the h2/h2c `httpConfig(false)` and `http3Config` no longer set it, for `fib` and `fib-tuned` alike (`fib-websocket` never had it). HTTP/1 on the mixed 8080 listener also loses it; the `/static` sendfile path keeps its own 100 ms reset and `/echo` its 8 KiB send cap, and slow-read still survives. The entries now build on fib main (`v1.13.1-0.20261216124634-33274446d9d4`) instead of a vendored fib-src; see the next section for the re-run.
 
 ### Library changes (fib local commit e026d406)
 
@@ -625,3 +625,40 @@ The morning stock figures (1,101,362 / 14,486,451 / 1,096,766 / 14,335,308) are 
 | baseline-h3 | 64 | 1804630 | 597.7% | 67 MiB |
 
 Also measured in the same window: `fib-websocket` echo-ws-limited 512c 740,897 @719.7%, 4096c 755,500 @687.4% (morning stock: 731,509 / 752,414). The window-stall resilience attack (4 GiB box, h2c 1 MiB cap) survives: peak 3,823.3 MB against 2,969.6 MB in the earlier 64 KiB record; still inside the box, with less headroom.
+
+### 2026-12-17 re-run: WriteTimeout on the HTTP/1.1-only listeners, entries on fib main
+
+Entry changes: `WriteTimeout = 2s` is set only in `httpConfig(true)` (the 8081/9000 h1-only listeners); `httpConfig(false)` (8080, 8443, 8082) and `http3Config` no longer set it; `fib-websocket` sets `ValidateText` to always true. `fib` and `fib-websocket` moved their go.mod to the pushed `github.com/lesismal/fib v1.13.1-0.20261216124634-33274446d9d4` (main: connection-keyed sharding default, ValidateText, shortFrame, cork steps) and no longer vendor the source; `fib-tuned` stays on v1.13.0. Entry commit `774aeaac` (HttpArena `fib-resilience-followup`, pushed); library commit `e026d406` (fib main, pushed).
+
+gpu51 8-core re-run (as before, gcannon 3x5 s best; `HOST_PROFILE=gpu51`):
+
+| profile | conns | req/s | CPU | mem |
+| --- | --- | --- | --- | --- |
+| baseline | 4096 | 872462 | 796.4% | 71 MiB |
+| limited-conn | 4096 | 707340 | 751.3% | 64 MiB |
+| json-comp | 4096 | 107343 | 788.5% | 126 MiB |
+| json-comp | 16384 | 106509 | 774.5% | 334 MiB |
+| json-tls | 4096 | 328540 | 755.0% | 118 MiB |
+| static-tls | 1024 | 314725 | 594.1% | 45 MiB |
+| latency-10k | 1024 | 9978 | 23.5% | 17 MiB |
+| async | 16384 | 564294 | 777.8% | 288 MiB |
+| baseline-h2 | 256 | 3747456 | 769.6% | 110 MiB |
+| baseline-h2 | 1024 | 3004590 | 763.3% | 329 MiB |
+| static-h2 | 256 | 618740 | 779.6% | 330 MiB |
+| static-h2 | 1024 | 527384 | 765.3% | 842 MiB |
+| baseline-h2c | 256 | 3889096 | 777.6% | 102 MiB |
+| baseline-h2c | 1024 | 3221140 | 765.0% | 313 MiB |
+| baseline-h2c | 4096 | 2982842 | 758.6% | 1.3 GiB |
+| json-h2c | 1024 | 686746 | 763.4% | 632 MiB |
+| json-h2c | 4096 | 633046 | 753.0% | 2.2 GiB |
+| unary-grpc | 256 | 1557142 | 772.2% | 165 MiB |
+| unary-grpc | 1024 | 1342671 | 758.8% | 764 MiB |
+| unary-grpc-tls | 256 | 1546665 | 770.5% | 178 MiB |
+| unary-grpc-tls | 1024 | 1290285 | 760.5% | 661 MiB |
+| baseline-h3 | 64 | 1832496 | 533.8% | 58 MiB |
+
+- h1: baseline 872,462, limited-conn 707,340, json-comp 107,343/106,509, json-tls 328,540, static-tls 314,725, latency-10k 9,978, async 564,294; +0.3..+1.3% over the previous round (with WriteTimeout), within 2-4% of Dec-15's 907,505 / 727,337 (environment drift).
+- h2/h2c/grpc/h3 (without the h2 write timeout) are back to or above Dec-15: baseline-h2 1024c 3,004,590 (Dec-15 2,988,498), baseline-h2c 1024c 3,221,140 (3,280,927), json-h2c 1024c 686,746 (685,248), unary-grpc 1024c 1,342,671 (1,371,931), baseline-h3 1,832,496 (1,905,240); against the previous round (WriteTimeout still on) that is +23% / +21% / +5.8% / +6.9% / +1.6%.
+- `fib-tuned` (prefork, v1.13.0 + the same two entry changes): baseline 893,723; baseline-h2 3,175,565/3,943,522 (Dec-15 3,167,611/3,969,739); json-h2c 848,831/798,717 (Dec-15 850,959/799,253).
+- `fib-websocket` (fib main): echo-ws 1,012,500/1,045,003/927,398, echo-ws-pipeline 13,758,844/14,289,600/12,668,444, echo-ws-limited 731,368/738,024; unchanged from the previous round (the connection-keyed default remains -2..-9% vs by-P on 8-core echo-ws; see above).
+- resilience (4 GiB box, Go attack client): `fib` 39 attacks, only pipelining-flood and tls-handshake-flood degraded (the same as the old record); window-stall survived, peak 3,654.8 MB, slow-read survived 1,824.3 MB, abort-storm / fd-exhaustion survived. `fib-tuned` 39 attacks, only tls-handshake-flood degraded (pipelining-flood improved from degraded to survived); window-stall 2,008.0 MB, slow-read 2,079.0 MB. `fib-websocket` 33 attacks all survived (ws-pong-flood improved from degraded to survived). The previous round reported abort-storm/fd-exhaustion as error because the Go attack client did not build without HOME/GOCACHE under systemd-run; re-running with those set restored the normal verdicts.

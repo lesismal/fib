@@ -528,7 +528,7 @@ gpu51 8 核 cpuset、h2load `-D 3s`：当前条目 1024 连接、`-m 32` mixed 4
 | baseline-h2 | 2,547,410 | 2,473,047 | 2,498,263 |
 | unary-grpc | 1,276,479 | 1,285,983 | 1,291,142 |
 
-（stock 也是当前条目、只是库用 v1.13.0。）按连接分片在 h2/grpc 上 8 核没有可见代价；h1/ws 上的差别见上节。把当前条目（stock 库）的 `c.WriteTimeout = 2 * time.Second` 去掉再测 baseline-h2 1024c：**3,039,667 rps**（3,039,667 / 3,029,609），比带 WriteTimeout 的 2.52M 高约 20%，也回到 Dec-15 的 2.99M 以上。原因是 fib 的 h2 server 在 `WriteTimeout > 0` 时给每个 stream 的 handler 起一个 `time.AfterFunc`（`http/h2_server.go` 的 `armWriteTimeout`，handler 开始前）并在完成时停掉；3M 次/秒就是每秒 300 万个 timer 的堆操作与锁。grpc 的 −8%、h2c 的 −19% 与之相符；static-h2 每请求工作更重，受影响小。`WriteTimeout` 是 resilience 条目加的（b8cc8e0），本任务没有改它：去掉（或只对 h1 保留）需要重跑 resilience（尤其 window-stall 的 2 s stream 重置）再决定；另一个方向是在库里把 h2 的写超时改成更便宜的机制（连接级 timer 轮，或只在响应确实排队未发完时起算，但要保持现有“handler 开始就计时”的语义与 deadline 测试）。这一项留给后续。
+（stock 也是当前条目、只是库用 v1.13.0。）按连接分片在 h2/grpc 上 8 核没有可见代价；h1/ws 上的差别见上节。把当前条目（stock 库）的 `c.WriteTimeout = 2 * time.Second` 去掉再测 baseline-h2 1024c：**3,039,667 rps**（3,039,667 / 3,029,609），比带 WriteTimeout 的 2.52M 高约 20%，也回到 Dec-15 的 2.99M 以上。原因是 fib 的 h2 server 在 `WriteTimeout > 0` 时给每个 stream 的 handler 起一个 `time.AfterFunc`（`http/h2_server.go` 的 `armWriteTimeout`，handler 开始前）并在完成时停掉；3M 次/秒就是每秒 300 万个 timer 的堆操作与锁。grpc 的 −8%、h2c 的 −19% 与之相符；static-h2 每请求工作更重，受影响小。`WriteTimeout` 是 resilience 条目加的（b8cc8e0）。随后把它改成只对 HTTP/1.1-only 的 listener 配置（8081、9000）保留，h2/h2c 的 `httpConfig(false)` 与 `http3Config` 不再设置；`fib`、`fib-tuned` 同样处理（`fib-websocket` 本来没有）；8080 上的 h1（与 h2c/gRPC 共用 handler）也因此不再有它，h1 慢读由 `/static` 的 sendfile+100 ms 重置和 `/echo` 的 8 KiB 发送队列上限兜底。条目改用 push 后的 fib main（`v1.13.1-0.20261216124634-33274446d9d4`）构建，不再 vendored fib-src；复测见下一节。
 
 ### 库侧改动（fib 本地提交 e026d406）
 
@@ -579,3 +579,40 @@ gpu51 8 核 cpuset、h2load `-D 3s`：当前条目 1024 连接、`-m 32` mixed 4
 | baseline-h3 | 64 | 1804630 | 597.7% | 67 MiB |
 
 同段另测：`fib-websocket` 的 echo-ws-limited 512c 740,897 @719.7%、4096c 755,500 @687.4%（今早 stock 为 731,509 / 752,414）。window-stall（4 GiB box，h2c 上限 1 MiB）：survived，peak 3823.3 MB（旧 64 KiB 上限时为 2969.6 MB），仍在 box 内但余量变小。
+
+### 2026-12-17 复测：WriteTimeout 只留在 HTTP/1.1-only listener，条目改用 fib main
+
+条目改动：`WriteTimeout = 2s` 只在 `httpConfig(true)`（8081、9000 的 h1-only listener）设置；`httpConfig(false)`（8080、8443、8082）和 `http3Config` 不设；`fib-websocket` 设 `ValidateText` 恒 true。`fib`、`fib-websocket` 的 go.mod 改用 push 后的 `github.com/lesismal/fib v1.13.1-0.20261216124634-33274446d9d4`（main：按连接分片默认、ValidateText、shortFrame、cork 步进），不再 vendored 源码；`fib-tuned` 仍用 v1.13.0。条目提交 `774aeaac`（HttpArena `fib-resilience-followup`，已 push），库提交 `e026d406`（fib main，已 push）。
+
+gpu51 8 核复测（同前，gcannon 3×5 s 取最好；`HOST_PROFILE=gpu51`）：
+
+| profile | conns | req/s | CPU | mem |
+| --- | --- | --- | --- | --- |
+| baseline | 4096 | 872462 | 796.4% | 71 MiB |
+| limited-conn | 4096 | 707340 | 751.3% | 64 MiB |
+| json-comp | 4096 | 107343 | 788.5% | 126 MiB |
+| json-comp | 16384 | 106509 | 774.5% | 334 MiB |
+| json-tls | 4096 | 328540 | 755.0% | 118 MiB |
+| static-tls | 1024 | 314725 | 594.1% | 45 MiB |
+| latency-10k | 1024 | 9978 | 23.5% | 17 MiB |
+| async | 16384 | 564294 | 777.8% | 288 MiB |
+| baseline-h2 | 256 | 3747456 | 769.6% | 110 MiB |
+| baseline-h2 | 1024 | 3004590 | 763.3% | 329 MiB |
+| static-h2 | 256 | 618740 | 779.6% | 330 MiB |
+| static-h2 | 1024 | 527384 | 765.3% | 842 MiB |
+| baseline-h2c | 256 | 3889096 | 777.6% | 102 MiB |
+| baseline-h2c | 1024 | 3221140 | 765.0% | 313 MiB |
+| baseline-h2c | 4096 | 2982842 | 758.6% | 1.3 GiB |
+| json-h2c | 1024 | 686746 | 763.4% | 632 MiB |
+| json-h2c | 4096 | 633046 | 753.0% | 2.2 GiB |
+| unary-grpc | 256 | 1557142 | 772.2% | 165 MiB |
+| unary-grpc | 1024 | 1342671 | 758.8% | 764 MiB |
+| unary-grpc-tls | 256 | 1546665 | 770.5% | 178 MiB |
+| unary-grpc-tls | 1024 | 1290285 | 760.5% | 661 MiB |
+| baseline-h3 | 64 | 1832496 | 533.8% | 58 MiB |
+
+- h1：baseline 872,462、limited-conn 707,340、json-comp 107,343/106,509、json-tls 328,540、static-tls 314,725、latency-10k 9,978、async 564,294；与上一轮（带 WriteTimeout）相比 +0.3..+1.3%，与 Dec-15 的 907,505 / 727,337 相差在环境 2–4% 内。
+- h2/h2c/grpc/h3（去掉 h2 的写超时后）回到或超过 Dec-15：baseline-h2 1024c 3,004,590（Dec-15 2,988,498）、baseline-h2c 1024c 3,221,140（3,280,927）、json-h2c 1024c 686,746（685,248）、unary-grpc 1024c 1,342,671（1,371,931）、baseline-h3 1,832,496（1,905,240）；比上一轮（WriteTimeout 还在）分别 +23% / +21% / +5.8% / +6.9% / +1.6%。
+- `fib-tuned`（prefork，v1.13.0 + 同两项条目修改）：baseline 893,723；baseline-h2 3,175,565/3,943,522（Dec-15 3,167,611/3,969,739）；json-h2c 848,831/798,717（Dec-15 850,959/799,253）。
+- `fib-websocket`（fib main）：echo-ws 1,012,500/1,045,003/927,398，echo-ws-pipeline 13,758,844/14,289,600/12,668,444，echo-ws-limited 731,368/738,024；与上一轮一致（按连接分片默认仍是 8 核 echo-ws 的 −2..−9% vs by-P，见前）。
+- resilience（4 GiB box，Go attack client）：`fib` 39 项，仅 pipelining-flood 与 tls-handshake-flood degraded（与旧记录相同）；window-stall survived，peak 3,654.8 MB，slow-read survived 1,824.3 MB，abort-storm / fd-exhaustion survived。`fib-tuned` 39 项，仅 tls-handshake-flood degraded（pipelining-flood 由 degraded 变为 survived）；window-stall 2,008.0 MB，slow-read 2,079.0 MB。`fib-websocket` 33 项全部 survived（ws-pong-flood 由 degraded 变为 survived）。上一轮用 Python 回退运行时 abort-storm/fd-exhaustion 报 error（Go attack client 因 systemd-run 里没有 HOME/GOCACHE 没编译出来），设置 HOME/GOCACHE 后重跑恢复正常。
