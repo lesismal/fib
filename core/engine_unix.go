@@ -250,6 +250,10 @@ func (e *Engine) udpWritable(l *udpListener, c *Connection) {
 // has no descriptor of its own and always reports -1.
 func (c *Connection) FD() int { return int(c.fd.Load()) }
 
+// connShardKey is the connection's taskpool key on this platform: its
+// descriptor.
+func (c *Connection) connShardKey() uint32 { return uint32(c.fd.Load()) }
+
 func (c *Connection) initUDPPeer() { c.fd.Store(-1) }
 
 func (l *udpListener) sockname() (syscall.Sockaddr, error) { return syscall.Getsockname(l.fd) }

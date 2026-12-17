@@ -1421,9 +1421,10 @@ type Config struct {
 	// TaskPoolSharding picks how a ModeAdaptive task pool assigns a task to a
 	// shard: by the task's own key when it has one — a connection's rounds are
 	// keyed by the connection, and HTTP/2 and HTTP/3 handlers by the
-	// connection they serve — which keeps one connection's work on one shard
-	// and its CPUs (the default), or by the P the submitter runs on. The
-	// modes other than ModeAdaptive ignore it.
+	// connection they serve, a UDP listener's peer by its address and port
+	// since it has no fd of its own — which keeps one connection's work on
+	// one shard and its CPUs (the default), or by the P the submitter runs
+	// on. The modes other than ModeAdaptive ignore it.
 	TaskPoolSharding taskpool.Sharding
 	// StreamWorkerCount is the ceiling of the pool HTTP/2 and HTTP/3 run
 	// their handlers on, "<Name>-streams". Zero means twice WorkerCount, held
@@ -1683,6 +1684,13 @@ type udpState struct {
 	sa    syscall.Sockaddr
 	key   netip.AddrPort
 	raddr *net.UDPAddr
+	// shardKey is the taskpool key of a listener's peer. Such a peer has no
+	// descriptor of its own: every peer's datagrams arrive on the listener's
+	// socket, so its fd is -1 and cannot tell peers apart. Its address and
+	// port are fixed for its life, and hashed they spread its rounds over the
+	// pool's shards. A dialed UDP connection has its own fd and does not use
+	// this.
+	shardKey uint32
 	// queue holds datagrams the loop has read and the handler has not seen
 	// yet, from head on. Guarded by the connection's mu. spare is the array
 	// the queue last handed to a DatagramsHandler, kept for the next swap.
@@ -1774,6 +1782,19 @@ func sockaddrToUDPAddr(sa syscall.Sockaddr) *net.UDPAddr {
 	return &net.UDPAddr{IP: addr.IP, Port: addr.Port, Zone: addr.Zone}
 }
 
+// udpPeerShardKey is a listener peer's taskpool key: FNV-1a over the peer's
+// 16-byte address, then its port. Peers of one listener differ in address or
+// port, so their keys spread over the pool's shards; the key is constant for
+// the peer's connection, as taskpool.ShardKeyer requires.
+func udpPeerShardKey(key netip.AddrPort) uint32 {
+	addrs := key.Addr().As16()
+	h := uint32(2166136261)
+	for _, b := range addrs {
+		h = (h ^ uint32(b)) * 16777619
+	}
+	return (h ^ uint32(key.Port())) * 16777619
+}
+
 // udpPeer returns the connection for the peer whose address a receive left
 // in from, opening one if this is the first datagram from it. It returns nil
 // for a new peer once the engine is stopping or shutting down, as a listener
@@ -1809,7 +1830,7 @@ func (e *Engine) udpPeerAt(l *udpListener, key netip.AddrPort, zone uint32, admi
 	}
 	sa := keySockaddr(key, zone)
 	c := &Connection{engine: e, handler: l.handler, bindingID: int32(l.binding + 1),
-		udp: &udpState{listener: l, sa: sa, key: key, raddr: sockaddrToUDPAddr(sa)}}
+		udp: &udpState{listener: l, sa: sa, key: key, raddr: sockaddrToUDPAddr(sa), shardKey: udpPeerShardKey(key)}}
 	c.initUDPPeer()
 	c.udp.lastActive.Store(time.Now().UnixNano())
 	l.peers[key] = c

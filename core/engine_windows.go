@@ -265,6 +265,14 @@ func (c *Connection) FD() int {
 	return int(h)
 }
 
+// connShardKey is the connection's taskpool key on Windows: its socket handle,
+// shifted past the four-byte alignment every handle has so that the pool's
+// shards take its varying bits.
+func (c *Connection) connShardKey() uint32 {
+	h := uint64(c.handle.Load())
+	return uint32(h>>2) ^ uint32(h>>34)
+}
+
 func (e *Engine) open(config Config, bindings []Binding) error {
 	port, err := syscall.CreateIoCompletionPort(syscall.InvalidHandle, 0, 0, 1)
 	if err != nil {

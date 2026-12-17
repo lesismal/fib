@@ -1472,7 +1472,18 @@ func (c *Connection) sendParts(first, second []byte, mode int) error {
 // its rounds keep to one shard of the engine's pool and, while one worker keeps
 // up with them, to that worker's CPU. A reused descriptor gives a new
 // connection the old one's shard, which orders nothing.
-func (c *Connection) ShardKey() uint32 { return uint32(c.fd.Load()) }
+//
+// A peer of a UDP listener has no descriptor of its own: every peer's
+// datagrams arrive on the listener's socket, so its fd is -1 and cannot tell
+// the peers apart. Such a peer keys by its address and port instead, fixed for
+// its life, so the listener's peers spread over the shards rather than all
+// taking the one the -1 descriptor would pick.
+func (c *Connection) ShardKey() uint32 {
+	if c.udp != nil && c.udp.listener != nil {
+		return c.udp.shardKey
+	}
+	return c.connShardKey()
+}
 
 // RunTask implements taskpool.Task without allocating a method value for each
 // readiness notification.

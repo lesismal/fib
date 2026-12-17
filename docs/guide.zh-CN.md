@@ -2061,7 +2061,7 @@ Engine 的 worker 池（`<Name>-workers`），每条连接的每一轮都在 wor
 
 - 默认没有 Engine 自己的循环，由 poller 自己监听、accept 和读 UDP（见下面几条）；设置
   `Config.EngineLoop` 时，Engine 自己的循环负责 accept 和 UDP socket。accept 到的连接按 `fd % pollerCount`
-  交给其中一个 poller（`AcceptPlacement` 的默认），此后由那个 poller 负责它的事件注册、读写和关闭。每条连接的轮次交给 worker 池时，默认按连接的 fd 分到池的 shard 上（`Config.TaskPoolSharding` 的默认 `ShardByTask`，HTTP/2、HTTP/3 handler 用自己的连接做 key），同一个连接的一轮轮任务因此落在一个 shard 上、尽量在同一个 CPU 上跑；`taskpool.ShardByP` 回到按提交者 P 分片。poller 数量由
+  交给其中一个 poller（`AcceptPlacement` 的默认），此后由那个 poller 负责它的事件注册、读写和关闭。每条连接的轮次交给 worker 池时，默认按连接的 fd 分到池的 shard 上（`Config.TaskPoolSharding` 的默认 `ShardByTask`，HTTP/2、HTTP/3 handler 用自己的连接做 key；UDP 的 peer 连接没有自己的 fd，用对端地址和端口，Windows 用 socket handle），同一个连接的一轮轮任务因此落在一个 shard 上、尽量在同一个 CPU 上跑；`taskpool.ShardByP` 回到按提交者 P 分片。poller 数量由
   `Config.EventLoopCount` 指定，不大于 0（默认）时 4 个 CPU 以内 1 个，16 个以内 2 个，更多时为 CPU 数/8
   （CPU 数同上，向下取整）：8 核和 16 核 2 个，24 核 3 个，32 核 4 个，64 核 8 个。下面是早期默认
   （CPU/4、CPU/2）时的测量。8、16、32 个 CPU 上 poller 数取 CPU/4、CPU/2 还是每 CPU 一个，HTTP/1 和 WebSocket

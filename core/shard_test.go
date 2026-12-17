@@ -2,22 +2,24 @@ package core
 
 import (
 	"net"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/lesismal/fib/taskpool"
 )
 
-// A connection is a taskpool.ShardKeyer whose key is its descriptor.
+// A connection is a taskpool.ShardKeyer whose key is its descriptor (the
+// socket handle on Windows, which has no fd).
 var _ taskpool.ShardKeyer = (*Connection)(nil)
 
 func TestConnectionShardKeyIsDescriptor(t *testing.T) {
 	opened := make(chan struct{})
-	var key uint32
+	var key, base uint32
 	var fd int
 	engine, err := New(DefaultConfig(), Binding{Addr: "127.0.0.1:0", Handler: HandlerFuncs{
 		Open: func(c *Connection) {
-			key, fd = c.ShardKey(), c.FD()
+			key, base, fd = c.ShardKey(), c.connShardKey(), c.FD()
 			close(opened)
 		},
 	}})
@@ -41,7 +43,10 @@ func TestConnectionShardKeyIsDescriptor(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for OnOpen")
 	}
-	if key != uint32(fd) {
+	if key != base {
+		t.Errorf("ShardKey() = %d, want the connection's platform key %d", key, base)
+	}
+	if runtime.GOOS != "windows" && key != uint32(fd) {
 		t.Errorf("ShardKey() = %d, want the descriptor %d", key, fd)
 	}
 	_ = conn.Close()

@@ -7,11 +7,14 @@
 `taskpool.Sharding` picks how a `ModeAdaptive` pool assigns a task to a shard: `ShardByTask` (the
 zero value, now the default) sends a `taskpool.ShardKeyer` to the shard its key picks, and anything
 else to the submitter's P; `ShardByP` is the former behaviour. A connection's key is its
-descriptor, and HTTP/2 and HTTP/3 handler tasks and the h2 flush task take the connection's key, so
-one connection's rounds keep to one shard, and while its worker keeps up, to one CPU's caches. A
-batch is queued per task and each shard it touches is woken once; before, a batch went whole to one
-shard and a keyed notion did not exist. `fib.Config.TaskPoolSharding` selects it for the engine's
-pools. Decision D011.
+descriptor (its fd; the socket handle on Windows), and HTTP/2 and HTTP/3 handler tasks and the h2
+flush task take the connection's key, so one connection's rounds keep to one shard, and while its
+worker keeps up, to one CPU's caches. A peer of a UDP listener has no descriptor of its own: every
+peer's datagrams arrive on the listener's socket, so it keys by its address and port, and one
+listener's HTTP/3 peers and their handler tasks spread over the shards instead of all taking the
+one the -1 descriptor picked. A batch is queued per task and each shard it touches is woken once;
+before, a batch went whole to one shard and a keyed notion did not exist.
+`fib.Config.TaskPoolSharding` selects it for the engine's pools. Decision D011.
 
 ### Added: websocket.Config.ValidateText (and DialerConfig.ValidateText)
 
