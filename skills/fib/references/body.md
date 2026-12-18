@@ -85,6 +85,7 @@ func readAll(c *fibhttp.Context, limit int64, done func([]byte, error)) {
 - `Context.LimitBody(n)`: a declared length over `n` is refused with 413 before the client is told
   `100 Continue` (it never uploads); an undeclared one is ended past `n`. Call it first.
 - `Config.MaxStreamedBodyBytes` bounds streamed bodies (`Config.MaxBodyBytes` bounds whole ones only).
+- `Config.MaxChunks` bounds the number of chunks in an HTTP/1 chunked request body; 0, the default, is unbounded.
 - `Config.ReadBodyTimeout` (5 min by default) is still running while a streamed body arrives: raise
   it for large uploads, or lift it for one request with `c.SetReadDeadline(time.Time{})`.
 - Expect: 100-continue is lazy: it is sent when the handler first asks for the body (`Read`,

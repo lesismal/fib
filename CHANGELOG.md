@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added: http.Config.MaxChunks
+
+Bounds how many chunks an HTTP/1 chunked request body may carry. A body with more is answered 413
+when held whole and a streamed one fails with `ErrBodyTooLarge`. Zero, the default, leaves the
+count unbounded; `MaxBodyBytes` and `MaxHeaderBytes` still bound the body and its framing. This
+gives a server a bound on many-small-chunk framing apart from the decoded body size.
+
 ### Changed: adaptive pools shard by the connection by default
 
 `taskpool.Sharding` picks how a `ModeAdaptive` pool assigns a task to a shard: `ShardByTask` (the

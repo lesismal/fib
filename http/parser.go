@@ -186,6 +186,12 @@ type Config struct {
 	// server is willing to hold in memory. Zero, the default, leaves a
 	// streamed body unbounded.
 	MaxStreamedBodyBytes int64
+	// MaxChunks bounds how many chunks an HTTP/1 chunked request body may
+	// carry. A body with more is answered 413 when it is held whole, and a
+	// streamed one fails with ErrBodyTooLarge. Zero leaves the count
+	// unbounded; MaxBodyBytes and MaxHeaderBytes still bound the body and
+	// its framing. HTTP/2 and HTTP/3 have no chunks.
+	MaxChunks int
 	// ReadHeaderTimeout bounds how long a request's header may take to
 	// arrive, measured from the first byte of the request. Zero means
 	// ReadTimeout, as net/http.Server resolves it; both zero means no limit.
@@ -641,7 +647,7 @@ func (p *Parser) feedOne() (*stdhttp.Request, bool, error) {
 		p.consume(frame.headerEnd)
 		var decoder *chunkedDecoder
 		if frame.chunked {
-			decoder = &chunkedDecoder{maxTrailer: p.config.MaxHeaderBytes}
+			decoder = &chunkedDecoder{maxTrailer: p.config.MaxHeaderBytes, maxChunks: p.config.MaxChunks}
 		}
 		wantContinue := !frame.continued && req.ProtoAtLeast(1, 1) && strings.EqualFold(req.Header.Get("Expect"), "100-continue")
 		p.stream = newBodyStream(p.conn, req, p.config, decoder, wantContinue)
@@ -1020,7 +1026,7 @@ func (p *Parser) chunkedFrame(frame frameInfo) (frameInfo, bool, error) {
 		frame.end, frame.stream = frame.headerEnd, true
 		return frame, true, nil
 	}
-	end, complete, err := p.chunks.chunkedEnd(p.buffer, frame.headerEnd, p.config.MaxHeaderBytes, p.config.MaxBodyBytes)
+	end, complete, err := p.chunks.chunkedEnd(p.buffer, frame.headerEnd, p.config.MaxHeaderBytes, p.config.MaxBodyBytes, p.config.MaxChunks)
 	if err != nil {
 		if errors.Is(err, ErrBodyTooLarge) && p.config.StreamRequestBody && p.config.MaxBodyBytes >= p.config.StreamRequestBodyThreshold {
 			// A chunk has declared more than MaxBodyBytes takes, so the body
@@ -1207,6 +1213,7 @@ func parseChunkLine(b []byte) (size uint64, n int, err error) {
 type chunkScan struct {
 	at          int
 	decoded     uint64
+	chunks      int
 	trailer     bool
 	trailerScan int
 }
@@ -1219,7 +1226,7 @@ type chunkScan struct {
 // many small chunks or long extensions cannot have more than that buffered
 // for a body it limits to maxBody. maxTrailer also bounds the trailer
 // section alone, and maxChunkLine each chunk-size line.
-func (scan *chunkScan) chunkedEnd(data []byte, start, maxTrailer int, maxBody int64) (int, bool, error) {
+func (scan *chunkScan) chunkedEnd(data []byte, start, maxTrailer int, maxBody int64, maxChunks int) (int, bool, error) {
 	raw := uint64(maxBody) + uint64(maxTrailer)
 	offset := start + scan.at
 	for !scan.trailer {
@@ -1248,6 +1255,10 @@ func (scan *chunkScan) chunkedEnd(data []byte, start, maxTrailer int, maxBody in
 		if data[chunkEnd] != '\r' || data[chunkEnd+1] != '\n' {
 			return 0, false, errChunkTerminator
 		}
+		if maxChunks > 0 && scan.chunks >= maxChunks {
+			return 0, false, ErrBodyTooLarge
+		}
+		scan.chunks++
 		scan.decoded += size
 		offset = chunkEnd + 2
 		scan.at = offset - start

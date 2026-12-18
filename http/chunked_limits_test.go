@@ -193,7 +193,7 @@ func TestChunkedDecoderAsStrictAsBuffered(t *testing.T) {
 	for _, line := range lines {
 		body := line + "\r\na\r\n0\r\n\r\n"
 		var scan chunkScan
-		_, complete, scanErr := scan.chunkedEnd([]byte(body), 0, 1<<20, 1<<20)
+		_, complete, scanErr := scan.chunkedEnd([]byte(body), 0, 1<<20, 1<<20, 0)
 		buffered := scanErr == nil && complete
 		parser := NewParser(DefaultConfig())
 		_, _, feedErr := parser.FeedOne([]byte(chunkedHead + body))
@@ -230,6 +230,41 @@ func TestChunkedDecoderAsStrictAsBuffered(t *testing.T) {
 		}
 		if _, _, err := parser.stream.absorb(parser.buffer); !errors.Is(err, ErrMalformed) {
 			t.Errorf("streamed chunk line %q: error = %v, want ErrMalformed", line, err)
+		}
+	}
+}
+
+// MaxChunks bounds how many chunks a chunked body may carry, whether the
+// parser holds it whole or a streamed body's decoder takes it piece by piece.
+func TestChunkMaxChunks(t *testing.T) {
+	const two = "1\r\na\r\n1\r\nb\r\n0\r\n\r\n"
+	const three = "1\r\na\r\n1\r\nb\r\n1\r\nc\r\n0\r\n\r\n"
+	parser := NewParser(Config{MaxHeaderBytes: 1024, MaxBodyBytes: 1 << 20, MaxChunks: 2})
+	req, complete, err := parser.FeedOne([]byte(chunkedHead + two))
+	if err != nil || !complete {
+		t.Fatalf("two chunks: FeedOne = %v, %v", complete, err)
+	}
+	if body, _ := io.ReadAll(req.Body); string(body) != "ab" {
+		t.Fatalf("two chunks: body = %q", body)
+	}
+	parser = NewParser(Config{MaxHeaderBytes: 1024, MaxBodyBytes: 1 << 20, MaxChunks: 2})
+	if _, _, err := parser.FeedOne([]byte(chunkedHead + three)); !errors.Is(err, ErrBodyTooLarge) {
+		t.Fatalf("three chunks: error = %v, want ErrBodyTooLarge", err)
+	}
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{two, true}, {three, false},
+	} {
+		decoder := &chunkedDecoder{maxTrailer: 1 << 20, maxChunks: 2}
+		_, _, _, done, err := decoder.decode(nil, []byte(tc.body))
+		if tc.ok {
+			if err != nil || !done {
+				t.Fatalf("decoder %q: done = %v, error = %v", tc.body, done, err)
+			}
+		} else if !errors.Is(err, ErrBodyTooLarge) {
+			t.Fatalf("decoder %q: error = %v, want ErrBodyTooLarge", tc.body, err)
 		}
 	}
 }

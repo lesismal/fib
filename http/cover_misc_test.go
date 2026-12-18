@@ -200,11 +200,11 @@ func TestCoverMiscChunkLimits(t *testing.T) {
 		t.Fatal("a size past MaxInt64 was taken")
 	}
 	var scan chunkScan
-	if _, _, err := scan.chunkedEnd([]byte("12345"), 0, 1, 1); !errors.Is(err, ErrBodyTooLarge) {
+	if _, _, err := scan.chunkedEnd([]byte("12345"), 0, 1, 1, 0); !errors.Is(err, ErrBodyTooLarge) {
 		t.Fatalf("an unended chunk line past the limit: %v", err)
 	}
 	scan = chunkScan{}
-	if _, _, err := scan.chunkedEnd([]byte("0\r\nX: aaaa\r\n\r\n"), 0, 11, 0); !errors.Is(err, ErrBodyTooLarge) {
+	if _, _, err := scan.chunkedEnd([]byte("0\r\nX: aaaa\r\n\r\n"), 0, 11, 0, 0); !errors.Is(err, ErrBodyTooLarge) {
 		t.Fatalf("a trailer past the limit: %v", err)
 	}
 }

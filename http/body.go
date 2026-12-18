@@ -1075,6 +1075,8 @@ type chunkedDecoder struct {
 	remaining   int64
 	maxTrailer  int
 	trailerScan int
+	chunks      int
+	maxChunks   int
 }
 
 const (
@@ -1105,6 +1107,10 @@ func (d *chunkedDecoder) decode(dst, src []byte) (out []byte, used int, trailer 
 				d.state, d.trailerScan = chunkStateTrailer, 0
 				continue
 			}
+			if d.maxChunks > 0 && d.chunks >= d.maxChunks {
+				return dst, used, nil, false, ErrBodyTooLarge
+			}
+			d.chunks++
 			d.remaining = int64(size)
 			d.state = chunkStateData
 		case chunkStateData:

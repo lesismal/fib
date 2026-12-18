@@ -35,7 +35,7 @@ fib is not net/http. Three facts drive every rule below:
      `fibhttp.BodyWriter` (forward to an upstream). Never `io.ReadAll(c.Request.Body)`.
    - `Request.Body.Read` never waits: `fibhttp.ErrWouldBlock` means "more is coming, use OnBody".
 5. **Bound everything.** `c.LimitBody(n)` per route (refuse with 413 before the upload starts),
-   `Config.MaxStreamedBodyBytes`, and raise `Config.ReadBodyTimeout` (5 min by default) for big uploads.
+   `Config.MaxStreamedBodyBytes`, `Config.MaxChunks` for a chunk-count bound, and raise `Config.ReadBodyTimeout` (5 min by default) for big uploads.
 6. **Pace both sides.** A slow consumer of the body calls `c.HoldBody(true)` and resumes with
    `c.HoldBody(false)` (for example from `BodyWriter.OnDrain`). Write responses fed from elsewhere
    with `Context.WriteNoWait` and `Context.OnWritable`, never with a `Write` that waits.

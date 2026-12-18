@@ -452,6 +452,9 @@ func(c *fibhttp.Context) {
   to be past `n` already is refused at once with 413, and one of no declared
   length is ended past `n` as past `MaxStreamedBodyBytes`; a request so ended
   and left unanswered is answered with 413.
+- **Chunks.** `MaxChunks` bounds how many chunks an HTTP/1 chunked body may carry, apart from
+  the decoded body size; zero leaves it unbounded. A body past it is answered 413 when it is held
+  whole, and a streamed one fails its `Read` with `ErrBodyTooLarge`.
 - **Pipelining.** A request behind a streamed one is parsed only once that
   request's response has been written, so responses keep their order.
 - **A body the handler did not read** is taken off the connection and dropped,

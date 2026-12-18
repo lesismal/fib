@@ -164,7 +164,7 @@ func (p *responseParser) feed(data []byte, req *stdhttp.Request) (*stdhttp.Respo
 			}
 			return p.complete(int(end), p.buffer[p.headerEnd:end]), nil
 		case framingChunked:
-			end, complete, err := p.chunks.chunkedEnd(p.buffer, p.headerEnd, p.maxHeader, p.maxBody)
+			end, complete, err := p.chunks.chunkedEnd(p.buffer, p.headerEnd, p.maxHeader, p.maxBody, 0)
 			if err != nil {
 				return nil, clientParseError(err)
 			}
